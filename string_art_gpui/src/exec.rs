@@ -42,6 +42,11 @@ impl GpuiExec {
             workers,
         }
     }
+
+    /// Number of batches the board must be split into.
+    pub fn workers(&self) -> usize {
+        self.workers
+    }
 }
 
 impl<T, W> Executor<T, W> for GpuiExec
@@ -83,9 +88,17 @@ where
             ///
             /// `unpark` leaves the flag set if the waiter is not asleep yet,
             /// so the notification is not lost.
+            ///
+            /// `total` and a clone of `waiter` are taken *before* the
+            /// increment. The caller owns `Finish` on its stack and can free it
+            /// as soon as it observes `done == total`, so this must be the last
+            /// read of `Finish`: after the `fetch_add`, only the local clone is
+            /// used.
             fn signal(&self) {
-                if self.done.fetch_add(1, Ordering::AcqRel) + 1 == self.total {
-                    self.waiter.unpark();
+                let total = self.total;
+                let waiter = self.waiter.clone();
+                if self.done.fetch_add(1, Ordering::AcqRel) + 1 == total {
+                    waiter.unpark();
                 }
             }
 
@@ -102,11 +115,20 @@ where
         ///
         /// It is created before `spawn` and travels inside the future, so it also
         /// adds if the task is cancelled before it gets to run.
-        struct TaskGuard<'a>(&'a Finish);
+        ///
+        /// It stores the address instead of a reference: `Finish` lives on the
+        /// caller's stack and the caller may free it as soon as `done` reaches
+        /// `total`, so the guard must not keep a Rust reference alive past that
+        /// point. It only dereferences the address in `drop`, before publishing
+        /// completion.
+        struct TaskGuard(usize);
 
-        impl Drop for TaskGuard<'_> {
+        impl Drop for TaskGuard {
             fn drop(&mut self) {
-                self.0.signal()
+                // SAFETY: the caller cannot free `Finish` before this guard
+                // publishes completion, and `signal` does not read `Finish`
+                // after publishing it.
+                unsafe { &*(self.0 as *const Finish) }.signal()
             }
         }
 
@@ -179,7 +201,13 @@ where
                 // - The `Acquire` of `wait` pairs with the `AcqRel` of
                 //   `signal`: seeing `done == total` publishes the writes of
                 //   each task in its buffer, avoiding data races.
-                let guard = TaskGuard(&*(finish_addr as *const Finish));
+                // - Once a task publishes its completion (the `fetch_add` of
+                //   `signal`), it does not read `finish` again: `total` and the
+                //   `waiter` clone are taken before the increment, and
+                //   `TaskGuard` only stores the address. The caller can
+                //   therefore free the stack `Finish` as soon as it sees
+                //   `done == total`.
+                let guard = TaskGuard(finish_addr);
                 barrier.remaining.set(barrier.remaining.get() - 1);
                 self.exec
                     .spawn(async move {
