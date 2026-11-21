@@ -38,9 +38,15 @@ impl Workspace {
         let preview_size = self.image.preview.size(0);
         let image_size = size(px(self.image.width as f32), px(self.image.height as f32));
         let on_pointer = cx.listener(|workspace, event: &ui::EllipsePointerEvent, _window, cx| {
+            let ended = matches!(*event, ui::EllipsePointerEvent::Up);
+
             if workspace.ellipse.pointer(event) {
                 workspace.sync_ellipse_aspect(cx);
                 cx.notify();
+            }
+
+            if ended {
+                workspace.commit_ellipse(cx);
             }
         });
         let preview = ui::preview_card(
@@ -188,11 +194,43 @@ impl Workspace {
 
     pub(super) fn start_computation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_settings(window, cx);
-        let settings = self.panel.read(cx).settings();
-        let number = self.computations.len() + 1;
-        self.computations
-            .push(super::ComputationTab { number, settings });
-        self.active = Some(number - 1);
+
+        let settings = self.settings;
+        let ready = if self.preparation.is_ready_for(self.ellipse.frame) {
+            self.preparation.take_ready()
+        } else {
+            None
+        };
+        let (computation, state) = match ready {
+            Some(mut computation) => {
+                super::prepare::apply_runtime_settings(&mut computation, settings);
+                (Some(computation), super::ComputationState::Ready)
+            }
+            None => (None, super::ComputationState::PreparingBoard),
+        };
+
+        let index = self.computations.len();
+        let number = index + 1;
+        self.computations.push(super::ComputationTab {
+            number,
+            settings,
+            computation,
+            state,
+        });
+
+        if matches!(
+            self.computations[index].state,
+            super::ComputationState::PreparingBoard
+        ) {
+            self.pending_tabs.push(index);
+            if !self.preparation.is_pending() {
+                self.schedule_current();
+            }
+        } else {
+            self.schedule_current();
+        }
+
+        self.active = Some(index);
         cx.emit(super::WorkspaceEvent::ComputationCreated);
         cx.notify();
     }

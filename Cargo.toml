@@ -7,6 +7,7 @@ members = [
     "string_art/string_art_color",
     "string_art/string_art_executor",
     "string_art/string_art_serial",
+    "string_art/string_art_threads",
     "string_art/string_art_rayon",
     "string_art_gpui",
 ]
@@ -35,6 +36,7 @@ string_art_executor = { version = "0.2.0-alpha.1", path = "string_art/string_art
 string_art_geometry = { version = "0.2.0-alpha.1", path = "string_art/string_art_geometry", default-features = false }
 string_art_grid = { version = "0.2.0-alpha.1", path = "string_art/string_art_grid" }
 string_art_serial = { version = "0.2.0-alpha.1", path = "string_art/string_art_serial" }
+string_art_threads = { version = "0.2.0-alpha.1", path = "string_art/string_art_threads" }
 string_art_color = { version = "0.2.0-alpha.1", path = "string_art/string_art_color", default-features = false }
 
 num-traits = "^0.2"

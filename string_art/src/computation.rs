@@ -1,4 +1,5 @@
 use std::iter::FusedIterator;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::num::Frac;
 #[cfg(feature = "clip")]
@@ -49,12 +50,14 @@ mod internal {
 
     use super::{Pipeline, PixelWalk};
     use crate::{Board, Frac, Scalar, Work, board::SegmentRef as _};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     pub struct ComputationWork<'a, B, P: Pipeline, W> {
         pub board: &'a B,
         pub anchor: &'a P::Anchor,
         pub weights: &'a [Frac],
         pub walk: &'a W,
+        pub cancel: Option<&'a AtomicBool>,
     }
 
     impl<'a, B, P, W> Work<WorkBuffer<P>> for ComputationWork<'a, B, P, W>
@@ -65,6 +68,12 @@ mod internal {
     {
         fn run(&self, i: usize, next_line: &mut WorkBuffer<P>) {
             *next_line = None;
+            if self
+                .cancel
+                .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+            {
+                return;
+            }
             for segment in self.board.batch(self.anchor, i) {
                 let board_segment = segment.segment();
                 if board_segment.is_used() {
@@ -130,6 +139,14 @@ pub struct Computation<B, P: Pipeline, X, W: PixelWalk> {
 #[error("The length of the color map buffer does not match the length of the rectangle area.")]
 pub struct RectAreaError;
 
+#[derive(Debug, thiserror::Error)]
+pub enum ComputationError {
+    #[error(transparent)]
+    Area(#[from] RectAreaError),
+    #[error("The computation was cancelled.")]
+    Cancelled,
+}
+
 #[cfg(feature = "cached")]
 #[derive(Debug, thiserror::Error)]
 pub enum CachedError {
@@ -149,6 +166,11 @@ impl<B, P: Pipeline, X, W: PixelWalk> Computation<B, P, X, W> {
     pub fn pipeline(&self) -> &P {
         &self.pipeline
     }
+    /// Mutable access to the pipeline, for settings that only affect it (such
+    /// as the number of threads) and do not require rebuilding the board.
+    pub fn pipeline_mut(&mut self) -> &mut P {
+        &mut self.pipeline
+    }
     /// The execution backend it was created with.
     pub fn par(&self) -> &X {
         &self.inner.par
@@ -156,6 +178,13 @@ impl<B, P: Pipeline, X, W: PixelWalk> Computation<B, P, X, W> {
     /// The pixel walker it was created with.
     pub fn walk(&self) -> &W {
         &self.inner.walk
+    }
+    /// Replaces the decay rule without rebuilding the board.
+    pub fn set_decay(&mut self, decay: decay::Decay) {
+        self.inner.decay = decay;
+    }
+    pub fn decay(&self) -> decay::Decay {
+        self.inner.decay
     }
 }
 
@@ -178,6 +207,25 @@ where
         decay: decay::Decay,
         walk: W,
     ) -> Result<Self, RectAreaError> {
+        static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
+        match Self::with_board_with_cancel(par, pipeline, board, rect, decay, walk, &NEVER_CANCEL) {
+            Ok(this) => Ok(this),
+            Err(ComputationError::Area(error)) => Err(error),
+            Err(ComputationError::Cancelled) => unreachable!("the local token is never set"),
+        }
+    }
+
+    /// Same as [`Self::with_board`], but checks `cancel` while the first best
+    /// line of every color map is resolved.
+    pub fn with_board_with_cancel(
+        par: X,
+        pipeline: P,
+        board: B,
+        rect: Rect<usize>,
+        decay: decay::Decay,
+        walk: W,
+        cancel: &AtomicBool,
+    ) -> Result<Self, ComputationError> {
         let workers = par.workers();
         let mut this = Self {
             pipeline,
@@ -193,10 +241,16 @@ where
         let map_len = this.inner.rect.area();
         for map in this.pipeline.color_maps_mut() {
             if map.weights.len() != map_len {
-                return Err(RectAreaError);
+                return Err(ComputationError::Area(RectAreaError));
             }
-            if let Some(line) = this.inner.get_best_line(map) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ComputationError::Cancelled);
+            }
+            if let Some(line) = this.inner.get_best_line(map, Some(cancel)) {
                 map.anchor = line.anchor;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ComputationError::Cancelled);
             }
         }
         Ok(this)
@@ -274,7 +328,7 @@ where
     fn next(&mut self) -> Option<Self::Item> {
         self.pipeline.next().and_then(|index| {
             let map = self.pipeline.color_map_mut(&index);
-            self.inner.get_best_line(map).map(|line| {
+            self.inner.get_best_line(map, None).map(|line| {
                 let segment = match B::get_segment_mut(&mut self.inner.board, line.segment_idx) {
                     Some(segment) => segment,
                     None => return Err(StepError),
@@ -345,12 +399,14 @@ where
     fn get_best_line(
         &mut self,
         map: &mut ColorMap<P::Anchor, P::Color>,
+        cancel: Option<&AtomicBool>,
     ) -> Option<NextLine<B::Anchor>> {
         let work = ComputationWork {
             board: &self.board,
             anchor: &map.anchor,
             weights: &map.weights,
             walk: &self.walk,
+            cancel,
         };
         self.par.for_each(&mut self.bufs, work);
         self.bufs

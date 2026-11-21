@@ -43,6 +43,7 @@ image = { workspace = true, features = [
     "webp",
 ] }
 thiserror = { workspace = true }
+async-channel = "2"
 serde = { workspace = true }
 serde_json = "1"
 rust-i18n = "4"

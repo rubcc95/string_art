@@ -65,6 +65,7 @@ impl SettingsPanel {
         }
     }
 
+    #[allow(dead_code)]
     pub fn settings(&self) -> Settings {
         self.settings
     }

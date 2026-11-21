@@ -1,6 +1,7 @@
 //! One workspace: an imported image and everything derived from it.
 
 mod ellipse;
+mod prepare;
 mod settings;
 mod tabs;
 
@@ -14,6 +15,8 @@ use crate::ui;
 
 use super::AppView;
 use super::settings::{Settings, SettingsPanel, SettingsPanelEvent};
+
+use prepare::{Preparation, PreparedComputation};
 
 pub(crate) use ellipse::EllipseState;
 
@@ -34,6 +37,9 @@ pub(crate) struct Workspace {
     computations: Vec<ComputationTab>,
     /// `None` shows the settings view. Computations are selected by index.
     active: Option<usize>,
+    preparation: Preparation,
+    /// Tabs created while the board was still being built, in creation order.
+    pending_tabs: Vec<usize>,
 }
 
 /// One computation started from an image's settings.
@@ -42,6 +48,17 @@ pub(crate) struct ComputationTab {
     /// The settings the computation was started with.
     #[allow(dead_code)] // Used once computations actually run.
     settings: Settings,
+    /// Ready-to-run computation, once the background job finishes.
+    #[allow(dead_code)] // Consumed by the render driver.
+    computation: Option<PreparedComputation>,
+    state: ComputationState,
+}
+
+#[derive(Clone, Debug)]
+enum ComputationState {
+    PreparingBoard,
+    Ready,
+    Failed(String),
 }
 
 impl ComputationTab {
@@ -61,11 +78,13 @@ impl Workspace {
         let panel = cx.new(|cx| SettingsPanel::new(settings, cx));
         let subscription = cx.subscribe(&panel, |this, _, event, cx| {
             let SettingsPanelEvent::Changed(settings) = *event;
-            this.settings = settings;
-            cx.notify();
+            this.on_settings_changed(settings, cx);
         });
 
-        Self {
+        let (results, results_rx) = async_channel::unbounded();
+        let preparation = Preparation::new(cx.background_executor().clone(), results);
+
+        let mut workspace = Self {
             image,
             settings,
             ellipse: EllipseState::default(),
@@ -74,7 +93,29 @@ impl Workspace {
             start_focus_subscriptions: Vec::new(),
             computations: Vec::new(),
             active: None,
-        }
+            preparation,
+            pending_tabs: Vec::new(),
+        };
+
+        workspace.preparation.request_image(
+            workspace.image.rgba.clone(),
+            workspace.ellipse.frame,
+            workspace.settings,
+        );
+
+        cx.spawn(async move |this, cx| {
+            while let Ok(prepared) = results_rx.recv().await {
+                if this
+                    .update(cx, |this, cx| this.apply_prepared(prepared, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        workspace
     }
 
     pub fn image(&self) -> &ImportedImage {
@@ -83,6 +124,73 @@ impl Workspace {
 
     pub fn computation_count(&self) -> usize {
         self.computations.len()
+    }
+
+    fn on_settings_changed(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        let structural_changed = settings.structural() != self.settings.structural();
+        self.settings = settings;
+        if structural_changed {
+            self.schedule_current();
+        }
+        cx.notify();
+    }
+
+    /// Requests the preparation for the current frame and settings, reusing the
+    /// prepared image when it is still valid.
+    fn schedule_current(&mut self) {
+        if self.preparation.has_image_for(self.ellipse.frame) {
+            self.preparation.request_computation(self.settings);
+        } else {
+            self.preparation.request_image(
+                self.image.rgba.clone(),
+                self.ellipse.frame,
+                self.settings,
+            );
+        }
+    }
+
+    /// Called when a drag on the ellipse ends. Only the image changes, so this
+    /// never regenerates the image when the frame did not move.
+    pub(super) fn commit_ellipse(&mut self, cx: &mut Context<Self>) {
+        if self.preparation.requested_frame() == Some(self.ellipse.frame) {
+            return;
+        }
+        self.preparation
+            .request_image(self.image.rgba.clone(), self.ellipse.frame, self.settings);
+        cx.notify();
+    }
+
+    fn apply_prepared(&mut self, prepared: prepare::Prepared, cx: &mut Context<Self>) {
+        match self.preparation.apply(prepared) {
+            prepare::Applied::Ignored | prepare::Applied::ImageOnly => {}
+
+            prepare::Applied::Failed(message) => {
+                for index in self.pending_tabs.drain(..) {
+                    if let Some(tab) = self.computations.get_mut(index) {
+                        tab.state = ComputationState::Failed(message.clone());
+                    }
+                }
+                cx.notify();
+            }
+
+            prepare::Applied::Ready(mut computation) => {
+                prepare::apply_runtime_settings(&mut computation, self.settings);
+
+                if let Some(index) = self.pending_tabs.first().copied() {
+                    self.pending_tabs.remove(0);
+                    if let Some(tab) = self.computations.get_mut(index) {
+                        tab.settings = self.settings;
+                        tab.computation = Some(computation);
+                        tab.state = ComputationState::Ready;
+                    }
+                    self.schedule_current();
+                } else {
+                    self.preparation.set_ready(computation);
+                }
+
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn commit_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -99,8 +207,12 @@ impl Workspace {
         match self.active.and_then(|active| self.computations.get(active)) {
             None => self.settings_view(split, window, cx).into_any_element(),
             Some(computation) => {
-                ui::empty_state(computation.name(), t!("workspace.empty").to_string())
-                    .into_any_element()
+                let message = match &computation.state {
+                    ComputationState::PreparingBoard => t!("workspace.preparing_board").to_string(),
+                    ComputationState::Ready => t!("workspace.empty").to_string(),
+                    ComputationState::Failed(message) => message.clone(),
+                };
+                ui::empty_state(computation.name(), message).into_any_element()
             }
         }
     }

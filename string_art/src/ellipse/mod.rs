@@ -5,6 +5,10 @@ use board::*;
 use geometry::Rect;
 use nails::*;
 use std::f32::consts::PI;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// How often the cancellation flag is checked while the segments are built.
+const CANCEL_CHECK_INTERVAL: usize = 1024;
 
 #[derive(Debug, Clone)]
 pub struct Ellipse<N: nails::Builder> {
@@ -24,6 +28,26 @@ impl<N: nails::Builder> Ellipse<N> {
         nail_builder: N,
         nail_count: usize,
         min_nail_distance: usize,
+    ) -> Result<Self, Error<N::Error>> {
+        static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
+        Self::new_with_cancel(
+            rect,
+            nail_builder,
+            nail_count,
+            min_nail_distance,
+            &NEVER_CANCEL,
+        )
+    }
+
+    /// Builds the ellipse, periodically checking `cancel`. When the flag is
+    /// raised, the partially built board is dropped and [`Error::Cancelled`] is
+    /// returned.
+    pub fn new_with_cancel(
+        rect: Rect<f32>,
+        nail_builder: N,
+        nail_count: usize,
+        min_nail_distance: usize,
+        cancel: &AtomicBool,
     ) -> Result<Self, Error<N::Error>> {
         // The bound is not optional: `into_board` computes `nail_count - 2 * min - 1`
         // and `index_of` solves for `nail_count - (min + 1)`. With `min` too
@@ -49,18 +73,34 @@ impl<N: nails::Builder> Ellipse<N> {
         let nails_view = nails.as_slice();
         let builder = &nail_builder;
 
+        // Exact number of segments the iterator below will produce. Reserving
+        // once avoids repeated reallocations of a potentially huge vector.
+        let pair_count = (0..nail_count)
+            .map(|big| {
+                let dt_to_end = nail_count - big - 1;
+                let start = min_nail_distance.saturating_sub(dt_to_end);
+                let end = big.saturating_sub(min_nail_distance);
+                end.saturating_sub(start)
+            })
+            .fold(0usize, usize::saturating_add);
+        let capacity = pair_count.saturating_mul(<N::Links as nails::Links>::SQ_LEN);
+        let mut segments = Vec::with_capacity(capacity);
+        for (created, (big, small)) in Self::get_anchors(nail_count, min_nail_distance).enumerate()
+        {
+            if created % CANCEL_CHECK_INTERVAL == 0 && cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let segment = builder
+                .create_segment(
+                    (&nails_view[small.idx], small.link),
+                    (&nails_view[big.idx], big.link),
+                )
+                .map_err(Error::Nail)?;
+            segments.push(segment.into());
+        }
+
         let this = Self {
-            segments: Self::get_anchors(nail_count, min_nail_distance)
-                .map(|(big, small)| {
-                    Ok(builder
-                        .create_segment(
-                            (&nails_view[small.idx], small.link),
-                            (&nails_view[big.idx], big.link),
-                        )?
-                        .into())
-                })
-                .collect::<Result<Vec<_>, N::Error>>()
-                .map_err(Error::Nail)?,
+            segments,
             handle: nail_builder.anchor_builder(),
             min_nail_distance,
             nail_count,
@@ -181,6 +221,8 @@ pub enum Error<N> {
     Nail(N),
     #[error("The minimum distance between nails must be smaller than {0}.")]
     Distancer(usize),
+    #[error("The computation was cancelled.")]
+    Cancelled,
 }
 
 #[cfg(test)]
@@ -293,5 +335,12 @@ mod test {
     fn rejects_min_distance_too_large() {
         let result = Ellipse::new(Rect::new(10.0, 10.0), Point, 10, 5);
         assert!(matches!(result, Err(Error::Distancer(4))));
+    }
+
+    #[test]
+    fn stops_building_when_cancelled() {
+        let cancel = AtomicBool::new(true);
+        let result = Ellipse::new_with_cancel(Rect::new(100.0, 100.0), Point, 512, 10, &cancel);
+        assert!(matches!(result, Err(Error::Cancelled)));
     }
 }

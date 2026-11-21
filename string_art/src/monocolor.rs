@@ -11,6 +11,34 @@ impl<A> Monocolor<A> {
     pub fn weights(&self) -> &[Frac] {
         &self.map.weights
     }
+
+    /// Number of threads the pipeline yields.
+    pub fn set_threads(&mut self, threads: u32) {
+        self.threads = threads;
+    }
+
+    pub fn threads(&self) -> u32 {
+        self.threads
+    }
+
+    /// Inverted luma of every pixel, in row-major order.
+    ///
+    /// Kept separate from [`Self::from_image`] so the same conversion can be
+    /// reused when the pixel buffer is prepared in the background.
+    #[cfg(feature = "image")]
+    pub fn weights_from_image(
+        image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
+    ) -> Vec<Frac> {
+        use image::Pixel;
+        image
+            .pixels()
+            .map(|(_, _, mut pixel)| {
+                pixel.invert();
+                let [r] = pixel.to_luma().0;
+                frac_from_u8(r)
+            })
+            .collect()
+    }
 }
 
 impl<A: Default> Monocolor<A> {
@@ -31,19 +59,11 @@ impl<A: Default> Monocolor<A> {
         image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
         threads: u32,
     ) -> Self {
-        use image::Pixel;
         Self {
             map: ColorMap {
                 anchor: A::default(),
                 color: Black,
-                weights: image
-                    .pixels()
-                    .map(|(_, _, mut pixel)| {
-                        pixel.invert();
-                        let [r] = pixel.to_luma().0;
-                        frac_from_u8(r)
-                    })
-                    .collect(),
+                weights: Self::weights_from_image(image),
             },
             threads,
         }

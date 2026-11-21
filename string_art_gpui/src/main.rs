@@ -6,7 +6,6 @@ mod app;
 #[allow(dead_code)]
 mod bench;
 mod config;
-#[cfg(feature = "multithreaded")]
 #[allow(dead_code)]
 mod exec;
 mod i18n;

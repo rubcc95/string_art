@@ -10,6 +10,8 @@ const MAX_SIZE_CM: f64 = 1000.;
 const DEFAULT_WIDTH_CM: f64 = 30.;
 /// Default amount of energy removed when a thread passes over a pixel.
 const DEFAULT_DECAY: f32 = 0.9;
+/// Default number of threads drawn in one work.
+const DEFAULT_THREADS: u32 = 3000;
 
 /// The settings a computation is started with.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,6 +20,7 @@ pub(crate) struct Settings {
     pub min_nail_distance: usize,
     pub nail_radius_px: f32,
     pub thread_width_px: f32,
+    pub threads: u32,
     pub decay: f32,
     pub width_cm: f32,
     pub height_cm: f32,
@@ -33,6 +36,7 @@ impl Default for Settings {
             min_nail_distance: 20,
             nail_radius_px: 2.,
             thread_width_px: 1.,
+            threads: DEFAULT_THREADS,
             decay: DEFAULT_DECAY,
             width_cm: DEFAULT_WIDTH_CM as f32,
             height_cm: DEFAULT_WIDTH_CM as f32,
@@ -41,9 +45,26 @@ impl Default for Settings {
     }
 }
 
+/// The settings that change the prebuilt computation. Everything else (decay,
+/// threads, physical size, thread width) is applied when a computation starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StructuralSettings {
+    pub nail_count: usize,
+    pub min_nail_distance: usize,
+    pub nail_radius_px: f32,
+}
+
 impl Settings {
     pub fn aspect(&self) -> f32 {
         self.aspect
+    }
+
+    pub fn structural(&self) -> StructuralSettings {
+        StructuralSettings {
+            nail_count: self.nail_count,
+            min_nail_distance: self.min_nail_distance,
+            nail_radius_px: self.nail_radius_px,
+        }
     }
 
     /// Sets the aspect ratio of the ellipse and adapts the height to it,
@@ -99,6 +120,7 @@ impl Settings {
             }
             SettingField::Radius => self.nail_radius_px = round_tenth(value) as f32,
             SettingField::ThreadWidth => self.thread_width_px = round_tenth(value) as f32,
+            SettingField::Threads => self.threads = value.round() as u32,
             SettingField::Decay => self.decay = round_hundredth(value) as f32,
             SettingField::Width => self.set_width(value),
             SettingField::Height => self.set_height(value),
@@ -141,17 +163,19 @@ pub(crate) enum SettingField {
     MinDistance,
     Radius,
     ThreadWidth,
+    Threads,
     Decay,
     Width,
     Height,
 }
 
 impl SettingField {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Nails,
         Self::MinDistance,
         Self::Radius,
         Self::ThreadWidth,
+        Self::Threads,
         Self::Decay,
         Self::Width,
         Self::Height,
@@ -163,6 +187,7 @@ impl SettingField {
             Self::MinDistance => t!("settings.min_distance.label"),
             Self::Radius => t!("settings.radius.label"),
             Self::ThreadWidth => t!("settings.thread_width.label"),
+            Self::Threads => t!("settings.threads.label"),
             Self::Decay => t!("settings.decay.label"),
             Self::Width => t!("settings.width.label"),
             Self::Height => t!("settings.height.label"),
@@ -176,6 +201,7 @@ impl SettingField {
             Self::MinDistance => t!("settings.min_distance.hint"),
             Self::Radius => t!("settings.radius.hint"),
             Self::ThreadWidth => t!("settings.thread_width.hint"),
+            Self::Threads => t!("settings.threads.hint"),
             Self::Decay => t!("settings.decay.hint"),
             Self::Width => t!("settings.width.hint"),
             Self::Height => t!("settings.height.hint"),
@@ -185,7 +211,7 @@ impl SettingField {
 
     pub fn suffix(self) -> String {
         match self {
-            Self::Nails | Self::MinDistance | Self::Decay => String::new(),
+            Self::Nails | Self::MinDistance | Self::Threads | Self::Decay => String::new(),
             Self::Radius | Self::ThreadWidth => t!("units.px").to_string(),
             Self::Width | Self::Height => t!("units.cm").to_string(),
         }
@@ -193,7 +219,7 @@ impl SettingField {
 
     pub fn decimals(self) -> u8 {
         match self {
-            Self::Nails | Self::MinDistance => 0,
+            Self::Nails | Self::MinDistance | Self::Threads => 0,
             Self::Decay => 2,
             Self::Radius | Self::ThreadWidth | Self::Width | Self::Height => 1,
         }
@@ -201,7 +227,7 @@ impl SettingField {
 
     pub fn step(self) -> f64 {
         match self {
-            Self::Nails | Self::MinDistance => 1.,
+            Self::Nails | Self::MinDistance | Self::Threads => 1.,
             Self::Decay => 0.01,
             Self::Radius | Self::ThreadWidth | Self::Width | Self::Height => 0.1,
         }
@@ -213,6 +239,7 @@ impl SettingField {
             Self::MinDistance => settings.min_nail_distance as f64,
             Self::Radius => f64::from(settings.nail_radius_px),
             Self::ThreadWidth => f64::from(settings.thread_width_px),
+            Self::Threads => f64::from(settings.threads),
             Self::Decay => f64::from(settings.decay),
             Self::Width => f64::from(settings.width_cm),
             Self::Height => f64::from(settings.height_cm),
@@ -227,6 +254,7 @@ impl SettingField {
                 (1., max as f64)
             }
             Self::Radius | Self::ThreadWidth => (0.1, 8.),
+            Self::Threads => (1., 100_000.),
             Self::Decay => (0., 1.),
             Self::Width | Self::Height => (MIN_SIZE_CM, MAX_SIZE_CM),
         }
@@ -256,6 +284,44 @@ mod tests {
         assert_eq!(settings.min_nail_distance, 1);
         settings.apply(SettingField::Decay, 9.);
         assert_eq!(settings.decay, 1.);
+        settings.apply(SettingField::Threads, 1234.4);
+        assert_eq!(settings.threads, 1234);
+    }
+
+    #[test]
+    fn only_board_parameters_are_structural() {
+        let settings = Settings::default();
+        let structural = settings.structural();
+
+        for field in [
+            SettingField::Threads,
+            SettingField::ThreadWidth,
+            SettingField::Decay,
+            SettingField::Width,
+            SettingField::Height,
+        ] {
+            let mut changed = settings;
+            changed.apply(field, field.value(&settings) + 5.);
+            assert_eq!(
+                changed.structural(),
+                structural,
+                "{field:?} must not rebuild the computation"
+            );
+        }
+
+        for field in [
+            SettingField::Nails,
+            SettingField::MinDistance,
+            SettingField::Radius,
+        ] {
+            let mut changed = settings;
+            changed.apply(field, field.value(&settings) + 1.);
+            assert_ne!(
+                changed.structural(),
+                structural,
+                "{field:?} must rebuild the computation"
+            );
+        }
     }
 
     #[test]

@@ -5074,6 +5074,8 @@ dependencies = [
  "string_art_color",
  "string_art_executor",
  "string_art_geometry",
+ "string_art_serial",
+ "string_art_threads",
  "thiserror 2.0.21",
 ]
 
@@ -5104,6 +5106,7 @@ dependencies = [
 name = "string_art_gpui"
 version = "0.2.0-alpha.1"
 dependencies = [
+ "async-channel",
  "directories",
  "gpui",
  "gpui_platform",
@@ -5145,6 +5148,13 @@ dependencies = [
 
 [[package]]
 name = "string_art_serial"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "string_art_executor",
+]
+
+[[package]]
+name = "string_art_threads"
 version = "0.2.0-alpha.1"
 dependencies = [
  "string_art_executor",

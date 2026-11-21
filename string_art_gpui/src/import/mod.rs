@@ -43,8 +43,8 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
 pub struct ImportedImage {
     pub name: String,
     /// The decoded source, at most [`MAX_SOURCE_DIMENSION`] on its largest side.
-    #[allow(dead_code)]
-    pub rgba: RgbaImage,
+    /// Shared with the background preparation without copying it.
+    pub rgba: Arc<RgbaImage>,
     /// A downscaled BGRA texture for the preview.
     pub preview: Arc<RenderImage>,
     pub width: u32,
@@ -144,7 +144,7 @@ pub fn decode(name: impl Into<String>, bytes: &[u8]) -> Result<ImportedImage, Im
         name,
         width: rgba.width(),
         height: rgba.height(),
-        rgba,
+        rgba: Arc::new(rgba),
         preview: Arc::new(RenderImage::new(vec![image::Frame::new(preview)])),
     })
 }

@@ -37,6 +37,14 @@ clip = []
 cached = []
 serde = ["dep:serde", "string_art_geometry/serde", "fixed/serde"]
 
+[dev-dependencies]
+string_art_serial = { workspace = true }
+string_art_threads = { workspace = true }
+
+[[example]]
+name = "parallel_check"
+required-features = ["image"]
+
 [[bench]]
 name = "walk"
 harness = false
