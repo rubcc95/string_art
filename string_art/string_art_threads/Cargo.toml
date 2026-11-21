@@ -1,0 +1,21 @@
+[package]
+name = "string_art_threads"
+description = "Minimal std-thread executor backend for string_art."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+string_art_executor = { workspace = true }
+
+[[bench]]
+name = "dispatch"
+harness = false

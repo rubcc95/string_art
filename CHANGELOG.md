@@ -5,10 +5,11 @@
 ### Added
 - `string_art_threads`: dependency-free parallel backend on top of
   `std::thread`. It keeps a fixed pool alive, runs one batch on the caller and
-  distributes the rest, and synchronizes each call with a generation counter
-  plus `park`/`unpark`. Workers yield briefly before sleeping, so it beats
-  work-stealing on balanced batches without competing with the caller on CPUs
-  with SMT. It is the default backend for the examples and benches.
+  distributes the rest, and synchronizes each call lock-free: a per-call state
+  published on the caller's stack, a generation counter and `park`/`unpark`.
+  Workers yield briefly before sleeping, so it beats work-stealing on balanced
+  batches without competing with the caller on CPUs with SMT. It is the
+  default backend for the examples and benches.
 - `string_art`: the `parallel_check` example compares `SerialExec` and
   `ThreadsExec` step by step and doubles as the minimal parallel setup.
 - `string_art`: pluggable pixel traversal through the `walk` module. `Clip`
