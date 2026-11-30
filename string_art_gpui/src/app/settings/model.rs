@@ -447,7 +447,9 @@ impl SettingField {
                 let max = (settings.nail_count.saturating_sub(1) / 2).max(1);
                 (1., max as f64)
             }
-            Self::Radius | Self::ThreadWidth => (0.1, 8.),
+            // A radius of zero builds point nails.
+            Self::Radius => (0., 8.),
+            Self::ThreadWidth => (0.1, 8.),
             Self::Threads => (1., 100_000.),
             Self::Decay | Self::Alpha => (0., 1.),
             Self::Width | Self::Height => (MIN_SIZE_CM, MAX_SIZE_CM),
@@ -482,6 +484,10 @@ mod tests {
         let mut settings = Settings::default();
         settings.apply(SettingField::Radius, 99.);
         assert_eq!(settings.nail_radius_px, 8.);
+        settings.apply(SettingField::Radius, 0.04);
+        assert_eq!(settings.nail_radius_px, 0.);
+        settings.apply(SettingField::Radius, -1.);
+        assert_eq!(settings.nail_radius_px, 0.);
         settings.apply(SettingField::ThreadWidth, 0.03);
         assert_eq!(settings.thread_width_px, 0.1);
         settings.apply(SettingField::MinDistance, 0.);

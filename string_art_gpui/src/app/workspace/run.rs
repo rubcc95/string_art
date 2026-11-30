@@ -18,28 +18,15 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
+use crate::guard;
+use crate::memory::{self, Lease};
 use async_channel::Sender;
 use gpui::BackgroundExecutor;
 use rtrb::{Consumer, RingBuffer};
-use string_art::{
-    geometry::Segment,
-    nails::{Anchor, circular::Direction},
-};
 
-use crate::guard;
-use crate::memory::{self, Lease};
-
+pub(crate) use super::computation::Line;
+use super::computation::LineLegend;
 use super::prepare::PreparedComputation;
-
-/// One thread of the work.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Line {
-    /// Nail the thread starts from.
-    #[allow(dead_code)] // Part of the result; read once it is exported.
-    pub anchor: Anchor<Direction>,
-    /// Endpoints, in computation pixels.
-    pub segment: Segment<f32>,
-}
 
 /// What the driver is doing, as far as it can tell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +59,9 @@ pub(crate) struct Run {
     /// driver.
     resume: Option<Sender<()>>,
     lines: Consumer<Line>,
+    /// What the indices of the lines mean.
+    #[allow(dead_code)] // Read once the result is exported.
+    legend: Arc<dyn LineLegend>,
     total: usize,
     _lease: Lease<'static>,
 }
@@ -89,6 +79,7 @@ impl Run {
         mut computation: PreparedComputation,
     ) -> Option<Self> {
         let total = computation.len();
+        let legend = computation.legend().clone();
         let lease = memory::try_lease(Self::bytes(total))?;
         let (mut producer, lines) = RingBuffer::new(total);
         let control = Arc::new(Control {
@@ -125,11 +116,7 @@ impl Run {
                 }
 
                 let status = match step {
-                    Some(Ok(step)) => {
-                        let line = Line {
-                            anchor: step.anchor,
-                            segment: step.segment,
-                        };
+                    Some(Ok(line)) => {
                         match producer.push(line) {
                             Ok(()) => continue,
                             // The pipeline yielded more than its length.
@@ -151,6 +138,7 @@ impl Run {
             control,
             resume: Some(resume),
             lines,
+            legend,
             total,
             _lease: lease,
         })
@@ -309,7 +297,7 @@ mod tests {
     #[test]
     fn every_walker_and_criterion_runs_to_the_end() {
         let exec = executor();
-        for cached in [false, true] {
+        for (cached, radius) in [(false, 0.5), (true, 0.5), (false, 0.), (true, 0.)] {
             for (criterion, alpha) in [
                 (SelectionCriterion::Mean, 0.),
                 (SelectionCriterion::SquaredError, 0.),
@@ -317,6 +305,7 @@ mod tests {
             ] {
                 let mut settings = test_settings(50);
                 settings.nail_count = 64;
+                settings.nail_radius_px = radius;
                 settings.cached = cached;
                 settings.criterion = criterion;
                 settings.alpha = alpha;
@@ -326,7 +315,7 @@ mod tests {
                 assert_eq!(
                     run.status(),
                     DriverStatus::Finished,
-                    "cached={cached} {criterion:?} α={alpha}"
+                    "cached={cached} radius={radius} {criterion:?} α={alpha}"
                 );
                 assert_eq!(run.published(), 50);
             }

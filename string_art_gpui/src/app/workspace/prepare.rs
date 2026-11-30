@@ -29,14 +29,14 @@ use gpui::BackgroundExecutor;
 use image::{GenericImageView, Luma, Pixel as _, Rgba, RgbaImage, imageops};
 use rust_i18n::t;
 use string_art::{
-    Cached, Clip, Decay, Ellipse, Frac, Mean, Monocolor, PixelWalk, SquaredError,
+    Cached, Clip, Color, Decay, Ellipse, Frac, Mean, Monocolor, PixelWalk, SquaredError,
     SquaredErrorAlpha,
     board::IntoBoard,
-    computation::{ComputationError, ComputationExecutor},
+    computation::{ComputationError, ComputationExecutor, Pipeline},
     criterion::Criterion,
     ellipse,
     geometry::Rect,
-    nails::{Anchor, Circular, circular::Direction},
+    nails::{self, Anchor, Circular, Point, circular::Direction},
 };
 
 use crate::exec::GpuiExec;
@@ -45,7 +45,7 @@ use crate::memory::{self, Lease};
 use crate::ui::EllipseFrame;
 
 use super::super::settings::{SelectionCriterion, Settings};
-use super::computation::{Computation, Pipe};
+use super::computation::{Computation, LineLegend, NailLegend, Pipe};
 
 /// Wait after the last request before starting a build.
 const PREPARE_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -61,13 +61,16 @@ macro_rules! prep_log {
     };
 }
 
-pub(crate) type PreparedBoard = <Ellipse<Circular> as IntoBoard>::Board;
+/// The board of an ellipse of `N` nails.
+type BoardOf<N> = <Ellipse<N> as IntoBoard>::Board;
 
 /// A ready-to-run computation together with the share of the memory budget its
 /// board, weights and line cache hold. The leases are returned when the
 /// computation is dropped.
 pub(crate) struct PreparedComputation {
     computation: Box<dyn Computation>,
+    /// What the indices of its lines mean.
+    legend: Arc<dyn LineLegend>,
     /// Factor from pixels of the original image to computation pixels.
     image_scale: f32,
     _lease: Lease<'static>,
@@ -78,6 +81,10 @@ pub(crate) struct PreparedComputation {
 impl PreparedComputation {
     pub(crate) fn image_scale(&self) -> f32 {
         self.image_scale
+    }
+
+    pub(crate) fn legend(&self) -> &Arc<dyn LineLegend> {
+        &self.legend
     }
 }
 
@@ -227,8 +234,19 @@ pub(crate) fn computation_bytes(settings: &Settings, pixels: usize) -> Option<us
         SelectionCriterion::Mean => 1,
         SelectionCriterion::SquaredError => 2,
     };
-    Ellipse::<Circular>::estimated_bytes(settings.nail_count, settings.min_nail_distance)?
-        .checked_add(pixels.checked_mul(size_of::<Frac>())?.checked_mul(maps)?)
+    let (count, min) = (settings.nail_count, settings.min_nail_distance);
+    let board = if uses_point_nails(settings) {
+        Ellipse::<Point>::estimated_bytes(count, min)?
+    } else {
+        Ellipse::<Circular>::estimated_bytes(count, min)?
+    };
+    board.checked_add(pixels.checked_mul(size_of::<Frac>())?.checked_mul(maps)?)
+}
+
+/// A radius of zero builds point nails: one straight segment per pair of
+/// nails instead of the four tangents of circular ones.
+fn uses_point_nails(settings: &Settings) -> bool {
+    settings.nail_radius_px <= 0.
 }
 
 /// The error shown when the line cache does not fit in memory.
@@ -261,9 +279,29 @@ pub(crate) fn build_computation(
     exec: GpuiExec,
     cancel: &AtomicBool,
 ) -> Result<PreparedComputation, PrepareError> {
+    if uses_point_nails(&settings) {
+        build_with_nails(image, settings, exec, cancel, Point)
+    } else {
+        let radius = settings.nail_radius_px * image.radius_scale;
+        build_with_nails(image, settings, exec, cancel, Circular(radius))
+    }
+}
+
+/// Builds the computation on an ellipse of `nails`.
+fn build_with_nails<N>(
+    image: &PreparedImage,
+    settings: Settings,
+    exec: GpuiExec,
+    cancel: &AtomicBool,
+    nails: N,
+) -> Result<PreparedComputation, PrepareError>
+where
+    N: nails::Builder + 'static,
+    N::Link: std::fmt::Display + Into<usize> + Send + Sync + 'static,
+    BoardOf<N>: Send + Sync + 'static,
+{
     let width = image.width as f32;
     let height = image.height as f32;
-    let radius = settings.nail_radius_px * image.radius_scale;
 
     // The whole computation is leased before anything is allocated. Invalid
     // nail settings have no estimate; `Ellipse` reports them below.
@@ -272,7 +310,7 @@ pub(crate) fn build_computation(
 
     let ellipse = Ellipse::new_with_cancel(
         Rect::new(height, width),
-        Circular(radius),
+        nails,
         settings.nail_count,
         settings.min_nail_distance,
         cancel,
@@ -297,9 +335,16 @@ pub(crate) fn build_computation(
 
     let board = ellipse.into_board(exec.workers());
     let rect = Rect::new(image.height, image.width);
+    let pipeline: Pipe<N::Link> = Monocolor::new(Anchor::default(), weights, settings.threads);
+    let colors = pipeline
+        .color_maps()
+        .iter()
+        .map(|map| [map.color.r(), map.color.g(), map.color.b()])
+        .collect();
+    let legend: Arc<dyn LineLegend> = Arc::new(NailLegend::<N>::new(colors));
     let parts = Parts {
         exec,
-        pipeline: Monocolor::new(Anchor::default(), weights, settings.threads),
+        pipeline,
         board,
         rect,
         decay: Decay::Flat(frac(settings.decay)),
@@ -330,6 +375,7 @@ pub(crate) fn build_computation(
 
     Ok(PreparedComputation {
         computation,
+        legend,
         image_scale: image.radius_scale,
         _lease: lease,
         _cache_lease: cache_lease,
@@ -337,17 +383,21 @@ pub(crate) fn build_computation(
 }
 
 /// Everything a computation needs except the walker and the criterion, which
-/// pick its type.
-struct Parts<'a> {
+/// pick its type, together with the nails.
+struct Parts<'a, B, L> {
     exec: GpuiExec,
-    pipeline: Pipe,
-    board: PreparedBoard,
+    pipeline: Pipe<L>,
+    board: B,
     rect: Rect<usize>,
     decay: Decay,
     cancel: &'a AtomicBool,
 }
 
-impl Parts<'_> {
+impl<B, L> Parts<'_, B, L>
+where
+    B: string_art::Board<Anchor = Anchor<L>> + Send + Sync + 'static,
+    L: Clone + Default + Into<usize> + Send + Sync + 'static,
+{
     /// Picks the criterion of `settings` for `walk`.
     fn with_walk<W>(
         self,
@@ -372,8 +422,8 @@ impl Parts<'_> {
     where
         W: PixelWalk + 'static,
         C: Criterion + 'static,
-        GpuiExec: ComputationExecutor<PreparedBoard, Pipe, W, C>,
-        string_art::Computation<PreparedBoard, Pipe, GpuiExec, W, C>: Computation,
+        GpuiExec: ComputationExecutor<B, Pipe<L>, W, C>,
+        string_art::Computation<B, Pipe<L>, GpuiExec, W, C>: Computation,
     {
         let computation = string_art::Computation::with_criterion_with_cancel(
             self.exec,
@@ -982,6 +1032,20 @@ mod tests {
 
         settings.min_nail_distance = 4096;
         assert_eq!(computation_bytes(&settings, pixels), None);
+    }
+
+    #[test]
+    fn point_nails_need_a_quarter_of_the_board() {
+        let mut settings = Settings::default();
+        let weights = computation_bytes(&Settings::default(), 0).unwrap();
+        let circular = computation_bytes(&settings, 0).unwrap();
+        settings.nail_radius_px = 0.;
+        let point = computation_bytes(&settings, 0).unwrap();
+        assert!(point < circular);
+        assert_eq!(weights, circular);
+        // One segment per pair of nails instead of four.
+        let nails = settings.nail_count * size_of::<string_art::geometry::Point<f32>>();
+        assert_eq!((circular - nails) / 4, point - nails);
     }
 
     #[test]

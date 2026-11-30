@@ -72,6 +72,13 @@
   aspect keeps the total. The prepared image is identified by its crop and its
   resolution, and the memory estimate before Start counts the resolution and
   the live preview canvas.
+- `string_art_gpui`: a nail radius of zero builds point nails (one straight
+  segment per pair of nails instead of four tangents), with a board and a line
+  cache four times smaller.
+- `string_art_gpui`: each step leaves the computation as a `Line` of indices
+  (nail, link, color) next to its segment, no larger than the typed core step,
+  and a `LineLegend` says what those indices mean. Both are kept for the
+  export of the result.
 - `string_art_gpui`: computations run behind an object-safe `Computation`
   trait, implemented for every core `Computation` with the app's pipeline, so
   each walker and criterion keeps its monomorphized search loop.
