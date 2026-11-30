@@ -1,6 +1,7 @@
 use std::iter::FusedIterator;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::criterion::{Criterion, Mean};
 use crate::num::Frac;
 #[cfg(feature = "clip")]
 use crate::walk::Clip;
@@ -17,6 +18,10 @@ pub struct ColorMap<A, C> {
     pub weights: Vec<Frac>,
 }
 
+/// Sequence of colors to draw, with one [`ColorMap`] per color.
+///
+/// `Index::into()` must be the position of its map in [`Self::color_maps`]:
+/// the computation keeps the state of the [`Criterion`] by that position.
 pub trait Pipeline: Iterator<Item = Self::Index> {
     type Anchor: Clone;
     type Color: Clone;
@@ -28,45 +33,51 @@ pub trait Pipeline: Iterator<Item = Self::Index> {
     fn color_maps_mut(&mut self) -> &mut [ColorMap<Self::Anchor, Self::Color>];
 }
 
-pub trait ComputationExecutor<B, P, W>:
-    for<'a> Executor<WorkBuffer<P>, ComputationWork<'a, B, P, W>>
+pub trait ComputationExecutor<B, P, W, C = Mean>:
+    for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>
 where
     B: Board,
     P: Pipeline<Anchor = B::Anchor>,
     W: PixelWalk,
+    C: Criterion,
 {
 }
 
-impl<T, B, P, W> ComputationExecutor<B, P, W> for T
+impl<T, B, P, W, C> ComputationExecutor<B, P, W, C> for T
 where
-    T: for<'a> Executor<WorkBuffer<P>, ComputationWork<'a, B, P, W>>,
+    T: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
     B: Board,
     P: Pipeline<Anchor = B::Anchor>,
     W: PixelWalk,
+    C: Criterion,
 {
 }
 use internal::*;
 mod internal {
 
     use super::{Pipeline, PixelWalk};
-    use crate::{Board, Frac, Scalar, Work, board::SegmentRef as _};
+    use crate::criterion::{Criterion, Mean};
+    use crate::{Board, Frac, Work, board::SegmentRef as _};
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    pub struct ComputationWork<'a, B, P: Pipeline, W> {
+    pub struct ComputationWork<'a, B, P: Pipeline, W, C: Criterion = Mean> {
         pub board: &'a B,
         pub anchor: &'a P::Anchor,
         pub weights: &'a [Frac],
         pub walk: &'a W,
+        pub criterion: &'a C,
+        pub scores: &'a C::Scores,
         pub cancel: Option<&'a AtomicBool>,
     }
 
-    impl<'a, B, P, W> Work<WorkBuffer<P>> for ComputationWork<'a, B, P, W>
+    impl<'a, B, P, W, C> Work<WorkBuffer<P, C>> for ComputationWork<'a, B, P, W, C>
     where
         B: Board,
         P: Pipeline<Anchor = B::Anchor>,
         W: PixelWalk,
+        C: Criterion,
     {
-        fn run(&self, i: usize, next_line: &mut WorkBuffer<P>) {
+        fn run(&self, i: usize, next_line: &mut WorkBuffer<P, C>) {
             *next_line = None;
             if self
                 .cancel
@@ -80,9 +91,13 @@ mod internal {
                     continue;
                 }
 
-                let weight = self
-                    .walk
-                    .accumulate(segment.index(), board_segment, self.weights);
+                let weight = self.criterion.score(
+                    self.walk,
+                    segment.index(),
+                    board_segment,
+                    self.weights,
+                    self.scores,
+                );
 
                 let better = match next_line {
                     Some(current) => {
@@ -103,14 +118,14 @@ mod internal {
         }
     }
 
-    pub type WorkBuffer<P> = Option<NextLineWeighted<<P as Pipeline>::Anchor>>;
+    pub type WorkBuffer<P, C = Mean> =
+        Option<NextLineWeighted<<P as Pipeline>::Anchor, <C as Criterion>::Score>>;
 
     #[derive(Clone)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-
-    pub struct NextLineWeighted<A> {
+    pub struct NextLineWeighted<A, S> {
         pub next: NextLine<A>,
-        pub weight: Scalar,
+        pub weight: S,
     }
 
     #[derive(Clone, Default)]
@@ -120,19 +135,23 @@ mod internal {
         pub anchor: A,
     }
 
-    impl<A: Default> Default for NextLineWeighted<A> {
+    impl<A: Default, S: Default> Default for NextLineWeighted<A, S> {
         fn default() -> Self {
             Self {
                 next: Default::default(),
-                weight: Scalar::ZERO,
+                weight: S::default(),
             }
         }
     }
 }
 
-pub struct Computation<B, P: Pipeline, X, W: PixelWalk> {
+/// The step-by-step computation.
+///
+/// `C` decides which line is drawn next; see [`crate::criterion`]. It defaults
+/// to [`Mean`], the original criterion.
+pub struct Computation<B, P: Pipeline, X, W: PixelWalk, C: Criterion = Mean> {
     pipeline: P,
-    inner: Inner<B, P, X, W>,
+    inner: Inner<B, P, X, W, C>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -156,7 +175,7 @@ pub enum CachedError {
     Cache(#[from] CacheTooLarge),
 }
 
-impl<B, P: Pipeline, X, W: PixelWalk> Computation<B, P, X, W> {
+impl<B, P: Pipeline, X, W: PixelWalk, C: Criterion> Computation<B, P, X, W, C> {
     pub fn board(&self) -> &B {
         &self.inner.board
     }
@@ -168,6 +187,9 @@ impl<B, P: Pipeline, X, W: PixelWalk> Computation<B, P, X, W> {
     }
     /// Mutable access to the pipeline, for settings that only affect it (such
     /// as the number of threads) and do not require rebuilding the board.
+    ///
+    /// Changing the weights of a color map through it leaves the state of the
+    /// criterion stale.
     pub fn pipeline_mut(&mut self) -> &mut P {
         &mut self.pipeline
     }
@@ -179,12 +201,110 @@ impl<B, P: Pipeline, X, W: PixelWalk> Computation<B, P, X, W> {
     pub fn walk(&self) -> &W {
         &self.inner.walk
     }
+    /// The selection criterion it was created with.
+    pub fn criterion(&self) -> &C {
+        &self.inner.criterion
+    }
     /// Replaces the decay rule without rebuilding the board.
+    ///
+    /// Rebuilds the state of the criterion, which may depend on the decay
+    /// (nothing to do for [`Mean`]).
     pub fn set_decay(&mut self, decay: decay::Decay) {
-        self.inner.decay = decay;
+        let inner = &mut self.inner;
+        inner.decay = decay;
+        for (scores, map) in inner.scores.iter_mut().zip(self.pipeline.color_maps()) {
+            *scores = inner.criterion.init(inner.rect, &map.weights, decay);
+        }
     }
     pub fn decay(&self) -> decay::Decay {
         self.inner.decay
+    }
+}
+
+impl<B, P, X, W, C> Computation<B, P, X, W, C>
+where
+    B: Board,
+    P: Pipeline<Anchor = B::Anchor>,
+    W: PixelWalk,
+    C: Criterion,
+    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
+{
+    /// Builds the computation from an already-constructed board, with the
+    /// given selection criterion.
+    ///
+    /// `board` must have been produced with the same executor: its batches are
+    /// sized from `par.workers()`.
+    pub fn with_criterion(
+        par: X,
+        pipeline: P,
+        board: B,
+        rect: Rect<usize>,
+        decay: decay::Decay,
+        walk: W,
+        criterion: C,
+    ) -> Result<Self, RectAreaError> {
+        static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
+        match Self::with_criterion_with_cancel(
+            par,
+            pipeline,
+            board,
+            rect,
+            decay,
+            walk,
+            criterion,
+            &NEVER_CANCEL,
+        ) {
+            Ok(this) => Ok(this),
+            Err(ComputationError::Area(error)) => Err(error),
+            Err(ComputationError::Cancelled) => unreachable!("the local token is never set"),
+        }
+    }
+
+    /// Same as [`Self::with_criterion`], but checks `cancel` while the first
+    /// best line of every color map is resolved.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_criterion_with_cancel(
+        par: X,
+        pipeline: P,
+        board: B,
+        rect: Rect<usize>,
+        decay: decay::Decay,
+        walk: W,
+        criterion: C,
+        cancel: &AtomicBool,
+    ) -> Result<Self, ComputationError> {
+        let workers = par.workers();
+        let mut this = Self {
+            pipeline,
+            inner: Inner {
+                par,
+                board,
+                rect,
+                bufs: vec![None; workers],
+                decay,
+                walk,
+                criterion,
+                scores: Vec::new(),
+            },
+        };
+        let map_len = rect.area();
+        for (slot, map) in this.pipeline.color_maps_mut().iter_mut().enumerate() {
+            if map.weights.len() != map_len {
+                return Err(ComputationError::Area(RectAreaError));
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ComputationError::Cancelled);
+            }
+            let scores = this.inner.criterion.init(rect, &map.weights, decay);
+            this.inner.scores.push(scores);
+            if let Some(line) = this.inner.get_best_line(map, slot, Some(cancel)) {
+                map.anchor = line.anchor;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ComputationError::Cancelled);
+            }
+        }
+        Ok(this)
     }
 }
 
@@ -195,7 +315,8 @@ where
     W: PixelWalk,
     X: for<'a> Executor<WorkBuffer<P>, ComputationWork<'a, B, P, W>>,
 {
-    /// Builds the computation from an already-constructed board.
+    /// Builds the computation from an already-constructed board, with the
+    /// [`Mean`] criterion.
     ///
     /// `board` must have been produced with the same executor: its batches are
     /// sized from `par.workers()`.
@@ -207,12 +328,7 @@ where
         decay: decay::Decay,
         walk: W,
     ) -> Result<Self, RectAreaError> {
-        static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
-        match Self::with_board_with_cancel(par, pipeline, board, rect, decay, walk, &NEVER_CANCEL) {
-            Ok(this) => Ok(this),
-            Err(ComputationError::Area(error)) => Err(error),
-            Err(ComputationError::Cancelled) => unreachable!("the local token is never set"),
-        }
+        Self::with_criterion(par, pipeline, board, rect, decay, walk, Mean)
     }
 
     /// Same as [`Self::with_board`], but checks `cancel` while the first best
@@ -226,34 +342,7 @@ where
         walk: W,
         cancel: &AtomicBool,
     ) -> Result<Self, ComputationError> {
-        let workers = par.workers();
-        let mut this = Self {
-            pipeline,
-            inner: Inner {
-                par,
-                board,
-                rect,
-                bufs: vec![None; workers],
-                decay,
-                walk,
-            },
-        };
-        let map_len = this.inner.rect.area();
-        for map in this.pipeline.color_maps_mut() {
-            if map.weights.len() != map_len {
-                return Err(ComputationError::Area(RectAreaError));
-            }
-            if cancel.load(Ordering::Relaxed) {
-                return Err(ComputationError::Cancelled);
-            }
-            if let Some(line) = this.inner.get_best_line(map, Some(cancel)) {
-                map.anchor = line.anchor;
-            }
-            if cancel.load(Ordering::Relaxed) {
-                return Err(ComputationError::Cancelled);
-            }
-        }
-        Ok(this)
+        Self::with_criterion_with_cancel(par, pipeline, board, rect, decay, walk, Mean, cancel)
     }
 
     /// Builds the computation with a walker derived from the constructed board.
@@ -316,30 +405,35 @@ where
     }
 }
 
-impl<B, P, X, W> Iterator for Computation<B, P, X, W>
+impl<B, P, X, W, C> Iterator for Computation<B, P, X, W, C>
 where
     B: Board,
     P: Pipeline<Anchor = B::Anchor>,
     W: PixelWalk,
-    X: for<'a> Executor<WorkBuffer<P>, ComputationWork<'a, B, P, W>>,
+    C: Criterion,
+    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
 {
     type Item = Result<Step<P>, StepError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         self.pipeline.next().and_then(|index| {
+            let slot: usize = index.clone().into();
             let map = self.pipeline.color_map_mut(&index);
-            self.inner.get_best_line(map, None).map(|line| {
-                let segment = match B::get_segment_mut(&mut self.inner.board, line.segment_idx) {
+            let inner = &mut self.inner;
+            inner.get_best_line(map, slot, None).map(|line| {
+                let segment = match B::get_segment_mut(&mut inner.board, line.segment_idx) {
                     Some(segment) => segment,
                     None => return Err(StepError),
                 };
                 segment.set_used();
                 let anchor = core::mem::replace(&mut map.anchor, line.anchor);
-                self.inner.walk.apply_decay(
+                inner.criterion.apply(
+                    &inner.walk,
                     line.segment_idx,
                     segment.get_segment(),
                     &mut map.weights,
-                    self.inner.decay,
+                    &mut inner.scores[slot],
+                    inner.decay,
                 );
                 Ok(Step {
                     color: index,
@@ -355,24 +449,26 @@ where
     }
 }
 
-impl<B, P, X, W> ExactSizeIterator for Computation<B, P, X, W>
+impl<B, P, X, W, C> ExactSizeIterator for Computation<B, P, X, W, C>
 where
     B: Board,
     P: Pipeline<Anchor = B::Anchor> + ExactSizeIterator,
     W: PixelWalk,
-    X: for<'a> Executor<WorkBuffer<P>, ComputationWork<'a, B, P, W>>,
+    C: Criterion,
+    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
 {
     fn len(&self) -> usize {
         self.pipeline.len()
     }
 }
 
-impl<B, P, X, W> FusedIterator for Computation<B, P, X, W>
+impl<B, P, X, W, C> FusedIterator for Computation<B, P, X, W, C>
 where
     B: Board,
     P: Pipeline<Anchor = B::Anchor> + FusedIterator,
     W: PixelWalk,
-    X: for<'a> Executor<WorkBuffer<P>, ComputationWork<'a, B, P, W>>,
+    C: Criterion,
+    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
 {
 }
 
@@ -380,25 +476,30 @@ where
 #[error("Computation error")]
 pub struct StepError;
 
-struct Inner<B, P: Pipeline, X, W> {
+struct Inner<B, P: Pipeline, X, W, C: Criterion> {
     par: X,
     board: B,
     decay: decay::Decay,
     rect: Rect<usize>,
-    bufs: Vec<WorkBuffer<P>>,
+    bufs: Vec<WorkBuffer<P, C>>,
     walk: W,
+    criterion: C,
+    /// State of the criterion, one per color map, by `P::Index` position.
+    scores: Vec<C::Scores>,
 }
 
-impl<B, P, X, W> Inner<B, P, X, W>
+impl<B, P, X, W, C> Inner<B, P, X, W, C>
 where
     B: Board,
     P: Pipeline<Anchor = B::Anchor>,
     W: PixelWalk,
-    X: for<'a> Executor<WorkBuffer<P>, ComputationWork<'a, B, P, W>>,
+    C: Criterion,
+    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
 {
     fn get_best_line(
         &mut self,
-        map: &mut ColorMap<P::Anchor, P::Color>,
+        map: &ColorMap<P::Anchor, P::Color>,
+        slot: usize,
         cancel: Option<&AtomicBool>,
     ) -> Option<NextLine<B::Anchor>> {
         let work = ComputationWork {
@@ -406,6 +507,8 @@ where
             anchor: &map.anchor,
             weights: &map.weights,
             walk: &self.walk,
+            criterion: &self.criterion,
+            scores: &self.scores[slot],
             cancel,
         };
         self.par.for_each(&mut self.bufs, work);

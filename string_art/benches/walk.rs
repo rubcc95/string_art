@@ -10,6 +10,11 @@
 //!
 //! The three must produce the same checksum; the benchmark aborts otherwise.
 //!
+//! Each walker is also driven through the squared-error criteria
+//! ([`SquaredError`] and [`SquaredErrorAlpha`] with `α = 0.5`), whose search
+//! loop sums a precomputed per-pixel buffer instead of the mean. `Clip` and
+//! `Cached` must agree on those checksums too.
+//!
 //! Run with:
 //!
 //! ```sh
@@ -42,7 +47,7 @@ use string_art::board::{Board, IntoBoard};
 use string_art::geometry::{Rect, Segment};
 use string_art::nails::Circular;
 use string_art::walk::{Cached, Clip, PixelWalk};
-use string_art::{Ellipse, Frac, Scalar};
+use string_art::{Criterion, Decay, Ellipse, Frac, Scalar, SquaredError, SquaredErrorAlpha};
 
 type Seg = Segment<f32>;
 type BenchBoard = <Ellipse<Circular> as IntoBoard>::Board;
@@ -126,6 +131,41 @@ fn sum_walk<W: PixelWalk>(walk: &W, segments: &[Seg], weights: &[Frac]) -> u64 {
     check
 }
 
+/// Scores every segment through a criterion, as the computation does.
+fn score_walk<W: PixelWalk, C: Criterion>(
+    walk: &W,
+    criterion: &C,
+    segments: &[Seg],
+    weights: &[Frac],
+    scores: &C::Scores,
+) -> u64
+where
+    C::Score: Bits,
+{
+    let mut check = 0u64;
+    for (key, segment) in segments.iter().enumerate() {
+        check = check.wrapping_add(criterion.score(walk, key, segment, weights, scores).bits());
+    }
+    check
+}
+
+/// Checksum view of a criterion's score.
+trait Bits {
+    fn bits(self) -> u64;
+}
+
+impl Bits for Scalar {
+    fn bits(self) -> u64 {
+        self.to_bits()
+    }
+}
+
+impl Bits for u64 {
+    fn bits(self) -> u64 {
+        self
+    }
+}
+
 fn count_pixels(segments: &[Seg], rect: &Rect<usize>) -> u64 {
     let mut count = 0u64;
     for segment in segments {
@@ -197,6 +237,12 @@ fn main() {
 
         let expected = sum_ideal(&segments, &rect, &weights);
 
+        let decay = Decay::Flat(Frac::from_num(0.2));
+        let squared = SquaredError;
+        let squared_scores = squared.init(rect, &weights, decay);
+        let alpha = SquaredErrorAlpha::new(0.5);
+        let alpha_scores = alpha.init(rect, &weights, decay);
+
         println!(
             "== {size}x{size} | {} segments | {} M valid pixels",
             segments.len(),
@@ -209,6 +255,8 @@ fn main() {
             sum_walk(&clip, &segments, &weights),
             "Clip does not match the reference at {size}x{size}"
         );
+        let squared_expected = score_walk(&clip, &squared, &segments, &weights, &squared_scores);
+        let alpha_expected = score_walk(&clip, &alpha, &segments, &weights, &alpha_scores);
 
         let cached = if cache_sizes.contains(&size) {
             let estimate = Cached::estimate(&board);
@@ -220,6 +268,16 @@ fn main() {
                         expected,
                         sum_walk(&cache, &segments, &weights),
                         "Cached does not match the reference at {size}x{size}"
+                    );
+                    assert_eq!(
+                        squared_expected,
+                        score_walk(&cache, &squared, &segments, &weights, &squared_scores),
+                        "Cached and Clip disagree on SquaredError at {size}x{size}"
+                    );
+                    assert_eq!(
+                        alpha_expected,
+                        score_walk(&cache, &alpha, &segments, &weights, &alpha_scores),
+                        "Cached and Clip disagree on SquaredErrorAlpha at {size}x{size}"
                     );
                     println!(
                         "  cache: {:.1} MiB built in {:.1} ms",
@@ -254,11 +312,35 @@ fn main() {
                 body: Box::new(|| sum_walk(&clip, &segments, &weights)),
                 startup: 0.0,
             },
+            Trial {
+                name: "clip sq",
+                body: Box::new(|| {
+                    score_walk(&clip, &squared, &segments, &weights, &squared_scores)
+                }),
+                startup: 0.0,
+            },
+            Trial {
+                name: "clip sq α",
+                body: Box::new(|| score_walk(&clip, &alpha, &segments, &weights, &alpha_scores)),
+                startup: 0.0,
+            },
         ];
         if let Some((cache, build)) = &cached {
             trials.push(Trial {
                 name: "cached",
                 body: Box::new(|| sum_walk(cache, &segments, &weights)),
+                startup: *build,
+            });
+            trials.push(Trial {
+                name: "cached sq",
+                body: Box::new(|| {
+                    score_walk(cache, &squared, &segments, &weights, &squared_scores)
+                }),
+                startup: *build,
+            });
+            trials.push(Trial {
+                name: "cached sq α",
+                body: Box::new(|| score_walk(cache, &alpha, &segments, &weights, &alpha_scores)),
                 startup: *build,
             });
         }

@@ -86,6 +86,33 @@ fn clip_and_cached_accumulate_the_same() {
 }
 
 #[test]
+fn clip_and_cached_sum_the_same() {
+    let board = board();
+    let rect = Rect::new(SIZE, SIZE);
+    let segments = segments(&board);
+    let weights = weights();
+
+    let clip = Clip::new(rect);
+    let cached = Cached::from_board(&board, rect, usize::MAX).expect("the cache should fit");
+
+    for (key, segment) in &segments {
+        let (total, len) = clip.sum(*key, segment, &weights);
+        assert_eq!(
+            (total, len),
+            cached.sum(*key, segment, &weights),
+            "segment {key} differs"
+        );
+
+        let mut visited = Vec::new();
+        clip.for_each_pixel(*key, segment, |index| visited.push(index));
+        let mut from_cache = Vec::new();
+        cached.for_each_pixel(*key, segment, |index| from_cache.push(index));
+        assert_eq!(visited, from_cache, "segment {key} visits other pixels");
+        assert_eq!(visited.len(), len as usize);
+    }
+}
+
+#[test]
 fn clip_and_cached_decay_the_same() {
     let board = board();
     let rect = Rect::new(SIZE, SIZE);

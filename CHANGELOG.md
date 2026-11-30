@@ -48,8 +48,20 @@
   error; with abort (wasm) the panic hook releases the waiters before the
   thread dies, the preparation loop is restarted and the import does not stay
   busy. A panic outside the guarded work shows a persistent warning.
+- `string_art`: pluggable selection criterion through the `criterion` module.
+  `Computation` gained a `C: Criterion` type parameter, defaulting to `Mean`
+  (the original criterion, unchanged). `SquaredError` picks the line that most
+  reduces the squared error, and `SquaredErrorAlpha` divides that by `L^α` to
+  trade coverage for detail. Both keep a per-pixel `r² − f(r)²` buffer updated
+  only on the chosen line, so their search loop costs the same as the mean's.
+  New constructors: `Computation::with_criterion` and
+  `with_criterion_with_cancel`; the existing ones keep using `Mean`.
+- `string_art`: `PixelWalk::sum` (total and pixel count, for the search loop)
+  and `PixelWalk::for_each_pixel` (for updating the chosen line).
 
 ### Changed
+- `string_art`: `PixelWalk` no longer requires `Send + Sync`; the parallel
+  executors require them on the work they receive.
 - `string_art`: the computation no longer recomputes Bresenham pairs through
   `Option`/`NumCast` adapters. The pixel walk is a strategy: `Clip` calls the
   geometry rasterizer directly and `Cached` reads a precomputed index list.
