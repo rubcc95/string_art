@@ -238,7 +238,7 @@ pub(crate) fn build_computation(
     let lease = memory::try_lease(bytes).ok_or_else(|| out_of_memory(bytes))?;
 
     let ellipse = Ellipse::new_with_cancel(
-        Rect::new(width, height),
+        Rect::new(height, width),
         Circular(radius),
         settings.nail_count,
         settings.min_nail_distance,
@@ -263,7 +263,7 @@ pub(crate) fn build_computation(
     weights.extend_from_slice(&image.weights);
 
     let board = ellipse.into_board(exec.workers());
-    let rect = Rect::new(image.width, image.height);
+    let rect = Rect::new(image.height, image.width);
     let monocolor = Monocolor::new(Anchor::default(), weights, settings.threads);
     let walk = Clip::new(rect);
     let decay = Decay::Flat(frac(settings.decay));
