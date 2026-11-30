@@ -4,9 +4,15 @@
 mod screen;
 pub(super) mod sources;
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use gpui::{AppContext as _, Context, Window};
 use rust_i18n::t;
 
+use crate::guard;
 use crate::import::{ImportError, ImportedImage, decode};
 use crate::ui;
 use crate::ui::{DragHover, DragOverlay, Toast};
@@ -59,7 +65,25 @@ impl AppView {
 
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let result = background.spawn(async move { decode(name, &bytes) }).await;
+            // A panic while decoding must not leave the import busy forever:
+            // with unwind it becomes an error; with abort the decoding thread
+            // dies, raises `crashed` and `watch` stops waiting for it.
+            let crashed = Arc::new(AtomicBool::new(false));
+            let task = background.spawn({
+                let crashed = crashed.clone();
+                async move {
+                    let on_panic = || {
+                        if cfg!(panic = "abort") {
+                            crashed.store(true, Ordering::Release);
+                        }
+                    };
+                    guard::guarded(on_panic, || decode(name, &bytes))
+                        .unwrap_or(Err(ImportError::Internal))
+                }
+            });
+            let result = guard::watch(&background, task, &crashed)
+                .await
+                .unwrap_or(Err(ImportError::Internal));
             let _ = this.update(cx, |this, cx| this.finish_import(result, cx));
         })
         .detach();

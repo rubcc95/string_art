@@ -1,6 +1,8 @@
 _version: 1
 
 app.title: "String Art"
+app.fatal_error.title: "Barne-errorea"
+app.fatal_error.description: "Aplikazioaren zati batek funtzionatzeari utzi dio. Berrabiarazi (edo kargatu berriro orria) motel badabil edo erantzuten ez badu."
 
 common.close: "Itxi"
 common.or: "edo"
@@ -19,6 +21,8 @@ import.error.decode: "Ezin izan da irudia deskodetu: %{error}"
 import.error.too_large: "Irudia handiegia da (gehienez 8192 px alde bakoitzeko eta 40 megapixel)"
 import.error.unsupported_file: "«%{name}» ez da onartzen den irudia. Aukeratu PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, PNM, QOI edo TGA fitxategi bat."
 import.error.unreadable: "Ezin izan da hautatutako fitxategia irakurri."
+import.error.memory: "Ez dago memoria nahikorik irudi hau inportatzeko (%{needed} behar ditu, %{available} daude erabilgarri). Itxi beste irudi batzuk edo erabili txikiagoa."
+import.error.internal: "Barne-errore bat gertatu da irudia inportatzean."
 
 import.overlay.accepted_named: "Jaregin «%{name}» inportatzeko"
 import.overlay.accepted: "Jaregin irudia inportatzeko"
@@ -30,6 +34,7 @@ import.overlay.busy_hint: "Itxaron uneko inportazioa amaitzen den arte, eta jare
 
 settings.title: "Konfigurazioa"
 settings.start: "Hasi"
+settings.memory_exceeded: "Konfigurazio honek %{needed} memoria behar ditu eta muga %{limit} da. Murriztu iltze kopurua edo handitu gutxieneko distantzia."
 settings.dimensions: "%{width} × %{height} px"
 settings.nails.label: "Iltze kopurua"
 settings.nails.hint: "Irudiaren ertzean banatutako iltzeak"
@@ -59,4 +64,6 @@ sidebar.computations.other: "%{count} kalkulu"
 
 workspace.preparing_board: "Taula prestatzen…"
 workspace.empty: "Kalkuluaren emaitza hemen agertuko da."
+prepare.error.memory: "Ez dago memoria nahikorik taula honetarako (%{needed} behar ditu, %{available} daude erabilgarri). Itxi beste kalkulu edo irudi batzuk, edo murriztu iltze kopurua."
+prepare.error.internal: "Barne-errore bat gertatu da taula prestatzean. Berrabiarazi aplikazioa (edo kargatu berriro orria) motel badabil."
 computation.name: "Kalkulua %{number}"

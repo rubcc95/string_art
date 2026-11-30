@@ -29,16 +29,35 @@ impl<A> Monocolor<A> {
     pub fn weights_from_image(
         image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
     ) -> Vec<Frac> {
-        use image::Pixel;
         image
             .pixels()
-            .map(|(_, _, mut pixel)| {
-                pixel.invert();
-                let [r] = pixel.to_luma().0;
-                frac_from_u8(r)
-            })
+            .map(|(_, _, pixel)| weight_of(pixel))
             .collect()
     }
+
+    /// Same as [`Self::weights_from_image`], but the buffer is reserved with
+    /// `try_reserve_exact`: if the allocator refuses, it returns the error
+    /// instead of aborting (which on wasm kills the thread).
+    #[cfg(feature = "image")]
+    pub fn try_weights_from_image(
+        image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
+    ) -> Result<Vec<Frac>, std::collections::TryReserveError> {
+        let (width, height) = image.dimensions();
+        let len = (width as usize).saturating_mul(height as usize);
+        let mut weights = Vec::new();
+        weights.try_reserve_exact(len)?;
+        weights.extend(image.pixels().map(|(_, _, pixel)| weight_of(pixel)));
+        Ok(weights)
+    }
+}
+
+/// Inverted luma of one pixel: dark pixels carry the most energy.
+#[cfg(feature = "image")]
+#[inline]
+fn weight_of<P: image::Pixel<Subpixel = u8>>(mut pixel: P) -> Frac {
+    pixel.invert();
+    let [luma] = pixel.to_luma().0;
+    frac_from_u8(luma)
 }
 
 impl<A: Default> Monocolor<A> {
@@ -147,5 +166,21 @@ impl<A: Clone> Pipeline for Monocolor<A> {
     }
     fn color_maps_mut(&mut self) -> &mut [ColorMap<A, Black>] {
         core::slice::from_mut(&mut self.map)
+    }
+}
+
+#[cfg(all(test, feature = "image"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn try_weights_match_weights() {
+        let image = image::RgbaImage::from_fn(7, 5, |x, y| {
+            image::Rgba([(x * 37) as u8, (y * 51) as u8, (x * y * 13) as u8, 200])
+        });
+        let weights = Monocolor::<()>::weights_from_image(&image);
+        let try_weights = Monocolor::<()>::try_weights_from_image(&image).unwrap();
+        assert_eq!(weights, try_weights);
+        assert_eq!(try_weights.capacity(), 7 * 5);
     }
 }

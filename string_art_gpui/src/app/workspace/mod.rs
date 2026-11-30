@@ -81,8 +81,7 @@ impl Workspace {
             this.on_settings_changed(settings, cx);
         });
 
-        let (results, results_rx) = async_channel::unbounded();
-        let preparation = Preparation::new(cx.background_executor().clone(), results);
+        let preparation = Self::start_preparation(cx);
 
         let mut workspace = Self {
             image,
@@ -103,6 +102,32 @@ impl Workspace {
             workspace.settings,
         );
 
+        #[cfg(panic = "abort")]
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(crate::guard::CRASH_POLL)
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.preparation.crashed() {
+                        this.recover_preparation(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        workspace
+    }
+
+    /// Starts a background preparation loop and the task that applies its
+    /// results to this workspace.
+    fn start_preparation(cx: &mut Context<Self>) -> Preparation {
+        let (results, results_rx) = async_channel::unbounded();
+        let preparation = Preparation::new(cx.background_executor().clone(), results);
         cx.spawn(async move |this, cx| {
             while let Ok(prepared) = results_rx.recv().await {
                 if this
@@ -114,8 +139,25 @@ impl Workspace {
             }
         })
         .detach();
+        preparation
+    }
 
-        workspace
+    /// The thread of the preparation loop died (a panic with abort). Its job
+    /// will never report back: fail what was waiting for it and start a new
+    /// loop. The job is not retried; the same input would likely panic again
+    /// and take another thread with it. The next change of the user starts a
+    /// new one.
+    #[cfg(panic = "abort")]
+    fn recover_preparation(&mut self, cx: &mut Context<Self>) {
+        let message = t!("prepare.error.internal").to_string();
+        self.preparation = Self::start_preparation(cx);
+        self.preparation.fail(message.clone());
+        for index in self.pending_tabs.drain(..) {
+            if let Some(tab) = self.computations.get_mut(index) {
+                tab.state = ComputationState::Failed(message.clone());
+            }
+        }
+        cx.notify();
     }
 
     pub fn image(&self) -> &ImportedImage {

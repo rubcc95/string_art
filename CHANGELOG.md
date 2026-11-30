@@ -35,6 +35,19 @@
   non-blocking `map` on `Parallel` for backends that cannot wait.
 - `Parallel::map`: non-blocking way to distribute work. By default it delegates
   to `for_each`, so backends that can block pay nothing.
+- `string_art`: `Ellipse::estimated_bytes`, the memory a board needs, computed
+  before building it; `Monocolor::try_weights_from_image`, the fallible variant
+  of `weights_from_image`; and `ellipse::Error::OutOfMemory`.
+- `string_art_gpui`: global memory budget (`memory`). Boards, prepared images
+  and imported images lease their size before allocating and the lease is only
+  granted under a limit (640 MB on wasm), so a large build cannot leave the
+  rest of the app without memory. Settings that can never fit show a warning
+  and disable Start.
+- `string_art_gpui`: `guard`, which keeps a panic in background work from
+  leaving anyone waiting for it. With unwind (native) the panic becomes an
+  error; with abort (wasm) the panic hook releases the waiters before the
+  thread dies, the preparation loop is restarted and the import does not stay
+  busy. A panic outside the guarded work shows a persistent warning.
 
 ### Changed
 - `string_art`: the computation no longer recomputes Bresenham pairs through
@@ -56,6 +69,20 @@
   the result does not depend on the number of threads.
 - `CondSend`/`CondSync` are real `Send`/`Sync` also in wasm: the empty traits
   allowed crossing threads with types that are not.
+- `string_art`: every large allocation of `Ellipse` and `Cached` uses
+  `try_reserve`: running out of memory is an error instead of an abort (which
+  on wasm killed the thread and left the caller waiting forever).
+- `string_art_gpui`: `GpuiExec::for_each` lets the caller take part in the
+  work. Helpers claim batches from a shared counter, so when no pool thread is
+  free the caller runs every batch itself instead of deadlocking. A panicking
+  batch poisons the executor (`GpuiExec::is_poisoned`); each computation gets
+  its own through `GpuiExec::fresh`.
+- `string_art_gpui`: the prepared image is rescaled with an area average
+  (`imageops::thumbnail`) over the luma of a view of the crop. It no longer
+  copies the crop nor allocates the f32 RGBA intermediate of `resize`.
+- `string_art_gpui`: the import checks the dimensions and leases the memory
+  from the image header, before decoding, and downscales before rotating and
+  converting to RGBA.
 
 ### Removed
 - `string_art_geometry`: the `bresenham` crate. The rasterizer now lives in

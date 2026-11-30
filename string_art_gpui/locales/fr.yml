@@ -1,6 +1,8 @@
 _version: 1
 
 app.title: "String Art"
+app.fatal_error.title: "Erreur interne"
+app.fatal_error.description: "Une partie de l'application a cessé de fonctionner. Redémarrez-la (ou rechargez la page) si elle ralentit ou ne répond plus."
 
 common.close: "Fermer"
 common.or: "ou"
@@ -19,6 +21,8 @@ import.error.decode: "Impossible de décoder l'image : %{error}"
 import.error.too_large: "L'image est trop grande (max. 8192 px par côté et 40 mégapixels)"
 import.error.unsupported_file: "« %{name} » n'est pas une image prise en charge. Choisissez un fichier PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, PNM, QOI ou TGA."
 import.error.unreadable: "Impossible de lire le fichier sélectionné."
+import.error.memory: "Mémoire insuffisante pour importer cette image (il faut %{needed}, %{available} disponibles). Fermez d'autres images ou utilisez-en une plus petite."
+import.error.internal: "Une erreur interne s'est produite lors de l'importation de l'image."
 
 import.overlay.accepted_named: "Déposez pour importer « %{name} »"
 import.overlay.accepted: "Déposez l'image pour l'importer"
@@ -30,6 +34,7 @@ import.overlay.busy_hint: "Attendez la fin de l'importation en cours, puis dépo
 
 settings.title: "Configuration"
 settings.start: "Démarrer"
+settings.memory_exceeded: "Ces réglages nécessitent %{needed} de mémoire et la limite est de %{limit}. Réduisez le nombre de clous ou augmentez la distance minimale."
 settings.dimensions: "%{width} × %{height} px"
 settings.nails.label: "Nombre de clous"
 settings.nails.hint: "Clous répartis sur le bord de l'image"
@@ -59,4 +64,6 @@ sidebar.computations.other: "%{count} calculs"
 
 workspace.preparing_board: "Préparation du tableau…"
 workspace.empty: "Le résultat du calcul apparaîtra ici."
+prepare.error.memory: "Mémoire insuffisante pour ce tableau (il faut %{needed}, %{available} disponibles). Fermez d'autres calculs ou images, ou réduisez le nombre de clous."
+prepare.error.internal: "Une erreur interne s'est produite lors de la préparation du tableau. Redémarrez l'application (ou rechargez la page) si elle ralentit."
 computation.name: "Calcul %{number}"

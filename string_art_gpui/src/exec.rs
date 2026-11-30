@@ -1,22 +1,24 @@
 use gpui::BackgroundExecutor;
-use std::{
-    cell::Cell,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use string_art::{Executor, Work};
 
+use crate::guard;
+
 /// [`Parallel`] backend on top of the gpui background pool.
 ///
-/// `for_each` cannot run on the main thread: it distributes the work across the
-/// pool and the caller waits, with its pool thread occupied. On
-/// wasm, one more thread is also left free for the thread serving the page.
+/// `for_each` cannot run on the main thread: the caller takes part in the work
+/// and then waits, with its pool thread occupied. On wasm, one more thread is
+/// also left free for the thread serving the page.
 #[derive(Clone)]
 pub struct GpuiExec {
     exec: Arc<BackgroundExecutor>,
     workers: usize,
+    /// Raised when a batch panics. The buffers of that call (and of any later
+    /// one) are not trustworthy, so whoever owns the computation checks it.
+    poisoned: Arc<AtomicBool>,
 }
 
 impl GpuiExec {
@@ -40,12 +42,109 @@ impl GpuiExec {
         Self {
             exec: Arc::new(exec),
             workers,
+            poisoned: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The same pool, with its own [`Self::is_poisoned`] flag. Every
+    /// computation gets one, so a panic only discards the computation it
+    /// happened in.
+    pub fn fresh(&self) -> Self {
+        Self {
+            exec: self.exec.clone(),
+            workers: self.workers,
+            poisoned: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Number of batches the board must be split into.
     pub fn workers(&self) -> usize {
         self.workers
+    }
+
+    /// Whether a batch panicked. From then on `for_each` does nothing and the
+    /// results of the computation must be discarded.
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned.load(Ordering::Acquire)
+    }
+}
+
+/// State of one `for_each`, shared by the caller and the helper tasks.
+///
+/// It lives in an `Arc` so a helper that only starts after the caller has
+/// returned (all batches already taken) still finds it alive. The work and the
+/// buffers, which live on the caller's stack, are only touched after claiming
+/// a batch, and the caller does not return while a claimed batch is pending.
+struct Shared {
+    /// Next batch to claim. Grows past `total` once every batch is taken.
+    next: AtomicUsize,
+    /// Batches finished (or abandoned by a panic).
+    done: AtomicUsize,
+    total: usize,
+    panicked: AtomicBool,
+    waiter: std::thread::Thread,
+}
+
+impl Shared {
+    /// Marks one claimed batch as finished. Lock-free: it also runs from the
+    /// panic hook.
+    fn complete(&self) {
+        // `AcqRel` pairs with the `Acquire` of `wait`: seeing `done == total`
+        // publishes what every batch wrote into its buffer.
+        if self.done.fetch_add(1, Ordering::AcqRel) + 1 == self.total {
+            self.waiter.unpark();
+        }
+    }
+
+    /// Called by the caller once it cannot claim more batches.
+    ///
+    /// `unpark` leaves a token if the caller is not asleep yet, so a
+    /// completion is never lost; `park` may also wake spuriously, hence the
+    /// loop.
+    fn wait(&self) {
+        while self.done.load(Ordering::Acquire) < self.total {
+            std::thread::park();
+        }
+    }
+}
+
+/// Claims and runs batches until none is left.
+///
+/// # Safety
+///
+/// `bufs` must point to `shared.total` elements of `T` and `work` to a `W`.
+/// Both must stay alive, and the buffers unused by anyone else, until
+/// `shared.done == shared.total`.
+unsafe fn run_batches<T, W: Work<T>>(shared: &Shared, bufs: usize, work: usize) {
+    loop {
+        let index = shared.next.fetch_add(1, Ordering::Relaxed);
+        if index >= shared.total {
+            return;
+        }
+
+        // A batch after a panic is not run: the result is discarded anyway
+        // and the same input could panic again (on wasm, killing another
+        // thread). It is still completed so the caller is released.
+        if shared.panicked.load(Ordering::Relaxed) {
+            shared.complete();
+            continue;
+        }
+
+        // SAFETY: `index < total` was claimed by this thread only, so this is
+        // the only reference to that buffer; the caller keeps both alive
+        // until this batch is completed (see the function contract).
+        let (work, buf) = unsafe { (&*(work as *const W), &mut *(bufs as *mut T).add(index)) };
+
+        // On a panic `on_panic` completes the batch: with unwind right here,
+        // with abort from the panic hook, before this thread dies. After that
+        // the thread does not touch `work` or `buf` again.
+        let on_panic = || {
+            shared.panicked.store(true, Ordering::Relaxed);
+            shared.complete();
+        };
+        if guard::guarded(on_panic, || work.run(index, buf)).is_ok() {
+            shared.complete();
+        }
     }
 }
 
@@ -60,98 +159,6 @@ where
     }
 
     fn for_each(&self, bufs: &mut [T], work: W) {
-        /// Completion counter for a `for_each`.
-        ///
-        /// `done` counts the tasks as they finish and `waiter` is the thread that
-        /// waits: one `fetch_add` per task and one `load` per loop of the waiter, with no
-        /// allocations or locks.
-        ///
-        /// The waiter sleeps with `park`; on wasm std's `Parker` waits with
-        /// `memory.atomic.wait32`, so it really sleeps too.
-        struct Finish {
-            done: AtomicUsize,
-            total: usize,
-            waiter: std::thread::Thread,
-        }
-
-        impl Finish {
-            fn new(total: usize) -> Self {
-                Self {
-                    done: AtomicUsize::new(0),
-                    total,
-                    waiter: std::thread::current(),
-                }
-            }
-
-            /// Called by each task when it finishes, and by the guard for the ones that
-            /// never got to be launched.
-            ///
-            /// `unpark` leaves the flag set if the waiter is not asleep yet,
-            /// so the notification is not lost.
-            ///
-            /// `total` and a clone of `waiter` are taken *before* the
-            /// increment. The caller owns `Finish` on its stack and can free it
-            /// as soon as it observes `done == total`, so this must be the last
-            /// read of `Finish`: after the `fetch_add`, only the local clone is
-            /// used.
-            fn signal(&self) {
-                let total = self.total;
-                let waiter = self.waiter.clone();
-                if self.done.fetch_add(1, Ordering::AcqRel) + 1 == total {
-                    waiter.unpark();
-                }
-            }
-
-            /// Called by the distributor to wait until all tasks finish.
-            fn wait(&self) {
-                while self.done.load(Ordering::Acquire) < self.total {
-                    std::thread::park();
-                }
-            }
-        }
-
-        /// Adds to the counter when the task finishes, even if it panics or
-        /// is cancelled. Without this, `for_each` would wait forever.
-        ///
-        /// It is created before `spawn` and travels inside the future, so it also
-        /// adds if the task is cancelled before it gets to run.
-        ///
-        /// It stores the address instead of a reference: `Finish` lives on the
-        /// caller's stack and the caller may free it as soon as `done` reaches
-        /// `total`, so the guard must not keep a Rust reference alive past that
-        /// point. It only dereferences the address in `drop`, before publishing
-        /// completion.
-        struct TaskGuard(usize);
-
-        impl Drop for TaskGuard {
-            fn drop(&mut self) {
-                // SAFETY: the caller cannot free `Finish` before this guard
-                // publishes completion, and `signal` does not read `Finish`
-                // after publishing it.
-                unsafe { &*(self.0 as *const Finish) }.signal()
-            }
-        }
-
-        /// Waits for the tasks when leaving `for_each`, also during an
-        /// unwind.
-        ///
-        /// If the distribution is cut short (for example, a panicking `spawn`), the
-        /// tasks that never got to be launched count as finished: otherwise, `wait` would wait
-        /// for signals that are never going to exist.
-        struct Barrier<'a> {
-            finish: &'a Finish,
-            remaining: Cell<usize>,
-        }
-
-        impl Drop for Barrier<'_> {
-            fn drop(&mut self) {
-                for _ in 0..self.remaining.get() {
-                    self.finish.signal();
-                }
-                self.finish.wait();
-            }
-        }
-
         assert!(
             !self.exec.is_main_thread(),
             "GpuiExec::for_each blocks the caller and cannot run on the main \
@@ -159,81 +166,79 @@ where
              (cx.background_executor().spawn(..))"
         );
 
-        let workers = self.workers;
+        let total = self.workers;
         assert_eq!(
             bufs.len(),
-            workers,
+            total,
             "for_each expects one buffer per worker: the index is the board batch"
         );
 
-        // No parallelism possible: inline.
-        if workers == 1 {
-            for (index, buf) in bufs.iter_mut().enumerate() {
-                work.run(index, buf);
-            }
+        if self.is_poisoned() {
             return;
         }
 
-        let finish = Finish::new(bufs.len());
-        let finish_addr = &finish as *const Finish as usize;
-        let barrier = Barrier {
-            finish: &finish,
-            remaining: Cell::new(bufs.len()),
-        };
-
+        let shared = Arc::new(Shared {
+            next: AtomicUsize::new(0),
+            done: AtomicUsize::new(0),
+            total,
+            panicked: AtomicBool::new(false),
+            waiter: std::thread::current(),
+        });
+        let bufs_addr = bufs.as_mut_ptr() as usize;
         let work_addr = &work as *const W as usize;
 
-        for (index, buf) in bufs.iter_mut().enumerate() {
-            let ptr = buf as *mut T as usize;
-
-            unsafe {
-                // SAFETY: `spawn` requires `'static` and the reference to finish dies
-                // in this same function. The asynchronous executions are guaranteed
-                // to always finish before `finish` dies because:
-                // - The drop of `Barrier` does not complete until `done == total`.
-                // - Every task always reports its end in any case: on
-                //   finishing or panicking through the drop of `TaskGuard`. Since
-                //   `TaskGuard` is created before the `spawn`, also if the future is
-                //   discarded before it gets to poll. Any task that is never even attempted
-                //   is not counted because its counter is not subtracted from `remaining`.
-                // - Each `ptr` comes from a different `iter_mut`, so there are no
-                //   two tasks with the same `&mut T`, and `&work` is only read.
-                // - The `Acquire` of `wait` pairs with the `AcqRel` of
-                //   `signal`: seeing `done == total` publishes the writes of
-                //   each task in its buffer, avoiding data races.
-                // - Once a task publishes its completion (the `fetch_add` of
-                //   `signal`), it does not read `finish` again: `total` and the
-                //   `waiter` clone are taken before the increment, and
-                //   `TaskGuard` only stores the address. The caller can
-                //   therefore free the stack `Finish` as soon as it sees
-                //   `done == total`.
-                let guard = TaskGuard(finish_addr);
-                barrier.remaining.set(barrier.remaining.get() - 1);
-                self.exec
-                    .spawn(async move {
-                        let _done = guard;
-                        let work = &*(work_addr as *const W);
-                        let buf = &mut *(ptr as *mut T);
-
-                        work.run(index, buf);
-                    })
-                    .detach();
-            }
+        // The caller is one of the workers, so it spawns one helper less. If
+        // no pool thread is free (all busy, or lost to a panic on wasm), the
+        // caller ends up running every batch itself instead of waiting for
+        // helpers that cannot start.
+        for _ in 1..total {
+            let shared = shared.clone();
+            self.exec
+                .spawn(async move {
+                    // SAFETY: the caller does not return (and so keeps `work`
+                    // and `bufs` alive and untouched) until every batch is
+                    // completed, and a helper only touches them after
+                    // claiming a batch. A helper that starts late finds no
+                    // batch left and only reads `shared`, which it co-owns.
+                    unsafe { run_batches::<T, W>(&shared, bufs_addr, work_addr) }
+                })
+                .detach();
         }
 
-        // Releases the tasks that never got to be launched (none on the
-        // normal path) and waits for the ones that did.
-        drop(barrier);
+        // SAFETY: same contract; `bufs` and `work` outlive the `wait` below.
+        //
+        // With abort, if a batch panics on this very thread, the thread dies
+        // inside this call. Helpers still running a batch keep using `work`
+        // and `bufs` on its stack; a dead thread's stack is never freed or
+        // reused on wasm, so they stay valid, and the result is discarded
+        // through the guard of whoever launched this computation.
+        unsafe { run_batches::<T, W>(&shared, bufs_addr, work_addr) };
+        shared.wait();
+
+        if shared.panicked.load(Ordering::Acquire) {
+            self.poisoned.store(true, Ordering::Release);
+            // With unwind the panic goes on to the caller, as with any
+            // executor. With abort the batch's thread is gone and the caller
+            // checks `is_poisoned`.
+            #[cfg(panic = "unwind")]
+            std::panic::resume_unwind(Box::new("a GpuiExec batch panicked"));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{Arc, mpsc};
+    use std::time::Duration;
 
     use super::GpuiExec;
     use gpui::{BackgroundExecutor, ThreadedDispatcher};
     use string_art::Executor;
+
+    fn workers(par: &GpuiExec) -> usize {
+        Executor::<usize, fn(usize, &mut usize)>::workers(par)
+    }
 
     /// Cost of a `for_each` without work: dispatch of `workers` tasks and
     /// barrier.
@@ -244,8 +249,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
 
         exec.spawn(async move {
-            let mut bufs =
-                vec![0usize; Executor::<usize, fn(a: usize, b: &mut usize)>::workers(&par)];
+            let mut bufs = vec![0usize; workers(&par)];
             par.for_each(&mut bufs, |_, buf: &mut usize| *buf += 1); // warm-up
 
             const CALLS: usize = 1000;
@@ -254,11 +258,112 @@ mod tests {
                 par.for_each(&mut bufs, |_, buf: &mut usize| *buf += 1);
             }
             let per_call = start.elapsed().as_secs_f64() * 1e6 / CALLS as f64;
-            let _ = tx.send(per_call);
+            let _ = tx.send((per_call, bufs));
         })
         .detach();
 
-        let per_call = rx.recv().expect("the bench task crashed");
+        let (per_call, bufs) = rx.recv().expect("the bench task crashed");
+        assert!(bufs.iter().all(|&count| count == 1001), "{bufs:?}");
         println!("for_each no-op: {per_call:.1} µs/task");
+    }
+
+    /// Every batch runs exactly once, with its own index.
+    #[test]
+    fn every_batch_runs_once() {
+        let exec = BackgroundExecutor::new(Arc::new(ThreadedDispatcher::new()));
+        let par = GpuiExec::new(exec.clone());
+        let (tx, rx) = mpsc::channel();
+
+        exec.spawn(async move {
+            let mut bufs = vec![usize::MAX; workers(&par)];
+            for _ in 0..200 {
+                bufs.fill(usize::MAX);
+                par.for_each(&mut bufs, |index, buf: &mut usize| {
+                    assert_eq!(*buf, usize::MAX, "batch {index} ran twice");
+                    *buf = index;
+                });
+                assert!(bufs.iter().enumerate().all(|(i, &b)| i == b), "{bufs:?}");
+            }
+            let _ = tx.send(());
+        })
+        .detach();
+
+        rx.recv_timeout(Duration::from_secs(30))
+            .expect("for_each did not finish");
+    }
+
+    /// A panicking batch propagates to the caller, poisons the executor and
+    /// leaves the pool working: a fresh executor on the same pool still runs.
+    #[test]
+    fn a_panicking_batch_poisons_and_the_pool_survives() {
+        let exec = BackgroundExecutor::new(Arc::new(ThreadedDispatcher::new()));
+        let par = GpuiExec::new(exec.clone());
+        let (tx, rx) = mpsc::channel();
+
+        exec.spawn(async move {
+            let workers = workers(&par);
+            let mut bufs = vec![0usize; workers];
+            let panicked = catch_unwind(AssertUnwindSafe(|| {
+                par.for_each(&mut bufs, |index, _: &mut usize| {
+                    if index == workers - 1 {
+                        panic!("batch boom");
+                    }
+                });
+            }))
+            .is_err();
+            let poisoned = par.is_poisoned();
+
+            // Poisoned: further calls do nothing.
+            par.for_each(&mut bufs, |_, buf: &mut usize| *buf = 1);
+            let skipped = bufs.iter().all(|&b| b == 0);
+
+            let fresh = par.fresh();
+            for _ in 0..50 {
+                fresh.for_each(&mut bufs, |_, buf: &mut usize| *buf += 1);
+            }
+            let _ = tx.send((panicked, poisoned, skipped, fresh.is_poisoned(), bufs));
+        })
+        .detach();
+
+        let (panicked, poisoned, skipped, fresh_poisoned, bufs) = rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the pool hung after a panic");
+        assert!(panicked && poisoned && skipped && !fresh_poisoned);
+        assert!(bufs.iter().all(|&count| count == 50), "{bufs:?}");
+    }
+
+    /// The caller finishes the work itself when no pool thread is free.
+    #[test]
+    fn the_caller_runs_everything_when_the_pool_is_busy() {
+        let exec = BackgroundExecutor::new(Arc::new(ThreadedDispatcher::new()));
+        let par = GpuiExec::new(exec.clone());
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
+        let (release_tx, release_rx) = async_channel::unbounded::<()>();
+        let (tx, rx) = mpsc::channel();
+
+        // Block every pool thread but the one running the caller.
+        for _ in 0..threads.saturating_sub(1) {
+            let release = release_rx.clone();
+            exec.spawn(async move {
+                let _ = release.recv_blocking();
+            })
+            .detach();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+
+        exec.spawn(async move {
+            let mut bufs = vec![0usize; workers(&par)];
+            par.for_each(&mut bufs, |index, buf: &mut usize| *buf = index + 1);
+            let _ = tx.send(bufs);
+        })
+        .detach();
+
+        let result = rx.recv_timeout(Duration::from_secs(10));
+        release_tx.close();
+        let bufs = result.expect("for_each waited for helpers that could not start");
+        assert!(
+            bufs.iter().enumerate().all(|(i, &b)| b == i + 1),
+            "{bufs:?}"
+        );
     }
 }

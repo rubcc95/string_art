@@ -1,6 +1,8 @@
 _version: 1
 
 app.title: "String Art"
+app.fatal_error.title: "Erro interno"
+app.fatal_error.description: "Uma parte da aplicação deixou de funcionar. Reinicie-a (ou recarregue a página) se ficar lenta ou deixar de responder."
 
 common.close: "Fechar"
 common.or: "ou"
@@ -19,6 +21,8 @@ import.error.decode: "Não foi possível descodificar a imagem: %{error}"
 import.error.too_large: "A imagem é demasiado grande (máx. 8192 px por lado e 40 megapixels)"
 import.error.unsupported_file: "«%{name}» não é uma imagem suportada. Escolha um ficheiro PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, PNM, QOI ou TGA."
 import.error.unreadable: "Não foi possível ler o ficheiro selecionado."
+import.error.memory: "Memória insuficiente para importar esta imagem (são necessários %{needed}, há %{available} disponíveis). Feche outras imagens ou use uma mais pequena."
+import.error.internal: "Ocorreu um erro interno ao importar a imagem."
 
 import.overlay.accepted_named: "Larga para importar «%{name}»"
 import.overlay.accepted: "Larga a imagem para a importar"
@@ -30,6 +34,7 @@ import.overlay.busy_hint: "Aguarde que a importação atual termine e volte a la
 
 settings.title: "Configuração"
 settings.start: "Iniciar"
+settings.memory_exceeded: "Esta configuração precisa de %{needed} de memória e o limite é %{limit}. Reduza o número de pregos ou aumente a distância mínima."
 settings.dimensions: "%{width} × %{height} px"
 settings.nails.label: "Número de pregos"
 settings.nails.hint: "Pregos distribuídos pela borda da imagem"
@@ -59,4 +64,6 @@ sidebar.computations.other: "%{count} cálculos"
 
 workspace.preparing_board: "A preparar o quadro…"
 workspace.empty: "O resultado do cálculo aparecerá aqui."
+prepare.error.memory: "Memória insuficiente para este quadro (são necessários %{needed}, há %{available} disponíveis). Feche outros cálculos ou imagens, ou reduza o número de pregos."
+prepare.error.internal: "Ocorreu um erro interno ao preparar o quadro. Reinicie a aplicação (ou recarregue a página) se ficar lenta."
 computation.name: "Cálculo %{number}"

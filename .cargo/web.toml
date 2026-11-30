@@ -9,7 +9,9 @@
 rustflags = [
   "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals",
   "-C", "link-arg=--shared-memory",
-  "-C", "link-arg=--max-memory=1073741824",
+  # The wasm32 maximum. Only address space is reserved; pages are committed as
+  # the memory grows. `index.html` retries with less where 4 GiB is refused.
+  "-C", "link-arg=--max-memory=4294967296",
   "-C", "link-arg=--import-memory",
   "-C", "link-arg=--export=__wasm_init_tls",
   "-C", "link-arg=--export=__tls_size",

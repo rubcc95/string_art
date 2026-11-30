@@ -6,9 +6,12 @@ use std::sync::Arc;
 
 use gpui::RenderImage;
 use image::{
-    DynamicImage, GenericImageView as _, ImageDecoder as _, ImageFormat, ImageReader, RgbaImage,
+    DynamicImage, ImageDecoder as _, ImageError, ImageFormat, ImageReader, Limits, RgbaImage,
+    error::LimitErrorKind,
 };
 use rust_i18n::t;
+
+use crate::memory::{self, Lease};
 
 /// Largest side accepted after decoding, before any downscaling.
 const MAX_DIMENSION: u32 = 8192;
@@ -49,6 +52,8 @@ pub struct ImportedImage {
     pub preview: Arc<RenderImage>,
     pub width: u32,
     pub height: u32,
+    /// Budget share of `rgba` and `preview`.
+    _lease: Lease<'static>,
 }
 
 /// Whether a path has an extension that looks like an image.
@@ -83,6 +88,12 @@ pub fn unsupported_file_message(name: &str) -> String {
 }
 
 /// Decodes an image from its bytes.
+///
+/// Every large buffer is accounted for in the memory budget before it is
+/// allocated: the dimensions are read from the header and checked first, the
+/// peak of the whole decode is leased, and only then is the image decoded.
+/// The decoded image is downscaled before anything else (rotation, RGBA
+/// conversion) so those steps work on the small copy.
 pub fn decode(name: impl Into<String>, bytes: &[u8]) -> Result<ImportedImage, ImportError> {
     let name = name.into();
     let format = detect_format(&name, bytes)?;
@@ -90,17 +101,16 @@ pub fn decode(name: impl Into<String>, bytes: &[u8]) -> Result<ImportedImage, Im
         return Err(ImportError::UnsupportedFormat);
     }
 
-    let mut decoder = ImageReader::with_format(Cursor::new(bytes), format)
-        .into_decoder()
-        .map_err(|error| ImportError::Decode(error.to_string()))?;
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder)
-        .map_err(|error| ImportError::Decode(error.to_string()))?;
-    image.apply_orientation(orientation);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_DIMENSION);
+    limits.max_image_height = Some(MAX_DIMENSION);
+    // Decoders that honour it refuse to allocate more than what is left.
+    limits.max_alloc = Some(memory::available() as u64);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(ImportError::from_image)?;
 
-    let (width, height) = image.dimensions();
+    let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 {
         return Err(ImportError::Decode("the image is empty".to_string()));
     }
@@ -111,34 +121,38 @@ pub fn decode(name: impl Into<String>, bytes: &[u8]) -> Result<ImportedImage, Im
         return Err(ImportError::TooLarge);
     }
 
-    let (source_width, source_height) = fit(width, height, MAX_SOURCE_DIMENSION);
-    let rgba = if (source_width, source_height) == (width, height) {
-        image.to_rgba8()
-    } else {
-        image
-            .resize_exact(
-                source_width,
-                source_height,
-                image::imageops::FilterType::Triangle,
-            )
-            .to_rgba8()
-    };
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let plan = DecodePlan::new(width, height, decoder.total_bytes(), orientation);
+    let mut lease = memory::try_lease(plan.peak()).ok_or(ImportError::OutOfMemory {
+        needed: plan.peak(),
+    })?;
 
-    let (preview_width, preview_height) = fit(rgba.width(), rgba.height(), MAX_PREVIEW_DIMENSION);
+    let decoded = DynamicImage::from_decoder(decoder).map_err(ImportError::from_image)?;
+    let mut small = if (plan.reduced_width, plan.reduced_height) == (width, height) {
+        decoded
+    } else {
+        // Area average: no intermediate buffer, unlike `resize`.
+        decoded.thumbnail_exact(plan.reduced_width, plan.reduced_height)
+    };
+    small.apply_orientation(orientation);
+    // No copy when the image already is RGBA8.
+    let rgba = small.into_rgba8();
+
+    let (preview_width, preview_height) = (plan.preview_width, plan.preview_height);
     let mut preview = if (preview_width, preview_height) == (rgba.width(), rgba.height()) {
         rgba.clone()
     } else {
-        image::imageops::resize(
-            &rgba,
-            preview_width,
-            preview_height,
-            image::imageops::FilterType::Triangle,
-        )
+        image::imageops::thumbnail(&rgba, preview_width, preview_height)
     };
     // GPUI renders images as BGRA.
     for pixel in preview.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
+
+    // The decode peak is over; keep what stays alive with the workspace.
+    lease.shrink_to(plan.kept());
 
     Ok(ImportedImage {
         name,
@@ -146,7 +160,84 @@ pub fn decode(name: impl Into<String>, bytes: &[u8]) -> Result<ImportedImage, Im
         height: rgba.height(),
         rgba: Arc::new(rgba),
         preview: Arc::new(RenderImage::new(vec![image::Frame::new(preview)])),
+        _lease: lease,
     })
+}
+
+/// Sizes of every buffer [`decode`] allocates, known from the header alone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DecodePlan {
+    /// The decoded image, in its own pixel format.
+    decoded_bytes: usize,
+    /// Size of the downscaled copy, before applying the orientation.
+    reduced_width: u32,
+    reduced_height: u32,
+    /// Same pixel format as the decoded image.
+    reduced_bytes: usize,
+    /// The RGBA source kept for the computation.
+    source_bytes: usize,
+    preview_width: u32,
+    preview_height: u32,
+    preview_bytes: usize,
+}
+
+impl DecodePlan {
+    fn new(
+        width: u32,
+        height: u32,
+        decoded_bytes: u64,
+        orientation: image::metadata::Orientation,
+    ) -> Self {
+        use image::metadata::Orientation::*;
+
+        let swaps = matches!(
+            orientation,
+            Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH
+        );
+        // The limits apply to the image as shown, after the orientation.
+        let (shown_width, shown_height) = if swaps {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        let (source_width, source_height) = fit(shown_width, shown_height, MAX_SOURCE_DIMENSION);
+        let (reduced_width, reduced_height) = if swaps {
+            (source_height, source_width)
+        } else {
+            (source_width, source_height)
+        };
+        let (preview_width, preview_height) =
+            fit(source_width, source_height, MAX_PREVIEW_DIMENSION);
+
+        let pixels = |w: u32, h: u32| w as usize * h as usize;
+        let decoded_bytes = usize::try_from(decoded_bytes).unwrap_or(usize::MAX);
+        let bytes_per_pixel = decoded_bytes.div_ceil(pixels(width, height).max(1));
+        Self {
+            decoded_bytes,
+            reduced_width,
+            reduced_height,
+            reduced_bytes: pixels(reduced_width, reduced_height).saturating_mul(bytes_per_pixel),
+            source_bytes: pixels(source_width, source_height) * 4,
+            preview_width,
+            preview_height,
+            preview_bytes: pixels(preview_width, preview_height) * 4,
+        }
+    }
+
+    /// Upper bound of what is alive at once: the decoded image and its
+    /// downscaled copy, the copy the orientation makes of it, the RGBA
+    /// conversion and the preview.
+    fn peak(&self) -> usize {
+        self.decoded_bytes
+            .saturating_add(self.reduced_bytes.saturating_mul(2))
+            .saturating_add(self.source_bytes)
+            .saturating_add(self.preview_bytes)
+    }
+
+    /// What the imported image keeps once decoded.
+    fn kept(&self) -> usize {
+        self.source_bytes + self.preview_bytes
+    }
 }
 
 fn detect_format(name: &str, bytes: &[u8]) -> Result<ImageFormat, ImportError> {
@@ -181,6 +272,10 @@ pub enum ImportError {
     Decode(String),
     #[error("The image is too large (max. 8192 px per side and 40 megapixels)")]
     TooLarge,
+    #[error("Not enough memory to import the image ({needed} bytes)")]
+    OutOfMemory { needed: usize },
+    #[error("Internal error while importing the image")]
+    Internal,
 }
 
 impl ImportError {
@@ -193,6 +288,25 @@ impl ImportError {
             Self::UnsupportedFormat => t!("import.error.unsupported").to_string(),
             Self::Decode(error) => t!("import.error.decode", error = error).to_string(),
             Self::TooLarge => t!("import.error.too_large").to_string(),
+            Self::OutOfMemory { needed } => t!(
+                "import.error.memory",
+                needed = memory::format_mib(*needed),
+                available = memory::format_mib(memory::available())
+            )
+            .to_string(),
+            Self::Internal => t!("import.error.internal").to_string(),
+        }
+    }
+
+    /// Maps the limits of the decoder to our own errors.
+    fn from_image(error: ImageError) -> Self {
+        match &error {
+            ImageError::Limits(limit) => match limit.kind() {
+                LimitErrorKind::DimensionError => Self::TooLarge,
+                LimitErrorKind::InsufficientMemory => Self::OutOfMemory { needed: 0 },
+                _ => Self::Decode(error.to_string()),
+            },
+            _ => Self::Decode(error.to_string()),
         }
     }
 }

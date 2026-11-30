@@ -116,35 +116,52 @@ impl Cached {
         rect: Rect<usize>,
         max_bytes: usize,
     ) -> Result<Self, CacheTooLarge> {
+        let mut segments = 0usize;
+        while board.get_segment(segments).is_some() {
+            segments += 1;
+        }
+
+        // Every reservation is fallible: on wasm a failed allocation aborts
+        // the thread, so an allocator refusal is reported as `CacheTooLarge`.
+        let too_large = |needed| CacheTooLarge {
+            needed,
+            limit: max_bytes,
+        };
+        let table_bytes = segments.saturating_mul(2 * size_of::<u32>());
         let mut offsets = Vec::new();
         let mut lengths = Vec::new();
-        let mut total = 0usize;
+        offsets
+            .try_reserve_exact(segments)
+            .and_then(|()| lengths.try_reserve_exact(segments))
+            .map_err(|_| too_large(table_bytes))?;
 
-        let mut key = 0;
-        while let Some(segment) = board.get_segment(key) {
+        let mut total = 0usize;
+        for key in 0..segments {
+            let segment = board
+                .get_segment(key)
+                .expect("a board's segments are contiguous");
             let length = line_len(segment.get_segment());
             offsets.push(u32::try_from(total).unwrap_or(u32::MAX));
             lengths.push(length);
             total = total.saturating_add(length as usize);
-            key += 1;
         }
 
         let needed = total
             .saturating_mul(size_of::<u32>())
-            .saturating_add((offsets.len() + lengths.len()).saturating_mul(size_of::<u32>()));
+            .saturating_add(table_bytes);
 
         let fits = total <= u32::MAX as usize
             && total <= isize::MAX as usize / size_of::<u32>()
             && needed <= max_bytes;
 
         if !fits {
-            return Err(CacheTooLarge {
-                needed,
-                limit: max_bytes,
-            });
+            return Err(too_large(needed));
         }
 
-        let mut indices = Vec::with_capacity(total);
+        let mut indices = Vec::new();
+        indices
+            .try_reserve_exact(total)
+            .map_err(|_| too_large(needed))?;
         for key in 0..offsets.len() {
             let start = indices.len();
             let segment = board

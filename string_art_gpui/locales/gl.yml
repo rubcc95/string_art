@@ -1,6 +1,8 @@
 _version: 1
 
 app.title: "String Art"
+app.fatal_error.title: "Erro interno"
+app.fatal_error.description: "Unha parte da aplicación deixou de funcionar. Reiníciaa (ou recarga a páxina) se vai lenta ou deixa de responder."
 
 common.close: "Pechar"
 common.or: "ou"
@@ -19,6 +21,8 @@ import.error.decode: "Non se puido descodificar a imaxe: %{error}"
 import.error.too_large: "A imaxe é demasiado grande (máx. 8192 px por lado e 40 megapíxeles)"
 import.error.unsupported_file: "«%{name}» non é unha imaxe compatible. Escolle un ficheiro PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, PNM, QOI ou TGA."
 import.error.unreadable: "Non se puido ler o ficheiro seleccionado."
+import.error.memory: "Non hai memoria abonda para importar esta imaxe (precísanse %{needed}, só hai %{available} dispoñibles). Pecha outras imaxes ou usa unha máis pequena."
+import.error.internal: "Produciuse un erro interno ao importar a imaxe."
 
 import.overlay.accepted_named: "Solta para importar «%{name}»"
 import.overlay.accepted: "Solta a imaxe para importala"
@@ -30,6 +34,7 @@ import.overlay.busy_hint: "Agarda a que remate a importación actual e volve sol
 
 settings.title: "Configuración"
 settings.start: "Iniciar"
+settings.memory_exceeded: "Esta configuración precisa %{needed} de memoria e o límite é %{limit}. Reduce o número de cravos ou aumenta a distancia mínima."
 settings.dimensions: "%{width} × %{height} px"
 settings.nails.label: "Número de cravos"
 settings.nails.hint: "Cravos repartidos polo bordo da imaxe"
@@ -59,4 +64,6 @@ sidebar.computations.other: "%{count} cálculos"
 
 workspace.preparing_board: "Preparando o taboleiro…"
 workspace.empty: "O resultado do cálculo aparecerá aquí."
+prepare.error.memory: "Non hai memoria abonda para este taboleiro (precisa %{needed}, hai %{available} dispoñibles). Pecha outros cálculos ou imaxes, ou reduce o número de cravos."
+prepare.error.internal: "Produciuse un erro interno ao preparar o taboleiro. Reinicia a aplicación (ou recarga a páxina) se vai lenta."
 computation.name: "Cálculo %{number}"

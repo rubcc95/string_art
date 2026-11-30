@@ -5108,6 +5108,7 @@ version = "0.2.0-alpha.1"
 dependencies = [
  "async-channel",
  "directories",
+ "futures-lite",
  "gpui",
  "gpui_platform",
  "icu_decimal",

@@ -6,9 +6,11 @@ use gpui::{
 use rust_i18n::t;
 
 use crate::i18n;
+use crate::memory;
 use crate::ui;
 
 use super::Workspace;
+use super::prepare::{self, computation_bytes};
 
 impl Workspace {
     pub(super) fn settings_view(
@@ -141,6 +143,15 @@ impl Workspace {
         .to_string();
         let panel = self.panel.clone();
         let start_focus = self.panel.read(cx).start_focus();
+        let too_large = self.memory_shortfall().map(|needed| {
+            t!(
+                "settings.memory_exceeded",
+                needed = memory::format_mib(needed),
+                limit = memory::format_mib(memory::limit())
+            )
+            .to_string()
+        });
+        let can_start = too_large.is_none();
 
         div()
             .w_full()
@@ -163,8 +174,24 @@ impl Workspace {
             )
             .child(panel)
             .child(
-                div().flex().flex_col().gap_2().child(
-                    ui::primary_button("start-computation", t!("settings.start").to_string(), true)
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when_some(too_large, |column, message| {
+                        column.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(ui::ERROR_TEXT))
+                                .child(message),
+                        )
+                    })
+                    .child(
+                        ui::primary_button(
+                            "start-computation",
+                            t!("settings.start").to_string(),
+                            can_start,
+                        )
                         .w_full()
                         .track_focus(&start_focus)
                         .focus(|style| style.bg(rgb(ui::ACCENT_HOVER)))
@@ -185,15 +212,28 @@ impl Workspace {
                                 _ => {}
                             }
                         }))
-                        .on_click(cx.listener(|workspace, _, window, cx| {
-                            workspace.start_computation(window, cx);
-                        })),
-                ),
+                        .on_click(cx.listener(
+                            |workspace, _, window, cx| {
+                                workspace.start_computation(window, cx);
+                            },
+                        )),
+                    ),
             )
+    }
+
+    /// Bytes the current settings need when they can never fit in the memory
+    /// budget, whatever else is loaded. Whether they fit next to the other
+    /// tabs is only known when the board is built, and reported there.
+    fn memory_shortfall(&self) -> Option<usize> {
+        let needed = computation_bytes(&self.settings, prepare::TARGET_PIXELS)?;
+        (needed > memory::limit()).then_some(needed)
     }
 
     pub(super) fn start_computation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_settings(window, cx);
+        if self.memory_shortfall().is_some() {
+            return;
+        }
 
         let settings = self.settings;
         let ready = if self.preparation.is_ready_for(self.ellipse.frame) {

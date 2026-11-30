@@ -1,6 +1,8 @@
 _version: 1
 
 app.title: "String Art"
+app.fatal_error.title: "Internal error"
+app.fatal_error.description: "Part of the app stopped working. Restart it (or reload the page) if it becomes slow or stops responding."
 
 common.close: "Close"
 common.or: "or"
@@ -19,6 +21,8 @@ import.error.decode: "The image could not be decoded: %{error}"
 import.error.too_large: "The image is too large (max. 8192 px per side and 40 megapixels)"
 import.error.unsupported_file: "“%{name}” is not a supported image. Choose a PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, PNM, QOI or TGA file."
 import.error.unreadable: "The selected file could not be read."
+import.error.memory: "Not enough memory to import this image (it needs %{needed}, %{available} available). Close other images or use a smaller one."
+import.error.internal: "An internal error occurred while importing the image."
 
 import.overlay.accepted_named: "Drop to import “%{name}”"
 import.overlay.accepted: "Drop the image to import it"
@@ -30,6 +34,7 @@ import.overlay.busy_hint: "Wait for the current import to finish, then drop the 
 
 settings.title: "Configuration"
 settings.start: "Start"
+settings.memory_exceeded: "These settings need %{needed} of memory and the limit is %{limit}. Reduce the number of nails or increase the minimum distance."
 settings.dimensions: "%{width} × %{height} px"
 settings.nails.label: "Number of nails"
 settings.nails.hint: "Nails spread around the image border"
@@ -59,4 +64,6 @@ sidebar.computations.other: "%{count} computations"
 
 workspace.preparing_board: "Preparing board…"
 workspace.empty: "The computation result will appear here."
+prepare.error.memory: "Not enough memory for this board (it needs %{needed}, %{available} available). Close other computations or images, or reduce the number of nails."
+prepare.error.internal: "An internal error occurred while preparing the board. Restart the app (or reload the page) if it becomes slow."
 computation.name: "Computation %{number}"

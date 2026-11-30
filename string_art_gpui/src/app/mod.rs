@@ -9,7 +9,10 @@ mod workspace;
 
 use gpui::{AsyncApp, Context, Entity, Render, Subscription, Window, div, prelude::*, rgb};
 
+use rust_i18n::t;
+
 use crate::config::Config;
+use crate::guard;
 use crate::ui;
 
 use workspace::Workspace;
@@ -52,7 +55,8 @@ pub fn init_import(view: Entity<AppView>, app: AsyncApp) {
 }
 
 impl AppView {
-    pub fn new(config: Config, _cx: &mut Context<Self>) -> Self {
+    pub fn new(config: Config, cx: &mut Context<Self>) -> Self {
+        Self::watch_fatal(cx);
         Self {
             config,
             workspaces: Vec::new(),
@@ -70,6 +74,33 @@ impl AppView {
             titlebar_should_move: false,
             window_subscriptions: Vec::new(),
         }
+    }
+
+    /// Warns, once, when a panic happened outside the work we guard: a thread
+    /// of gpui or of a dependency may be gone, and the app may stall until it
+    /// is restarted.
+    fn watch_fatal(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(guard::CRASH_POLL).await;
+                if guard::fatal() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.toast_sticky(
+                            ui::Toast::error(
+                                t!("app.fatal_error.title").to_string(),
+                                Some(t!("app.fatal_error.description").to_string()),
+                            ),
+                            cx,
+                        );
+                    });
+                    break;
+                }
+                if this.update(cx, |_, _| ()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     #[allow(dead_code)]

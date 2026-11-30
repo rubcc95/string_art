@@ -17,6 +17,7 @@
 //! one through [`AtomicBool`]; the core checks it while building the board and
 //! while resolving the first best line.
 
+use std::ops::{Deref, DerefMut};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -25,7 +26,8 @@ use std::time::Duration;
 
 use async_channel::{Sender, TryRecvError};
 use gpui::BackgroundExecutor;
-use image::{RgbaImage, imageops, imageops::FilterType};
+use image::{GenericImageView, Luma, Pixel as _, Rgba, RgbaImage, imageops};
+use rust_i18n::t;
 use string_art::{
     Clip, Computation, Decay, Ellipse, Frac, Monocolor,
     board::IntoBoard,
@@ -36,12 +38,16 @@ use string_art::{
 };
 
 use crate::exec::GpuiExec;
+use crate::guard;
+use crate::memory::{self, Lease};
 use crate::ui::EllipseFrame;
 
 use super::super::settings::Settings;
 
 /// The computation works on an image of approximately this many pixels.
 const TARGET_EDGE: f64 = 1024.0;
+/// Pixels of the prepared image, up to rounding.
+pub(crate) const TARGET_PIXELS: usize = (TARGET_EDGE * TARGET_EDGE) as usize;
 /// Wait after the last request before starting a build.
 const PREPARE_DEBOUNCE: Duration = Duration::from_millis(250);
 
@@ -57,8 +63,30 @@ macro_rules! prep_log {
 }
 
 pub(crate) type PreparedBoard = <Ellipse<Circular> as IntoBoard>::Board;
-pub(crate) type PreparedComputation =
+pub(crate) type BoardComputation =
     Computation<PreparedBoard, Monocolor<Anchor<Direction>>, GpuiExec, Clip>;
+
+/// A ready-to-run computation together with the share of the memory budget its
+/// board and weights hold. The lease is returned when the computation is
+/// dropped.
+pub(crate) struct PreparedComputation {
+    computation: BoardComputation,
+    _lease: Lease<'static>,
+}
+
+impl Deref for PreparedComputation {
+    type Target = BoardComputation;
+
+    fn deref(&self) -> &Self::Target {
+        &self.computation
+    }
+}
+
+impl DerefMut for PreparedComputation {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.computation
+    }
+}
 
 /// The cropped and rescaled image, reduced to the weights the computation needs.
 pub(crate) struct PreparedImage {
@@ -67,6 +95,8 @@ pub(crate) struct PreparedImage {
     pub weights: Vec<Frac>,
     /// Factor from pixels of the original image to pixels of the prepared one.
     pub radius_scale: f32,
+    /// Budget share of `weights`.
+    _lease: Lease<'static>,
 }
 
 pub(crate) enum PrepareSource {
@@ -92,7 +122,9 @@ pub(crate) struct Prepared {
     pub frame: EllipseFrame,
     pub image_rev: u64,
     pub settings_rev: u64,
-    pub image: Arc<PreparedImage>,
+    /// `None` when the image itself could not be prepared; `computation`
+    /// then carries the error.
+    pub image: Option<Arc<PreparedImage>>,
     pub settings: Settings,
     pub computation: Result<PreparedComputation, PrepareError>,
 }
@@ -116,23 +148,78 @@ pub(crate) enum Applied {
 }
 
 /// Crops `frame` out of the source image and rescales it to ~2^20 pixels.
-pub(crate) fn prepare_image(rgba: &RgbaImage, frame: EllipseFrame) -> PreparedImage {
+///
+/// The only buffers it allocates are the rescaled grey image (one byte per
+/// output pixel, released before returning) and the weights, which are
+/// reserved with `try_reserve`. The crop is a view and the rescale reads it
+/// pixel by pixel, so nothing proportional to the source size is allocated.
+pub(crate) fn prepare_image(
+    rgba: &RgbaImage,
+    frame: EllipseFrame,
+) -> Result<PreparedImage, PrepareError> {
     let (x, y, width, height) = crop_rect(frame, rgba.width(), rgba.height());
     let (out_width, out_height) = target_size(width, height);
+    let pixels = out_width as usize * out_height as usize;
 
-    let cropped = imageops::crop_imm(rgba, x, y, width, height).to_image();
-    let resized = imageops::resize(&cropped, out_width, out_height, FilterType::Triangle);
-    let weights = Monocolor::<Anchor<Direction>>::weights_from_image(&resized);
+    let peak = pixels.saturating_mul(1 + size_of::<Frac>());
+    let mut lease = memory::try_lease(peak).ok_or_else(|| out_of_memory(peak))?;
+
+    // Area average (`thumbnail`) instead of `resize`: it writes straight into
+    // the output, without the f32 RGBA intermediate `resize` allocates (up to
+    // ~64 MB for a 4096 px crop).
+    let cropped = imageops::crop_imm(rgba, x, y, width, height);
+    let luma = imageops::thumbnail(&LumaView(&*cropped), out_width, out_height);
+    let weights = Monocolor::<Anchor<Direction>>::try_weights_from_image(&luma)
+        .map_err(|_| out_of_memory(peak))?;
+    drop(luma);
+    lease.shrink_to(weights.len() * size_of::<Frac>());
 
     let scale_x = out_width as f32 / width as f32;
     let scale_y = out_height as f32 / height as f32;
 
-    PreparedImage {
+    Ok(PreparedImage {
         width: out_width as usize,
         height: out_height as usize,
         weights,
         radius_scale: (scale_x + scale_y) / 2.,
+        _lease: lease,
+    })
+}
+
+/// Luma of an RGBA view, computed on every read so the rescale can work on the
+/// crop without converting it first.
+struct LumaView<'a, I>(&'a I);
+
+impl<I: GenericImageView<Pixel = Rgba<u8>>> GenericImageView for LumaView<'_, I> {
+    type Pixel = Luma<u8>;
+
+    fn dimensions(&self) -> (u32, u32) {
+        self.0.dimensions()
     }
+
+    fn get_pixel(&self, x: u32, y: u32) -> Luma<u8> {
+        self.0.get_pixel(x, y).to_luma()
+    }
+}
+
+/// Bytes a computation built with `settings` on an image of `pixels` holds:
+/// the board plus its own copy of the weights. `None` if the nail settings are
+/// invalid.
+pub(crate) fn computation_bytes(settings: &Settings, pixels: usize) -> Option<usize> {
+    Ellipse::<Circular>::estimated_bytes(settings.nail_count, settings.min_nail_distance)?
+        .checked_add(pixels.checked_mul(size_of::<Frac>())?)
+}
+
+/// The error shown when `bytes` do not fit in memory.
+fn out_of_memory(bytes: usize) -> PrepareError {
+    PrepareError::Message(
+        t!(
+            "prepare.error.memory",
+            needed = memory::format_mib(bytes),
+            available = memory::format_mib(memory::available())
+        )
+        .to_string(),
+    )
 }
 
 pub(crate) fn build_computation(
@@ -145,6 +232,11 @@ pub(crate) fn build_computation(
     let height = image.height as f32;
     let radius = settings.nail_radius_px * image.radius_scale;
 
+    // The whole computation is leased before anything is allocated. Invalid
+    // nail settings have no estimate; `Ellipse` reports them below.
+    let bytes = computation_bytes(&settings, image.weights.len()).unwrap_or(0);
+    let lease = memory::try_lease(bytes).ok_or_else(|| out_of_memory(bytes))?;
+
     let ellipse = Ellipse::new_with_cancel(
         Rect::new(width, height),
         Circular(radius),
@@ -154,6 +246,7 @@ pub(crate) fn build_computation(
     )
     .map_err(|error| match error {
         ellipse::Error::Cancelled => PrepareError::Cancelled,
+        ellipse::Error::OutOfMemory { .. } => out_of_memory(bytes),
         error => PrepareError::Message(error.to_string()),
     })?;
 
@@ -161,18 +254,37 @@ pub(crate) fn build_computation(
         return Err(PrepareError::Cancelled);
     }
 
+    // The computation consumes its weights, so it gets its own copy; the
+    // prepared image stays cached for the next build.
+    let mut weights = Vec::new();
+    weights
+        .try_reserve_exact(image.weights.len())
+        .map_err(|_| out_of_memory(bytes))?;
+    weights.extend_from_slice(&image.weights);
+
     let board = ellipse.into_board(exec.workers());
     let rect = Rect::new(image.width, image.height);
-    let monocolor = Monocolor::new(Anchor::default(), image.weights.clone(), settings.threads);
+    let monocolor = Monocolor::new(Anchor::default(), weights, settings.threads);
     let walk = Clip::new(rect);
     let decay = Decay::Flat(frac(settings.decay));
 
-    Computation::with_board_with_cancel(exec, monocolor, board, rect, decay, walk, cancel).map_err(
-        |error| match error {
-            ComputationError::Cancelled => PrepareError::Cancelled,
-            ComputationError::Area(error) => PrepareError::Message(error.to_string()),
-        },
-    )
+    let computation =
+        Computation::with_board_with_cancel(exec, monocolor, board, rect, decay, walk, cancel)
+            .map_err(|error| match error {
+                ComputationError::Cancelled => PrepareError::Cancelled,
+                ComputationError::Area(error) => PrepareError::Message(error.to_string()),
+            })?;
+
+    // With abort, a batch that panicked on another thread does not reach
+    // this one: the executor is poisoned and the first line is garbage.
+    if computation.par().is_poisoned() {
+        return Err(internal_error());
+    }
+
+    Ok(PreparedComputation {
+        computation,
+        _lease: lease,
+    })
 }
 
 /// Applies the settings that do not need a rebuild of the board.
@@ -226,6 +338,58 @@ fn target_size(width: u32, height: u32) -> (u32, u32) {
     )
 }
 
+/// The synchronous part of one job: the prepared image (reused or built) and
+/// the computation on top of it.
+fn run_job(
+    source: PrepareSource,
+    settings: Settings,
+    par: &GpuiExec,
+    cancel: &AtomicBool,
+    _image_rev: u64,
+    _settings_rev: u64,
+) -> (
+    Option<Arc<PreparedImage>>,
+    Result<PreparedComputation, PrepareError>,
+) {
+    let image = match source {
+        PrepareSource::Cached(image) => image,
+        PrepareSource::Image { rgba, frame } => match prepare_image(&rgba, frame) {
+            Ok(image) => Arc::new(image),
+            Err(error) => {
+                prep_log!("image failed: image_rev={_image_rev} settings_rev={_settings_rev}");
+                return (None, Err(error));
+            }
+        },
+    };
+
+    if cancel.load(Ordering::Relaxed) {
+        prep_log!(
+            "computation skipped (superseded): image_rev={_image_rev} settings_rev={_settings_rev}"
+        );
+        return (Some(image), Err(PrepareError::Cancelled));
+    }
+
+    prep_log!(
+        "computation start/restart: image_rev={} settings_rev={} nails={} min_distance={} radius={:.2} threads={} image={}x{}",
+        _image_rev,
+        _settings_rev,
+        settings.nail_count,
+        settings.min_nail_distance,
+        settings.nail_radius_px,
+        settings.threads,
+        image.width,
+        image.height
+    );
+    // A fresh executor per computation: a panic poisons only this one.
+    let computation = build_computation(&image, settings, par.fresh(), cancel);
+    (Some(image), computation)
+}
+
+/// The error shown when a job hit a bug (a panic) instead of finishing.
+fn internal_error() -> PrepareError {
+    PrepareError::Message(t!("prepare.error.internal").to_string())
+}
+
 /// Prepares computations in the background.
 pub(crate) struct Preparation {
     jobs: Sender<PrepareJob>,
@@ -238,14 +402,20 @@ pub(crate) struct Preparation {
     cancel: Arc<AtomicBool>,
     pending: bool,
     error: Option<String>,
+    /// Raised from the panic hook if the loop's thread dies.
+    #[cfg_attr(panic = "unwind", allow(dead_code))]
+    crashed: Arc<AtomicBool>,
 }
 
 impl Preparation {
     pub(crate) fn new(exec: BackgroundExecutor, results: Sender<Prepared>) -> Self {
         let (jobs, receiver) = async_channel::unbounded::<PrepareJob>();
         let par = GpuiExec::new(exec.clone());
+        let crashed = Arc::new(AtomicBool::new(false));
+        let loop_crashed = crashed.clone();
         exec.clone()
             .spawn(async move {
+                let crashed = loop_crashed;
                 while let Ok(mut job) = receiver.recv().await {
                     loop {
                         exec.timer(PREPARE_DEBOUNCE).await;
@@ -279,41 +449,36 @@ impl Preparation {
                         continue;
                     }
 
-                    let image = match job.source {
-                        PrepareSource::Cached(image) => image,
-                        PrepareSource::Image { rgba, frame } => {
-                            Arc::new(prepare_image(&rgba, frame))
+                    let PrepareJob {
+                        frame,
+                        image_rev,
+                        settings_rev,
+                        source,
+                        settings,
+                        cancel,
+                    } = job;
+
+                    // Everything below is synchronous and may panic (a bug,
+                    // not a reachable state). With unwind the panic becomes an
+                    // error for this job and the loop goes on. With abort this
+                    // thread dies here: `crashed` lets the workspace notice and
+                    // start a new loop instead of waiting for this one.
+                    let on_panic = || {
+                        if cfg!(panic = "abort") {
+                            crashed.store(true, Ordering::Release);
                         }
                     };
-
-                    let computation = if job.cancel.load(Ordering::Relaxed) {
-                        prep_log!(
-                            "computation skipped (superseded): image_rev={} settings_rev={}",
-                            job.image_rev,
-                            job.settings_rev
-                        );
-                        Err(PrepareError::Cancelled)
-                    } else {
-                        prep_log!(
-                            "computation start/restart: image_rev={} settings_rev={} nails={} min_distance={} radius={:.2} threads={} image={}x{}",
-                            job.image_rev,
-                            job.settings_rev,
-                            job.settings.nail_count,
-                            job.settings.min_nail_distance,
-                            job.settings.nail_radius_px,
-                            job.settings.threads,
-                            image.width,
-                            image.height
-                        );
-                        build_computation(&image, job.settings, par.clone(), &job.cancel)
-                    };
+                    let (image, computation) = guard::guarded(on_panic, || {
+                        run_job(source, settings, &par, &cancel, image_rev, settings_rev)
+                    })
+                    .unwrap_or_else(|guard::Panicked| (None, Err(internal_error())));
 
                     let prepared = Prepared {
-                        frame: job.frame,
-                        image_rev: job.image_rev,
-                        settings_rev: job.settings_rev,
+                        frame,
+                        image_rev,
+                        settings_rev,
                         image,
-                        settings: job.settings,
+                        settings,
                         computation,
                     };
                     if results.send(prepared).await.is_err() {
@@ -334,7 +499,25 @@ impl Preparation {
             cancel: Arc::new(AtomicBool::new(false)),
             pending: false,
             error: None,
+            crashed,
         }
+    }
+
+    /// Whether the thread running the preparation loop died (only possible
+    /// with `panic = "abort"`). The loop is gone: the owner has to replace
+    /// this preparation.
+    #[cfg_attr(panic = "unwind", allow(dead_code))]
+    pub(crate) fn crashed(&self) -> bool {
+        self.crashed.load(Ordering::Acquire)
+    }
+
+    /// Marks the current request as failed without a job, after the loop was
+    /// lost.
+    #[cfg_attr(panic = "unwind", allow(dead_code))]
+    pub(crate) fn fail(&mut self, message: String) {
+        self.pending = false;
+        self.prepared = None;
+        self.error = Some(message);
     }
 
     pub(crate) fn request_image(
@@ -414,11 +597,15 @@ impl Preparation {
         }
 
         let _settings = prepared.settings;
-        let _width = prepared.image.width;
-        let _height = prepared.image.height;
+        let (_width, _height) = prepared
+            .image
+            .as_ref()
+            .map_or((0, 0), |image| (image.width, image.height));
 
-        self.prepared_image = Some(prepared.image);
-        self.cached_frame = Some(prepared.frame);
+        if let Some(image) = prepared.image {
+            self.prepared_image = Some(image);
+            self.cached_frame = Some(prepared.frame);
+        }
 
         if prepared.settings_rev != self.settings_rev {
             prep_log!(
@@ -530,6 +717,7 @@ mod tests {
             height: 2,
             weights: vec![Frac::ZERO; 4],
             radius_scale: 1.,
+            _lease: memory::try_lease(4 * size_of::<Frac>()).unwrap(),
         })
     }
 
@@ -547,6 +735,7 @@ mod tests {
                 cancel: Arc::new(AtomicBool::new(false)),
                 pending: false,
                 error: None,
+                crashed: Arc::new(AtomicBool::new(false)),
             },
             receiver,
         )
@@ -584,9 +773,70 @@ mod tests {
     #[test]
     fn prepared_image_has_one_weight_per_pixel() {
         let image = RgbaImage::from_pixel(64, 32, image::Rgba([255, 0, 0, 255]));
-        let prepared = prepare_image(&image, EllipseFrame::FULL);
+        let prepared = prepare_image(&image, EllipseFrame::FULL).unwrap();
         assert_eq!(prepared.width * prepared.height, prepared.weights.len());
         assert!((prepared.width * prepared.height).abs_diff(1_048_576) < 2_048);
+    }
+
+    /// Reference: the previous pipeline (`resize` with a triangle filter,
+    /// then the inverted luma of every pixel).
+    fn triangle_weights(rgba: &RgbaImage, width: u32, height: u32) -> Vec<Frac> {
+        let resized = imageops::resize(rgba, width, height, imageops::FilterType::Triangle);
+        Monocolor::<Anchor<Direction>>::weights_from_image(&resized)
+    }
+
+    fn mean_abs_diff(a: &[Frac], b: &[Frac]) -> f64 {
+        assert_eq!(a.len(), b.len());
+        let total: f64 = a
+            .iter()
+            .zip(b)
+            .map(|(a, b)| (a.to_num::<f64>() - b.to_num::<f64>()).abs())
+            .sum();
+        total / a.len() as f64
+    }
+
+    #[test]
+    fn a_flat_image_gives_flat_weights() {
+        let image = RgbaImage::from_pixel(3000, 1700, image::Rgba([40, 90, 200, 255]));
+        let prepared = prepare_image(&image, EllipseFrame::FULL).unwrap();
+        let first = prepared.weights[0];
+        assert!(prepared.weights.iter().all(|&weight| weight == first));
+    }
+
+    #[test]
+    fn the_area_average_stays_close_to_the_triangle_filter() {
+        // A smooth gradient plus a sharp diagonal edge, downscaled (2048 to
+        // 1024) and upscaled (300 to 1024).
+        for size in [2048, 300] {
+            let image = RgbaImage::from_fn(size, size, |x, y| {
+                let ramp = (x * 255 / size) as u8;
+                let edge = if x > y { 255 } else { 0 };
+                image::Rgba([ramp, edge, ramp / 2 + edge / 2, 255])
+            });
+            let prepared = prepare_image(&image, EllipseFrame::FULL).unwrap();
+            let reference = triangle_weights(&image, prepared.width as u32, prepared.height as u32);
+            let diff = mean_abs_diff(&prepared.weights, &reference);
+            assert!(diff < 0.01, "size {size}: mean difference {diff}");
+        }
+    }
+
+    #[test]
+    fn computation_bytes_covers_the_board_and_the_weights() {
+        const MIB: usize = 1024 * 1024;
+        let mut settings = Settings::default();
+        let pixels = 1 << 20;
+        let default = computation_bytes(&settings, pixels).unwrap();
+        assert!((4 * MIB..64 * MIB).contains(&default), "{default}");
+
+        // The worst case of the sliders does not fit in the wasm budget, so
+        // it is rejected there before anything is allocated.
+        settings.nail_count = 4096;
+        settings.min_nail_distance = 1;
+        let worst = computation_bytes(&settings, pixels).unwrap();
+        assert!(worst > 640 * MIB, "{worst}");
+
+        settings.min_nail_distance = 4096;
+        assert_eq!(computation_bytes(&settings, pixels), None);
     }
 
     #[test]

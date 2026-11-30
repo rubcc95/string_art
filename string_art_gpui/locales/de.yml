@@ -1,6 +1,8 @@
 _version: 1
 
 app.title: "String Art"
+app.fatal_error.title: "Interner Fehler"
+app.fatal_error.description: "Ein Teil der App funktioniert nicht mehr. Starten Sie sie neu (oder laden Sie die Seite neu), wenn sie langsam wird oder nicht mehr reagiert."
 
 common.close: "Schließen"
 common.or: "oder"
@@ -19,6 +21,8 @@ import.error.decode: "Das Bild konnte nicht dekodiert werden: %{error}"
 import.error.too_large: "Das Bild ist zu groß (max. 8192 px pro Seite und 40 Megapixel)"
 import.error.unsupported_file: "„%{name}“ ist kein unterstütztes Bild. Wählen Sie eine PNG-, JPEG-, WebP-, GIF-, BMP-, TIFF-, ICO-, PNM-, QOI- oder TGA-Datei."
 import.error.unreadable: "Die ausgewählte Datei konnte nicht gelesen werden."
+import.error.memory: "Nicht genügend Speicher, um dieses Bild zu importieren (benötigt %{needed}, verfügbar %{available}). Schließen Sie andere Bilder oder verwenden Sie ein kleineres."
+import.error.internal: "Beim Importieren des Bildes ist ein interner Fehler aufgetreten."
 
 import.overlay.accepted_named: "Zum Importieren ablegen: „%{name}“"
 import.overlay.accepted: "Bild zum Importieren ablegen"
@@ -30,6 +34,7 @@ import.overlay.busy_hint: "Warten Sie, bis der aktuelle Import abgeschlossen ist
 
 settings.title: "Konfiguration"
 settings.start: "Starten"
+settings.memory_exceeded: "Diese Einstellungen benötigen %{needed} Speicher, das Limit liegt bei %{limit}. Verringern Sie die Anzahl der Nägel oder erhöhen Sie den Mindestabstand."
 settings.dimensions: "%{width} × %{height} px"
 settings.nails.label: "Anzahl der Nägel"
 settings.nails.hint: "Nägel entlang des Bildrands verteilt"
@@ -59,4 +64,6 @@ sidebar.computations.other: "%{count} Berechnungen"
 
 workspace.preparing_board: "Tafel wird vorbereitet…"
 workspace.empty: "Das Ergebnis der Berechnung wird hier angezeigt."
+prepare.error.memory: "Nicht genügend Speicher für diese Tafel (benötigt %{needed}, verfügbar %{available}). Schließen Sie andere Berechnungen oder Bilder oder verringern Sie die Anzahl der Nägel."
+prepare.error.internal: "Beim Vorbereiten der Tafel ist ein interner Fehler aufgetreten. Starten Sie die App neu (oder laden Sie die Seite neu), wenn sie langsam wird."
 computation.name: "Berechnung %{number}"

@@ -1,6 +1,8 @@
 _version: 1
 
 app.title: "String Art"
+app.fatal_error.title: "Errore interno"
+app.fatal_error.description: "Una parte dell'app ha smesso di funzionare. Riavviala (o ricarica la pagina) se diventa lenta o non risponde."
 
 common.close: "Chiudi"
 common.or: "o"
@@ -19,6 +21,8 @@ import.error.decode: "Impossibile decodificare l'immagine: %{error}"
 import.error.too_large: "L'immagine è troppo grande (max. 8192 px per lato e 40 megapixel)"
 import.error.unsupported_file: "«%{name}» non è un'immagine supportata. Scegli un file PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, PNM, QOI o TGA."
 import.error.unreadable: "Impossibile leggere il file selezionato."
+import.error.memory: "Memoria insufficiente per importare questa immagine (servono %{needed}, disponibili %{available}). Chiudi altre immagini o usane una più piccola."
+import.error.internal: "Si è verificato un errore interno durante l'importazione dell'immagine."
 
 import.overlay.accepted_named: "Trascina per importare «%{name}»"
 import.overlay.accepted: "Trascina l'immagine per importarla"
@@ -30,6 +34,7 @@ import.overlay.busy_hint: "Attendi la fine dell'importazione in corso, poi trasc
 
 settings.title: "Configurazione"
 settings.start: "Avvia"
+settings.memory_exceeded: "Queste impostazioni richiedono %{needed} di memoria e il limite è %{limit}. Riduci il numero di chiodi o aumenta la distanza minima."
 settings.dimensions: "%{width} × %{height} px"
 settings.nails.label: "Numero di chiodi"
 settings.nails.hint: "Chiodi distribuiti lungo il bordo dell'immagine"
@@ -59,4 +64,6 @@ sidebar.computations.other: "%{count} calcoli"
 
 workspace.preparing_board: "Preparazione della tavola…"
 workspace.empty: "Il risultato del calcolo apparirà qui."
+prepare.error.memory: "Memoria insufficiente per questa tavola (servono %{needed}, disponibili %{available}). Chiudi altri calcoli o immagini, oppure riduci il numero di chiodi."
+prepare.error.internal: "Si è verificato un errore interno durante la preparazione della tavola. Riavvia l'app (o ricarica la pagina) se diventa lenta."
 computation.name: "Calcolo %{number}"

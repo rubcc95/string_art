@@ -1,6 +1,8 @@
 _version: 1
 
 app.title: "String Art"
+app.fatal_error.title: "Error interno"
+app.fatal_error.description: "Una parte de la aplicación ha dejado de funcionar. Reiníciala (o recarga la página) si va lenta o deja de responder."
 
 common.close: "Cerrar"
 common.or: "o"
@@ -19,6 +21,8 @@ import.error.decode: "No se pudo decodificar la imagen: %{error}"
 import.error.too_large: "La imagen es demasiado grande (máx. 8192 px por lado y 40 megapíxeles)"
 import.error.unsupported_file: "«%{name}» no es una imagen compatible. Elige un archivo PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, PNM, QOI o TGA."
 import.error.unreadable: "No se pudo leer el archivo seleccionado."
+import.error.memory: "No hay memoria suficiente para importar esta imagen (necesita %{needed}, hay %{available} disponibles). Cierra otras imágenes o usa una más pequeña."
+import.error.internal: "Se ha producido un error interno al importar la imagen."
 
 import.overlay.accepted_named: "Suelta para importar «%{name}»"
 import.overlay.accepted: "Suelta la imagen para importarla"
@@ -30,6 +34,7 @@ import.overlay.busy_hint: "Espera a que termine la importación actual y vuelve 
 
 settings.title: "Configuración"
 settings.start: "Iniciar"
+settings.memory_exceeded: "Esta configuración necesita %{needed} de memoria y el límite es %{limit}. Reduce el número de clavos o aumenta la distancia mínima."
 settings.dimensions: "%{width} × %{height} px"
 settings.nails.label: "Número de clavos"
 settings.nails.hint: "Clavos repartidos por el borde de la imagen"
@@ -59,4 +64,6 @@ sidebar.computations.other: "%{count} computaciones"
 
 workspace.preparing_board: "Preparando tablero…"
 workspace.empty: "El resultado de la computación aparecerá aquí."
+prepare.error.memory: "No hay memoria suficiente para este tablero (necesita %{needed}, hay %{available} disponibles). Cierra otras computaciones o imágenes, o reduce el número de clavos."
+prepare.error.internal: "Se ha producido un error interno al preparar el tablero. Reinicia la aplicación (o recarga la página) si va lenta."
 computation.name: "Computación %{number}"

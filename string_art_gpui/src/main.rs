@@ -8,8 +8,10 @@ mod bench;
 mod config;
 #[allow(dead_code)]
 mod exec;
+mod guard;
 mod i18n;
 mod import;
+mod memory;
 mod ui;
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -24,6 +26,10 @@ use gpui_platform::application;
 use rust_i18n::t;
 
 fn run() {
+    // After `web_init` on wasm, so the hook that logs panics to the console
+    // is already installed and ours chains to it.
+    guard::install_hook();
+    memory::init();
     application().run(|cx: &mut App| {
         // Registered explicitly: the web build has no system fonts, so the UI
         // font has to travel with the binary.

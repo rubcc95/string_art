@@ -57,34 +57,31 @@ impl<N: nails::Builder> Ellipse<N> {
             return Err(Error::Distancer(max_distance));
         }
 
-        let nails: Vec<_> = (0..nail_count)
-            .map(|i| {
-                let theta = 2.0 * PI * i as f32 / nail_count as f32;
-                nail_builder.create_nail(
-                    geometry::Point {
-                        x: 0.5 * rect.width * (1.0 + theta.cos()),
-                        y: 0.5 * rect.height * (1.0 + theta.sin()),
-                    },
-                    theta,
-                )
-            })
-            .collect();
+        // Every reservation is fallible: on wasm a failed allocation aborts
+        // the thread instead of panicking, so running out of memory has to be
+        // reported as an error before it happens.
+        let mut nails = Vec::new();
+        try_reserve(&mut nails, nail_count)?;
+        nails.extend((0..nail_count).map(|i| {
+            let theta = 2.0 * PI * i as f32 / nail_count as f32;
+            nail_builder.create_nail(
+                geometry::Point {
+                    x: 0.5 * rect.width * (1.0 + theta.cos()),
+                    y: 0.5 * rect.height * (1.0 + theta.sin()),
+                },
+                theta,
+            )
+        }));
 
         let nails_view = nails.as_slice();
         let builder = &nail_builder;
 
         // Exact number of segments the iterator below will produce. Reserving
         // once avoids repeated reallocations of a potentially huge vector.
-        let pair_count = (0..nail_count)
-            .map(|big| {
-                let dt_to_end = nail_count - big - 1;
-                let start = min_nail_distance.saturating_sub(dt_to_end);
-                let end = big.saturating_sub(min_nail_distance);
-                end.saturating_sub(start)
-            })
-            .fold(0usize, usize::saturating_add);
-        let capacity = pair_count.saturating_mul(<N::Links as nails::Links>::SQ_LEN);
-        let mut segments = Vec::with_capacity(capacity);
+        let capacity = Self::pair_count(nail_count, min_nail_distance)
+            .saturating_mul(<N::Links as nails::Links>::SQ_LEN);
+        let mut segments = Vec::new();
+        try_reserve(&mut segments, capacity)?;
         for (created, (big, small)) in Self::get_anchors(nail_count, min_nail_distance).enumerate()
         {
             if created % CANCEL_CHECK_INTERVAL == 0 && cancel.load(Ordering::Relaxed) {
@@ -133,6 +130,36 @@ impl<N: nails::Builder> Ellipse<N> {
             );
             seen[idx] = true;
         }
+    }
+
+    /// Bytes the board allocates for `nail_count` nails separated by at least
+    /// `min_nail_distance`: the segment list plus the nails.
+    ///
+    /// It is pure arithmetic, so callers can reject a configuration before
+    /// building anything. Returns `None` when the parameters are invalid (the
+    /// same bound [`Self::new`] rejects) or the size does not fit in `usize`.
+    pub fn estimated_bytes(nail_count: usize, min_nail_distance: usize) -> Option<usize> {
+        if min_nail_distance > nail_count.saturating_sub(1) / 2 {
+            return None;
+        }
+        let segments = Self::pair_count(nail_count, min_nail_distance)
+            .checked_mul(<N::Links as nails::Links>::SQ_LEN)?
+            .checked_mul(size_of::<Segment>())?;
+        let nails = nail_count.checked_mul(size_of::<N::Nail>())?;
+        segments.checked_add(nails)
+    }
+
+    /// Number of nail pairs `get_anchors` visits; each pair yields `SQ_LEN`
+    /// segments.
+    fn pair_count(nail_count: usize, min_nail_distance: usize) -> usize {
+        (0..nail_count)
+            .map(|big| {
+                let dt_to_end = nail_count - big - 1;
+                let start = min_nail_distance.saturating_sub(dt_to_end);
+                let end = big.saturating_sub(min_nail_distance);
+                end.saturating_sub(start)
+            })
+            .fold(0usize, usize::saturating_add)
     }
 
     fn get_anchors(
@@ -223,6 +250,17 @@ pub enum Error<N> {
     Distancer(usize),
     #[error("The computation was cancelled.")]
     Cancelled,
+    #[error("Not enough memory to build the board ({bytes} bytes).")]
+    OutOfMemory { bytes: usize },
+}
+
+/// Reserves exactly `additional` elements, reporting failure as
+/// [`Error::OutOfMemory`] instead of aborting.
+fn try_reserve<T, E>(vec: &mut Vec<T>, additional: usize) -> Result<(), Error<E>> {
+    vec.try_reserve_exact(additional)
+        .map_err(|_| Error::OutOfMemory {
+            bytes: additional.saturating_mul(size_of::<T>()),
+        })
 }
 
 #[cfg(test)]
@@ -335,6 +373,34 @@ mod test {
     fn rejects_min_distance_too_large() {
         let result = Ellipse::new(Rect::new(10.0, 10.0), Point, 10, 5);
         assert!(matches!(result, Err(Error::Distancer(4))));
+    }
+
+    /// The estimate must match what `new` actually reserves, so callers can
+    /// trust it to reject a configuration before building it.
+    fn assert_estimate_matches<N: nails::Builder>(nails: N, nail_count: usize, min: usize) {
+        let ellipse = Ellipse::new(Rect::new(100.0, 100.0), nails, nail_count, min).unwrap();
+        let actual = ellipse.segments.capacity() * size_of::<Segment>()
+            + ellipse.nails.capacity() * size_of::<N::Nail>();
+        assert_eq!(ellipse.segments.len(), ellipse.segments.capacity());
+        assert_eq!(
+            Ellipse::<N>::estimated_bytes(nail_count, min),
+            Some(actual),
+            "nails={nail_count} min={min}"
+        );
+    }
+
+    #[test]
+    fn estimated_bytes_matches_the_reservation() {
+        for (count, min) in [(10, 1), (11, 5), (64, 3), (123, 1), (300, 40), (512, 20)] {
+            assert_estimate_matches(Circular(0.5), count, min);
+            assert_estimate_matches(Point, count, min);
+        }
+    }
+
+    #[test]
+    fn estimated_bytes_rejects_invalid_parameters() {
+        assert_eq!(Ellipse::<Point>::estimated_bytes(10, 5), None);
+        assert_eq!(Ellipse::<Circular>::estimated_bytes(0, 1), None);
     }
 
     #[test]

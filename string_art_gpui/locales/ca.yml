@@ -1,6 +1,8 @@
 _version: 1
 
 app.title: "String Art"
+app.fatal_error.title: "Error intern"
+app.fatal_error.description: "Una part de l'aplicació ha deixat de funcionar. Reinicia-la (o torna a carregar la pàgina) si va lenta o deixa de respondre."
 
 common.close: "Tanca"
 common.or: "o"
@@ -19,6 +21,8 @@ import.error.decode: "No s'ha pogut descodificar la imatge: %{error}"
 import.error.too_large: "La imatge és massa gran (màx. 8192 px per costat i 40 megapíxels)"
 import.error.unsupported_file: "«%{name}» no és una imatge compatible. Tria un fitxer PNG, JPEG, WebP, GIF, BMP, TIFF, ICO, PNM, QOI o TGA."
 import.error.unreadable: "No s'ha pogut llegir el fitxer seleccionat."
+import.error.memory: "No hi ha prou memòria per importar aquesta imatge (en necessita %{needed}, n'hi ha %{available} disponibles). Tanca altres imatges o fes-ne servir una de més petita."
+import.error.internal: "S'ha produït un error intern en importar la imatge."
 
 import.overlay.accepted_named: "Deixa anar per importar «%{name}»"
 import.overlay.accepted: "Deixa anar la imatge per importar-la"
@@ -30,6 +34,7 @@ import.overlay.busy_hint: "Espera que acabi la importació actual i torna a deix
 
 settings.title: "Configuració"
 settings.start: "Inicia"
+settings.memory_exceeded: "Aquesta configuració necessita %{needed} de memòria i el límit és %{limit}. Redueix el nombre de claus o augmenta la distància mínima."
 settings.dimensions: "%{width} × %{height} px"
 settings.nails.label: "Nombre de claus"
 settings.nails.hint: "Claus repartits per la vora de la imatge"
@@ -59,4 +64,6 @@ sidebar.computations.other: "%{count} càlculs"
 
 workspace.preparing_board: "Preparant el tauler…"
 workspace.empty: "El resultat del càlcul apareixerà aquí."
+prepare.error.memory: "No hi ha prou memòria per a aquest tauler (en necessita %{needed}, n'hi ha %{available} disponibles). Tanca altres càlculs o imatges, o redueix el nombre de claus."
+prepare.error.internal: "S'ha produït un error intern en preparar el tauler. Reinicia l'aplicació (o torna a carregar la pàgina) si va lenta."
 computation.name: "Càlcul %{number}"

@@ -443,6 +443,38 @@
 				indeterminateMode();
 			}
 
+			// The module may grow its shared memory up to 4 GiB. A shared memory
+			// cannot move when it grows, so the browser reserves the whole
+			// maximum as address space up front, and 32-bit or memory-starved
+			// devices refuse 4 GiB. The glue creates the memory itself (with the
+			// right `initial`), so the constructor is wrapped: on a refusal it
+			// retries with a smaller maximum. A smaller maximum than the one the
+			// module declares is a valid import. The maximum obtained is left in
+			// `stringArtMemoryMax` (bytes) for the memory budget of the app.
+			const NativeMemory = WebAssembly.Memory;
+			const PAGE = 65536;
+			const fallbackPages = [32768, 16384];
+			WebAssembly.Memory = function (descriptor) {
+				if (!descriptor || !descriptor.shared || !descriptor.maximum) {
+					return new NativeMemory(descriptor);
+				}
+				const candidates = [descriptor.maximum, ...fallbackPages.filter(
+					(pages) => pages < descriptor.maximum && pages >= descriptor.initial,
+				)];
+				let lastError;
+				for (const maximum of candidates) {
+					try {
+						const memory = new NativeMemory({ ...descriptor, maximum });
+						globalThis.stringArtMemoryMax = maximum * PAGE;
+						return memory;
+					} catch (error) {
+						lastError = error;
+					}
+				}
+				throw lastError;
+			};
+			WebAssembly.Memory.prototype = NativeMemory.prototype;
+
 			const { default: init } = await glue;
 			// `init` consumes the stream and compiles. The download finishes
 			// when the TransformStream flushes, not when the glue is ready.
