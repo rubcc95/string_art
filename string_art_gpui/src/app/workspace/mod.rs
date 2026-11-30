@@ -1,7 +1,9 @@
 //! One workspace: an imported image and everything derived from it.
 
 mod ellipse;
+mod live;
 mod prepare;
+mod run;
 mod settings;
 mod tabs;
 
@@ -16,7 +18,7 @@ use crate::ui;
 use super::AppView;
 use super::settings::{Settings, SettingsPanel, SettingsPanelEvent};
 
-use prepare::{Preparation, PreparedComputation};
+use prepare::Preparation;
 
 pub(crate) use ellipse::EllipseState;
 
@@ -40,24 +42,29 @@ pub(crate) struct Workspace {
     preparation: Preparation,
     /// Tabs created while the board was still being built, in creation order.
     pending_tabs: Vec<usize>,
+    /// Whether the task that polls the running computations is alive.
+    polling: bool,
 }
 
 /// One computation started from an image's settings.
 pub(crate) struct ComputationTab {
     number: usize,
     /// The settings the computation was started with.
-    #[allow(dead_code)] // Used once computations actually run.
     settings: Settings,
-    /// Ready-to-run computation, once the background job finishes.
-    #[allow(dead_code)] // Consumed by the render driver.
-    computation: Option<PreparedComputation>,
     state: ComputationState,
+    /// The computation, once launched. It stays after the end: its ring holds
+    /// the result.
+    run: Option<run::Run>,
+    preview: Option<live::Preview>,
 }
 
 #[derive(Clone, Debug)]
 enum ComputationState {
     PreparingBoard,
-    Ready,
+    Running,
+    Paused,
+    Finished,
+    Stopped,
     Failed(String),
 }
 
@@ -94,6 +101,7 @@ impl Workspace {
             active: None,
             preparation,
             pending_tabs: Vec::new(),
+            polling: false,
         };
 
         workspace.preparation.request_image(
@@ -222,9 +230,9 @@ impl Workspace {
                     self.pending_tabs.remove(0);
                     if let Some(tab) = self.computations.get_mut(index) {
                         tab.settings = self.settings;
-                        tab.computation = Some(computation);
-                        tab.state = ComputationState::Ready;
+                        tab.launch(computation, cx.background_executor());
                     }
+                    self.ensure_polling(cx);
                     self.schedule_current();
                 } else {
                     self.preparation.set_ready(computation);
@@ -246,16 +254,12 @@ impl Workspace {
     }
 
     fn content(&mut self, split: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        match self.active.and_then(|active| self.computations.get(active)) {
+        match self
+            .active
+            .filter(|&active| active < self.computations.len())
+        {
             None => self.settings_view(split, window, cx).into_any_element(),
-            Some(computation) => {
-                let message = match &computation.state {
-                    ComputationState::PreparingBoard => t!("workspace.preparing_board").to_string(),
-                    ComputationState::Ready => t!("workspace.empty").to_string(),
-                    ComputationState::Failed(message) => message.clone(),
-                };
-                ui::empty_state(computation.name(), message).into_any_element()
-            }
+            Some(active) => self.computation_view(active, window, cx),
         }
     }
 

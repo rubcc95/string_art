@@ -14,6 +14,7 @@ mod guard;
 mod i18n;
 mod import;
 mod memory;
+mod raster;
 mod ui;
 
 rust_i18n::i18n!("locales", fallback = "en");

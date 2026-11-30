@@ -71,7 +71,15 @@ pub(crate) type BoardComputation =
 /// dropped.
 pub(crate) struct PreparedComputation {
     computation: BoardComputation,
+    /// Factor from pixels of the original image to computation pixels.
+    image_scale: f32,
     _lease: Lease<'static>,
+}
+
+impl PreparedComputation {
+    pub(crate) fn image_scale(&self) -> f32 {
+        self.image_scale
+    }
 }
 
 impl Deref for PreparedComputation {
@@ -283,6 +291,7 @@ pub(crate) fn build_computation(
 
     Ok(PreparedComputation {
         computation,
+        image_scale: image.radius_scale,
         _lease: lease,
     })
 }

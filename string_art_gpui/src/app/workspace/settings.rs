@@ -241,33 +241,23 @@ impl Workspace {
         } else {
             None
         };
-        let (computation, state) = match ready {
+        let index = self.computations.len();
+        self.computations
+            .push(super::ComputationTab::new(index + 1, settings));
+
+        match ready {
             Some(mut computation) => {
                 super::prepare::apply_runtime_settings(&mut computation, settings);
-                (Some(computation), super::ComputationState::Ready)
-            }
-            None => (None, super::ComputationState::PreparingBoard),
-        };
-
-        let index = self.computations.len();
-        let number = index + 1;
-        self.computations.push(super::ComputationTab {
-            number,
-            settings,
-            computation,
-            state,
-        });
-
-        if matches!(
-            self.computations[index].state,
-            super::ComputationState::PreparingBoard
-        ) {
-            self.pending_tabs.push(index);
-            if !self.preparation.is_pending() {
+                self.computations[index].launch(computation, cx.background_executor());
+                self.ensure_polling(cx);
                 self.schedule_current();
             }
-        } else {
-            self.schedule_current();
+            None => {
+                self.pending_tabs.push(index);
+                if !self.preparation.is_pending() {
+                    self.schedule_current();
+                }
+            }
         }
 
         self.active = Some(index);
