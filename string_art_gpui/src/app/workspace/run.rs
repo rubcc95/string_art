@@ -114,12 +114,12 @@ impl Run {
                 // With unwind a panic is caught here; with abort this thread
                 // dies, but the hook still marks the run as failed.
                 let on_panic = || control.status.store(FAILED, Ordering::Release);
-                let Ok(step) = guard::guarded(on_panic, || computation.next()) else {
+                let Ok(step) = guard::guarded(on_panic, || computation.step()) else {
                     return;
                 };
                 // A batch that panicked on another thread leaves the result
                 // of this step (and every later one) untrustworthy.
-                if computation.par().is_poisoned() {
+                if computation.is_poisoned() {
                     control.status.store(FAILED, Ordering::Release);
                     return;
                 }
@@ -227,7 +227,7 @@ mod tests {
     use image::RgbaImage;
 
     use super::*;
-    use crate::app::settings::Settings;
+    use crate::app::settings::{SelectionCriterion, Settings};
     use crate::app::workspace::prepare::{build_computation, prepare_image};
     use crate::exec::GpuiExec;
     use crate::ui::EllipseFrame;
@@ -235,12 +235,19 @@ mod tests {
     /// A computation of `threads` lines on a gradient, built off the main
     /// thread as the app does.
     fn computation(exec: &BackgroundExecutor, threads: u32) -> PreparedComputation {
+        computation_with(exec, test_settings(threads))
+    }
+
+    fn test_settings(threads: u32) -> Settings {
         let mut settings = Settings::default();
         settings.nail_count = 256;
         settings.min_nail_distance = 4;
         settings.nail_radius_px = 0.5;
         settings.threads = threads;
+        settings
+    }
 
+    fn computation_with(exec: &BackgroundExecutor, settings: Settings) -> PreparedComputation {
         let image = RgbaImage::from_fn(256, 192, |x, y| {
             let value = ((x + y) % 256) as u8;
             image::Rgba([value, value, value, 255])
@@ -292,6 +299,33 @@ mod tests {
                         .all(|v| v.is_finite())
                 }));
             });
+        }
+    }
+
+    #[test]
+    fn every_walker_and_criterion_runs_to_the_end() {
+        let exec = executor();
+        for cached in [false, true] {
+            for (criterion, alpha) in [
+                (SelectionCriterion::Mean, 0.),
+                (SelectionCriterion::SquaredError, 0.),
+                (SelectionCriterion::SquaredError, 0.5),
+            ] {
+                let mut settings = test_settings(50);
+                settings.nail_count = 64;
+                settings.cached = cached;
+                settings.criterion = criterion;
+                settings.alpha = alpha;
+
+                let run = Run::start(&exec, computation_with(&exec, settings)).unwrap();
+                wait_until(|| run.status() != DriverStatus::Running);
+                assert_eq!(
+                    run.status(),
+                    DriverStatus::Finished,
+                    "cached={cached} {criterion:?} α={alpha}"
+                );
+                assert_eq!(run.published(), 50);
+            }
         }
     }
 

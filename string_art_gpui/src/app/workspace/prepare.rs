@@ -29,9 +29,11 @@ use gpui::BackgroundExecutor;
 use image::{GenericImageView, Luma, Pixel as _, Rgba, RgbaImage, imageops};
 use rust_i18n::t;
 use string_art::{
-    Clip, Computation, Decay, Ellipse, Frac, Monocolor,
+    Cached, Clip, Decay, Ellipse, Frac, Mean, Monocolor, PixelWalk, SquaredError,
+    SquaredErrorAlpha,
     board::IntoBoard,
-    computation::ComputationError,
+    computation::{ComputationError, ComputationExecutor},
+    criterion::Criterion,
     ellipse,
     geometry::Rect,
     nails::{Anchor, Circular, circular::Direction},
@@ -42,7 +44,8 @@ use crate::guard;
 use crate::memory::{self, Lease};
 use crate::ui::EllipseFrame;
 
-use super::super::settings::Settings;
+use super::super::settings::{SelectionCriterion, Settings};
+use super::computation::{Computation, Pipe};
 
 /// The computation works on an image of approximately this many pixels.
 const TARGET_EDGE: f64 = 1024.0;
@@ -63,17 +66,17 @@ macro_rules! prep_log {
 }
 
 pub(crate) type PreparedBoard = <Ellipse<Circular> as IntoBoard>::Board;
-pub(crate) type BoardComputation =
-    Computation<PreparedBoard, Monocolor<Anchor<Direction>>, GpuiExec, Clip>;
 
 /// A ready-to-run computation together with the share of the memory budget its
-/// board and weights hold. The lease is returned when the computation is
-/// dropped.
+/// board, weights and line cache hold. The leases are returned when the
+/// computation is dropped.
 pub(crate) struct PreparedComputation {
-    computation: BoardComputation,
+    computation: Box<dyn Computation>,
     /// Factor from pixels of the original image to computation pixels.
     image_scale: f32,
     _lease: Lease<'static>,
+    /// Budget share of the line cache, in cached mode.
+    _cache_lease: Option<Lease<'static>>,
 }
 
 impl PreparedComputation {
@@ -83,16 +86,16 @@ impl PreparedComputation {
 }
 
 impl Deref for PreparedComputation {
-    type Target = BoardComputation;
+    type Target = dyn Computation;
 
     fn deref(&self) -> &Self::Target {
-        &self.computation
+        &*self.computation
     }
 }
 
 impl DerefMut for PreparedComputation {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.computation
+        &mut *self.computation
     }
 }
 
@@ -211,11 +214,30 @@ impl<I: GenericImageView<Pixel = Rgba<u8>>> GenericImageView for LumaView<'_, I>
 }
 
 /// Bytes a computation built with `settings` on an image of `pixels` holds:
-/// the board plus its own copy of the weights. `None` if the nail settings are
-/// invalid.
+/// the board, its own copy of the weights and, for the squared error, the
+/// per-pixel reductions. `None` if the nail settings are invalid.
+///
+/// The line cache is not included: its size depends on the length of every
+/// segment, so it is only known, and leased, once the board is built.
 pub(crate) fn computation_bytes(settings: &Settings, pixels: usize) -> Option<usize> {
+    let maps = match settings.criterion {
+        SelectionCriterion::Mean => 1,
+        SelectionCriterion::SquaredError => 2,
+    };
     Ellipse::<Circular>::estimated_bytes(settings.nail_count, settings.min_nail_distance)?
-        .checked_add(pixels.checked_mul(size_of::<Frac>())?)
+        .checked_add(pixels.checked_mul(size_of::<Frac>())?.checked_mul(maps)?)
+}
+
+/// The error shown when the line cache does not fit in memory.
+fn cache_out_of_memory(bytes: usize) -> PrepareError {
+    PrepareError::Message(
+        t!(
+            "prepare.error.cache_memory",
+            needed = memory::format_mib(bytes),
+            available = memory::format_mib(memory::available())
+        )
+        .to_string(),
+    )
 }
 
 /// The error shown when `bytes` do not fit in memory.
@@ -272,20 +294,34 @@ pub(crate) fn build_computation(
 
     let board = ellipse.into_board(exec.workers());
     let rect = Rect::new(image.height, image.width);
-    let monocolor = Monocolor::new(Anchor::default(), weights, settings.threads);
-    let walk = Clip::new(rect);
-    let decay = Decay::Flat(frac(settings.decay));
+    let parts = Parts {
+        exec,
+        pipeline: Monocolor::new(Anchor::default(), weights, settings.threads),
+        board,
+        rect,
+        decay: Decay::Flat(frac(settings.decay)),
+        cancel,
+    };
 
-    let computation =
-        Computation::with_board_with_cancel(exec, monocolor, board, rect, decay, walk, cancel)
-            .map_err(|error| match error {
-                ComputationError::Cancelled => PrepareError::Cancelled,
-                ComputationError::Area(error) => PrepareError::Message(error.to_string()),
-            })?;
+    let (computation, cache_lease) = if settings.cached {
+        // `estimate` is an upper bound of the cache, known without building it.
+        let estimate = Cached::estimate(&parts.board);
+        let mut cache_lease =
+            memory::try_lease(estimate).ok_or_else(|| cache_out_of_memory(estimate))?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(PrepareError::Cancelled);
+        }
+        let walk = Cached::from_board(&parts.board, rect, estimate)
+            .map_err(|error| cache_out_of_memory(error.needed))?;
+        cache_lease.shrink_to(walk.bytes());
+        (parts.with_walk(walk, &settings)?, Some(cache_lease))
+    } else {
+        (parts.with_walk(Clip::new(rect), &settings)?, None)
+    };
 
     // With abort, a batch that panicked on another thread does not reach
     // this one: the executor is poisoned and the first line is garbage.
-    if computation.par().is_poisoned() {
+    if computation.is_poisoned() {
         return Err(internal_error());
     }
 
@@ -293,13 +329,71 @@ pub(crate) fn build_computation(
         computation,
         image_scale: image.radius_scale,
         _lease: lease,
+        _cache_lease: cache_lease,
     })
+}
+
+/// Everything a computation needs except the walker and the criterion, which
+/// pick its type.
+struct Parts<'a> {
+    exec: GpuiExec,
+    pipeline: Pipe,
+    board: PreparedBoard,
+    rect: Rect<usize>,
+    decay: Decay,
+    cancel: &'a AtomicBool,
+}
+
+impl Parts<'_> {
+    /// Picks the criterion of `settings` for `walk`.
+    fn with_walk<W>(
+        self,
+        walk: W,
+        settings: &Settings,
+    ) -> Result<Box<dyn Computation>, PrepareError>
+    where
+        W: PixelWalk + Send + Sync + 'static,
+    {
+        match settings.criterion {
+            SelectionCriterion::Mean => self.finish(walk, Mean),
+            SelectionCriterion::SquaredError if settings.alpha <= 0. => {
+                self.finish(walk, SquaredError)
+            }
+            SelectionCriterion::SquaredError => {
+                self.finish(walk, SquaredErrorAlpha::new(f64::from(settings.alpha)))
+            }
+        }
+    }
+
+    fn finish<W, C>(self, walk: W, criterion: C) -> Result<Box<dyn Computation>, PrepareError>
+    where
+        W: PixelWalk + 'static,
+        C: Criterion + 'static,
+        GpuiExec: ComputationExecutor<PreparedBoard, Pipe, W, C>,
+        string_art::Computation<PreparedBoard, Pipe, GpuiExec, W, C>: Computation,
+    {
+        let computation = string_art::Computation::with_criterion_with_cancel(
+            self.exec,
+            self.pipeline,
+            self.board,
+            self.rect,
+            self.decay,
+            walk,
+            criterion,
+            self.cancel,
+        )
+        .map_err(|error| match error {
+            ComputationError::Cancelled => PrepareError::Cancelled,
+            ComputationError::Area(error) => PrepareError::Message(error.to_string()),
+        })?;
+        Ok(Box::new(computation))
+    }
 }
 
 /// Applies the settings that do not need a rebuild of the board.
 pub(crate) fn apply_runtime_settings(computation: &mut PreparedComputation, settings: Settings) {
     computation.set_decay(Decay::Flat(frac(settings.decay)));
-    computation.pipeline_mut().set_threads(settings.threads);
+    computation.set_threads(settings.threads);
 }
 
 fn frac(value: f32) -> Frac {

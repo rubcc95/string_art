@@ -6,6 +6,7 @@ use gpui::{Pixels, px};
 
 mod bottom_sheet;
 mod button;
+mod choice;
 mod ellipse_overlay;
 mod empty_state;
 mod import_overlay;
@@ -21,6 +22,7 @@ pub mod title_bar;
 
 pub use bottom_sheet::bottom_sheet;
 pub use button::{icon_button, primary_button, secondary_button};
+pub use choice::{segment, segmented, setting_label, toggle_switch};
 pub use ellipse_overlay::{
     EllipseDragKind, EllipseFrame, EllipsePointerEvent, ResizeHandle, ellipse_overlay,
 };

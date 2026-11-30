@@ -119,7 +119,7 @@ impl ComputationTab {
 
     /// Starts computing with the prepared board.
     pub(super) fn launch(&mut self, computation: PreparedComputation, exec: &BackgroundExecutor) {
-        let rect = *computation.rect();
+        let rect = computation.rect();
         let thickness = self.settings.thread_width_px * computation.image_scale();
         let total = computation.len();
         let out_of_memory = || {

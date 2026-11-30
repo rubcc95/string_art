@@ -2,13 +2,14 @@
 
 mod model;
 
-pub(super) use model::{SettingField, Settings};
+pub(super) use model::{SelectionCriterion, SettingField, Settings};
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Render, Subscription, Window, div, prelude::*,
+    Context, Entity, EventEmitter, FocusHandle, Render, Subscription, Window, div, prelude::*, rgb,
 };
+use rust_i18n::t;
 
-use crate::ui::{SliderField, SliderFieldEvent};
+use crate::ui::{self, SliderField, SliderFieldEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum SettingsPanelEvent {
@@ -22,6 +23,8 @@ pub(super) struct SettingsPanel {
     /// fields in the tab order and is owned here so the button can be rendered
     /// outside the panel.
     start_focus: FocusHandle,
+    /// Whether the advanced section is expanded.
+    advanced_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -61,6 +64,7 @@ impl SettingsPanel {
             // Tab stops without an explicit index default to 0, so index 1
             // places the button after every numeric field.
             start_focus: cx.focus_handle().tab_stop(true).tab_index(1),
+            advanced_open: false,
             _subscriptions: subscriptions,
         }
     }
@@ -124,6 +128,109 @@ impl SettingsPanel {
         cx.emit(SettingsPanelEvent::Changed(self.settings));
     }
 
+    fn set_cached(&mut self, cached: bool, cx: &mut Context<Self>) {
+        if self.settings.cached != cached {
+            self.settings.cached = cached;
+            cx.emit(SettingsPanelEvent::Changed(self.settings));
+            cx.notify();
+        }
+    }
+
+    fn set_criterion(&mut self, criterion: SelectionCriterion, cx: &mut Context<Self>) {
+        if self.settings.criterion != criterion {
+            self.settings.criterion = criterion;
+            cx.emit(SettingsPanelEvent::Changed(self.settings));
+            cx.notify();
+        }
+    }
+
+    fn slider(&self, field: SettingField) -> Option<Entity<SliderField>> {
+        self.fields
+            .iter()
+            .find(|(candidate, _)| *candidate == field)
+            .map(|(_, slider)| slider.clone())
+    }
+
+    /// Walker and selection criterion, collapsed by default.
+    fn advanced(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.advanced_open;
+        let header = div()
+            .id("settings-advanced")
+            .flex()
+            .items_center()
+            .justify_between()
+            .py_1()
+            .cursor_pointer()
+            .text_sm()
+            .text_color(rgb(ui::MUTED))
+            .hover(|style| style.text_color(rgb(ui::TEXT)))
+            .child(t!("settings.advanced").to_string())
+            .child(if open { "▾" } else { "▸" })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.advanced_open = !this.advanced_open;
+                cx.notify();
+            }));
+
+        let mut section = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .pt_3()
+            .border_t_1()
+            .border_color(rgb(ui::BORDER))
+            .child(header);
+        if !open {
+            return section;
+        }
+
+        let cached = self.settings.cached;
+        section = section.child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap_3()
+                .child(ui::setting_label(
+                    t!("settings.cached.label"),
+                    t!("settings.cached.hint"),
+                ))
+                .child(
+                    ui::toggle_switch("settings-cached", cached)
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_cached(!cached, cx))),
+                ),
+        );
+
+        let selected = self.settings.criterion;
+        let segments = SelectionCriterion::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, criterion)| {
+                ui::segment(
+                    ("settings-criterion", index),
+                    criterion.label(),
+                    criterion == selected,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_criterion(criterion, cx)))
+            });
+        section = section.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(ui::setting_label(
+                    t!("settings.criterion.label"),
+                    selected.hint(),
+                ))
+                .child(ui::segmented().children(segments)),
+        );
+
+        if selected == SelectionCriterion::SquaredError {
+            section = section.children(self.slider(SettingField::Alpha));
+        }
+        section
+    }
+
     fn on_field_changed(&mut self, field: SettingField, value: f64, cx: &mut Context<Self>) {
         self.settings.apply(field, value);
         let applied = field.value(&self.settings);
@@ -173,12 +280,18 @@ impl SettingsPanel {
 }
 
 impl Render for SettingsPanel {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap_5()
-            .children(self.fields.iter().map(|(_, slider)| slider.clone()))
+            .children(
+                self.fields
+                    .iter()
+                    .filter(|(field, _)| !field.is_advanced())
+                    .map(|(_, slider)| slider.clone()),
+            )
+            .child(self.advanced(cx))
     }
 }

@@ -13,6 +13,36 @@ const DEFAULT_DECAY: f32 = 0.9;
 /// Default number of threads drawn in one work.
 const DEFAULT_THREADS: u32 = 3000;
 
+/// How the next line is chosen. See [`string_art::criterion`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SelectionCriterion {
+    /// Mean remaining energy of the line.
+    #[default]
+    Mean,
+    /// Largest reduction of the squared error, divided by `L^α`.
+    SquaredError,
+}
+
+impl SelectionCriterion {
+    pub const ALL: [Self; 2] = [Self::Mean, Self::SquaredError];
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Mean => t!("settings.criterion.mean"),
+            Self::SquaredError => t!("settings.criterion.squared"),
+        }
+        .to_string()
+    }
+
+    pub fn hint(self) -> String {
+        match self {
+            Self::Mean => t!("settings.criterion.mean_hint"),
+            Self::SquaredError => t!("settings.criterion.squared_hint"),
+        }
+        .to_string()
+    }
+}
+
 /// The settings a computation is started with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -24,6 +54,11 @@ pub(crate) struct Settings {
     pub decay: f32,
     pub width_cm: f32,
     pub height_cm: f32,
+    /// Walk the lines through a precomputed pixel cache.
+    pub cached: bool,
+    pub criterion: SelectionCriterion,
+    /// Exponent of the length in [`SelectionCriterion::SquaredError`].
+    pub alpha: f32,
     /// Height divided by width of the ellipse, in image pixels. The physical
     /// size of the work follows it so the drawing is never stretched.
     aspect: f32,
@@ -40,6 +75,9 @@ impl Default for Settings {
             decay: DEFAULT_DECAY,
             width_cm: DEFAULT_WIDTH_CM as f32,
             height_cm: DEFAULT_WIDTH_CM as f32,
+            cached: false,
+            criterion: SelectionCriterion::Mean,
+            alpha: 0.,
             aspect: 1.,
         }
     }
@@ -47,11 +85,19 @@ impl Default for Settings {
 
 /// The settings that change the prebuilt computation. Everything else (decay,
 /// threads, physical size, thread width) is applied when a computation starts.
+///
+/// The walker and the criterion are part of the computation's type, so
+/// changing them rebuilds it too.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StructuralSettings {
     pub nail_count: usize,
     pub min_nail_distance: usize,
     pub nail_radius_px: f32,
+    pub cached: bool,
+    pub criterion: SelectionCriterion,
+    /// Only meaningful for the squared error; zero otherwise, so moving the
+    /// slider with the mean selected rebuilds nothing.
+    pub alpha: f32,
 }
 
 impl Settings {
@@ -64,6 +110,17 @@ impl Settings {
             nail_count: self.nail_count,
             min_nail_distance: self.min_nail_distance,
             nail_radius_px: self.nail_radius_px,
+            cached: self.cached,
+            criterion: self.criterion,
+            alpha: self.effective_alpha(),
+        }
+    }
+
+    /// The α the computation uses: zero unless the squared error is selected.
+    pub fn effective_alpha(&self) -> f32 {
+        match self.criterion {
+            SelectionCriterion::Mean => 0.,
+            SelectionCriterion::SquaredError => self.alpha,
         }
     }
 
@@ -122,6 +179,7 @@ impl Settings {
             SettingField::ThreadWidth => self.thread_width_px = round_tenth(value) as f32,
             SettingField::Threads => self.threads = value.round() as u32,
             SettingField::Decay => self.decay = round_hundredth(value) as f32,
+            SettingField::Alpha => self.alpha = round_hundredth(value) as f32,
             SettingField::Width => self.set_width(value),
             SettingField::Height => self.set_height(value),
         }
@@ -167,10 +225,11 @@ pub(crate) enum SettingField {
     Decay,
     Width,
     Height,
+    Alpha,
 }
 
 impl SettingField {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Nails,
         Self::MinDistance,
         Self::Radius,
@@ -179,7 +238,13 @@ impl SettingField {
         Self::Decay,
         Self::Width,
         Self::Height,
+        Self::Alpha,
     ];
+
+    /// Whether the field lives in the advanced section.
+    pub fn is_advanced(self) -> bool {
+        matches!(self, Self::Alpha)
+    }
 
     pub fn label(self) -> String {
         match self {
@@ -191,6 +256,7 @@ impl SettingField {
             Self::Decay => t!("settings.decay.label"),
             Self::Width => t!("settings.width.label"),
             Self::Height => t!("settings.height.label"),
+            Self::Alpha => t!("settings.alpha.label"),
         }
         .to_string()
     }
@@ -205,13 +271,16 @@ impl SettingField {
             Self::Decay => t!("settings.decay.hint"),
             Self::Width => t!("settings.width.hint"),
             Self::Height => t!("settings.height.hint"),
+            Self::Alpha => t!("settings.alpha.hint"),
         }
         .to_string()
     }
 
     pub fn suffix(self) -> String {
         match self {
-            Self::Nails | Self::MinDistance | Self::Threads | Self::Decay => String::new(),
+            Self::Nails | Self::MinDistance | Self::Threads | Self::Decay | Self::Alpha => {
+                String::new()
+            }
             Self::Radius | Self::ThreadWidth => t!("units.px").to_string(),
             Self::Width | Self::Height => t!("units.cm").to_string(),
         }
@@ -220,7 +289,7 @@ impl SettingField {
     pub fn decimals(self) -> u8 {
         match self {
             Self::Nails | Self::MinDistance | Self::Threads => 0,
-            Self::Decay => 2,
+            Self::Decay | Self::Alpha => 2,
             Self::Radius | Self::ThreadWidth | Self::Width | Self::Height => 1,
         }
     }
@@ -228,7 +297,7 @@ impl SettingField {
     pub fn step(self) -> f64 {
         match self {
             Self::Nails | Self::MinDistance | Self::Threads => 1.,
-            Self::Decay => 0.01,
+            Self::Decay | Self::Alpha => 0.01,
             Self::Radius | Self::ThreadWidth | Self::Width | Self::Height => 0.1,
         }
     }
@@ -243,6 +312,7 @@ impl SettingField {
             Self::Decay => f64::from(settings.decay),
             Self::Width => f64::from(settings.width_cm),
             Self::Height => f64::from(settings.height_cm),
+            Self::Alpha => f64::from(settings.alpha),
         }
     }
 
@@ -255,7 +325,7 @@ impl SettingField {
             }
             Self::Radius | Self::ThreadWidth => (0.1, 8.),
             Self::Threads => (1., 100_000.),
-            Self::Decay => (0., 1.),
+            Self::Decay | Self::Alpha => (0., 1.),
             Self::Width | Self::Height => (MIN_SIZE_CM, MAX_SIZE_CM),
         }
     }
@@ -322,6 +392,32 @@ mod tests {
                 "{field:?} must rebuild the computation"
             );
         }
+
+        let mut changed = settings;
+        changed.cached = !settings.cached;
+        assert_ne!(changed.structural(), structural, "the walker must rebuild");
+
+        let mut changed = settings;
+        changed.criterion = SelectionCriterion::SquaredError;
+        assert_ne!(
+            changed.structural(),
+            structural,
+            "the criterion must rebuild"
+        );
+    }
+
+    #[test]
+    fn alpha_only_rebuilds_with_the_squared_error() {
+        let mut settings = Settings::default();
+        let structural = settings.structural();
+        settings.apply(SettingField::Alpha, 0.5);
+        assert_eq!(settings.alpha, 0.5);
+        assert_eq!(settings.structural(), structural);
+
+        settings.criterion = SelectionCriterion::SquaredError;
+        let squared = settings.structural();
+        settings.apply(SettingField::Alpha, 0.25);
+        assert_ne!(settings.structural(), squared);
     }
 
     #[test]

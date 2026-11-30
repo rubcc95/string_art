@@ -1,5 +1,6 @@
 //! One workspace: an imported image and everything derived from it.
 
+mod computation;
 mod ellipse;
 mod live;
 mod prepare;

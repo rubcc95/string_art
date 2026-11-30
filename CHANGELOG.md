@@ -56,6 +56,14 @@
   only on the chosen line, so their search loop costs the same as the mean's.
   New constructors: `Computation::with_criterion` and
   `with_criterion_with_cancel`; the existing ones keep using `Mean`.
+- `string_art_gpui`: "Advanced" section in the settings, collapsed by default,
+  with cached mode, the selection criterion (mean or squared error) and the
+  length exponent α of the squared error. Changing them rebuilds the prepared
+  computation in the background. The line cache is leased once the board is
+  built; if it does not fit, the tab reports it.
+- `string_art_gpui`: computations run behind an object-safe `Computation`
+  trait, implemented for every core `Computation` with the app's pipeline, so
+  each walker and criterion keeps its monomorphized search loop.
 - `string_art`: `PixelWalk::sum` (total and pixel count, for the search loop)
   and `PixelWalk::for_each_pixel` (for updating the chosen line).
 
