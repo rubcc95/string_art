@@ -160,17 +160,14 @@ pub fn ellipse_overlay(
     nail_radius_px: f32,
     on_pointer: impl Fn(&EllipsePointerEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let mut root = div()
-        .relative()
-        .size_full()
-        .child(base_overlay(
-            image_size,
-            source_size,
-            frame,
-            nail_count,
-            nail_radius_px,
-            on_pointer,
-        ));
+    let mut root = div().relative().size_full().child(base_overlay(
+        image_size,
+        source_size,
+        frame,
+        nail_count,
+        nail_radius_px,
+        on_pointer,
+    ));
 
     for (index, handle) in ANCHOR_HANDLES.into_iter().enumerate() {
         root = root.child(arrow_layer(
@@ -286,34 +283,29 @@ fn arrow_layer(
     active: bool,
     seen: bool,
 ) -> AnyElement {
-    let layer = div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .child(
-            canvas(
-                move |bounds, _, _| {
-                    let image = ObjectFit::Contain.get_bounds(bounds, image_size);
-                    if image.size.width <= px(0.) || image.size.height <= px(0.) {
-                        return None;
-                    }
-                    let ellipse = frame.bounds(image);
-                    if ellipse.size.width <= px(0.) || ellipse.size.height <= px(0.) {
-                        return None;
-                    }
-                    arrow_paths(ellipse, handle)
-                },
-                |_, paths, window, _| {
-                    let Some(paths) = paths else {
-                        return;
-                    };
-                    window.paint_path(paths.halo, rgba(ARROW_HALO));
-                    window.paint_path(paths.arrow, rgba(ARROW));
-                },
-            )
-            .size_full(),
-        );
+    let layer = div().absolute().top_0().left_0().size_full().child(
+        canvas(
+            move |bounds, _, _| {
+                let image = ObjectFit::Contain.get_bounds(bounds, image_size);
+                if image.size.width <= px(0.) || image.size.height <= px(0.) {
+                    return None;
+                }
+                let ellipse = frame.bounds(image);
+                if ellipse.size.width <= px(0.) || ellipse.size.height <= px(0.) {
+                    return None;
+                }
+                arrow_paths(ellipse, handle)
+            },
+            |_, paths, window, _| {
+                let Some(paths) = paths else {
+                    return;
+                };
+                window.paint_path(paths.halo, rgba(ARROW_HALO));
+                window.paint_path(paths.arrow, rgba(ARROW));
+            },
+        )
+        .size_full(),
+    );
 
     if !seen {
         return layer.opacity(0.).into_any_element();
