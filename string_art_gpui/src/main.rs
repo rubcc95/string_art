@@ -1,6 +1,8 @@
 //! The String Art application.
 
 #![cfg_attr(target_family = "wasm", no_main)]
+// Release builds on Windows open no console window next to the app.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 #[allow(dead_code)]

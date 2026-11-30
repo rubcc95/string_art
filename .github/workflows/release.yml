@@ -31,7 +31,7 @@ jobs:
           - name: Windows x86_64
             os: windows-latest
             target: x86_64-pc-windows-msvc
-            asset: string_art-windows-x86_64.zip
+            asset: string_art-windows-x86_64.exe
           - name: Linux x86_64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -91,7 +91,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path "target/$env:TARGET/release/string_art_gpui.exe" -DestinationPath "dist/$env:ASSET"
+          Copy-Item "target/$env:TARGET/release/string_art_gpui.exe" "dist/$env:ASSET"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
