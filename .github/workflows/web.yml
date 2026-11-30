@@ -1,6 +1,4 @@
 # Web build (wasm) published to GitHub Pages through the Pages deployment API.
-#
-# Builds on every commit to main, and can also be started manually.
 name: Deploy web
 
 on:
@@ -65,11 +63,19 @@ jobs:
         with:
           key: wasm-${{ inputs.threads || 'true' }}-${{ inputs.profile || 'release' }}
 
-      - name: Install wasm-bindgen-cli
+      - name: Read wasm-bindgen version
+        id: wasm_bindgen
         run: |
           VERSION=$(awk '/^name = "wasm-bindgen"$/ { getline; sub(/^version = "/, ""); sub(/"$/, ""); print; exit }' Cargo.lock)
           echo "wasm-bindgen $VERSION"
-          cargo install wasm-bindgen-cli --version "$VERSION" --locked
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      # Prebuilt binary from the official wasm-bindgen releases instead of
+      # compiling it with `cargo install` on every run.
+      - name: Install wasm-bindgen-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wasm_bindgen.outputs.version }}
 
       - name: Build wasm
         shell: bash
