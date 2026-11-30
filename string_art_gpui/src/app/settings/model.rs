@@ -13,6 +13,13 @@ const DEFAULT_DECAY: f32 = 0.9;
 /// Default number of threads drawn in one work.
 const DEFAULT_THREADS: u32 = 3000;
 
+/// One of the two physical dimensions of the work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Axis {
+    Horizontal,
+    Vertical,
+}
+
 /// How the next line is chosen. See [`string_art::criterion`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SelectionCriterion {
@@ -54,6 +61,9 @@ pub(crate) struct Settings {
     pub decay: f32,
     pub width_cm: f32,
     pub height_cm: f32,
+    /// Editing one physical dimension keeps the proportion of the ellipse.
+    /// Unlocked, it changes the proportion and the ellipse follows.
+    pub lock_aspect: bool,
     /// Walk the lines through a precomputed pixel cache.
     pub cached: bool,
     pub criterion: SelectionCriterion,
@@ -75,6 +85,7 @@ impl Default for Settings {
             decay: DEFAULT_DECAY,
             width_cm: DEFAULT_WIDTH_CM as f32,
             height_cm: DEFAULT_WIDTH_CM as f32,
+            lock_aspect: true,
             cached: false,
             criterion: SelectionCriterion::Mean,
             alpha: 0.,
@@ -153,6 +164,35 @@ impl Settings {
         }
     }
 
+    /// Sets the proportion after the ellipse could not take the one the form
+    /// asked for. The dimension along `kept` stays; the other one follows.
+    pub fn set_aspect_keeping(&mut self, kept: Axis, aspect: f64) {
+        match kept {
+            Axis::Horizontal => self.set_ellipse_aspect(aspect),
+            Axis::Vertical => {
+                if !aspect.is_finite() || aspect <= 0. {
+                    return;
+                }
+                let aspect = aspect.clamp(MIN_SIZE_CM / MAX_SIZE_CM, MAX_SIZE_CM / MIN_SIZE_CM);
+                let width =
+                    round_tenth(f64::from(self.height_cm) / aspect).clamp(MIN_SIZE_CM, MAX_SIZE_CM);
+                self.width_cm = width as f32;
+                self.aspect = aspect as f32;
+            }
+        }
+    }
+
+    /// The dimension that differs between `self` and `before`, if one does.
+    pub fn edited_axis(&self, before: &Settings) -> Option<Axis> {
+        if self.width_cm != before.width_cm {
+            Some(Axis::Horizontal)
+        } else if self.height_cm != before.height_cm {
+            Some(Axis::Vertical)
+        } else {
+            None
+        }
+    }
+
     /// Initialises the proportion from the size of the imported image.
     pub fn set_image_aspect(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
@@ -186,6 +226,11 @@ impl Settings {
     }
 
     fn set_width(&mut self, value: f64) {
+        if !self.lock_aspect {
+            self.width_cm = round_tenth(value.clamp(MIN_SIZE_CM, MAX_SIZE_CM)) as f32;
+            self.aspect = self.height_cm / self.width_cm;
+            return;
+        }
         let aspect = f64::from(self.aspect);
         // Keep the derived height inside the accepted range too.
         let min = (MIN_SIZE_CM / aspect).max(MIN_SIZE_CM);
@@ -196,6 +241,11 @@ impl Settings {
     }
 
     fn set_height(&mut self, value: f64) {
+        if !self.lock_aspect {
+            self.height_cm = round_tenth(value.clamp(MIN_SIZE_CM, MAX_SIZE_CM)) as f32;
+            self.aspect = self.height_cm / self.width_cm;
+            return;
+        }
         let aspect = f64::from(self.aspect);
         // Keep the derived width inside the accepted range too.
         let min = (MIN_SIZE_CM * aspect).max(MIN_SIZE_CM);
@@ -441,6 +491,59 @@ mod tests {
         settings.apply(SettingField::Height, 20.);
         assert!((settings.width_cm - 40.).abs() < 1e-4);
         assert!((settings.height_cm - 20.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn unlocked_dimensions_change_the_aspect() {
+        let mut settings = Settings::default();
+        settings.set_ellipse_aspect(0.5);
+        settings.lock_aspect = false;
+
+        settings.apply(SettingField::Height, 30.);
+        assert!((settings.width_cm - 30.).abs() < 1e-4);
+        assert!((settings.height_cm - 30.).abs() < 1e-4);
+        assert!((settings.aspect() - 1.).abs() < 1e-4);
+
+        settings.apply(SettingField::Width, 60.);
+        assert!((settings.height_cm - 30.).abs() < 1e-4);
+        assert!((settings.aspect() - 0.5).abs() < 1e-4);
+
+        // The range does not depend on the aspect any more.
+        settings.apply(SettingField::Width, 1000.);
+        assert!((settings.width_cm - 1000.).abs() < 1e-4);
+        assert!((settings.height_cm - 30.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_edited_axis_is_detected() {
+        let before = Settings::default();
+        let mut after = before;
+        after.lock_aspect = false;
+        assert_eq!(after.edited_axis(&before), None);
+        after.apply(SettingField::Height, 40.);
+        assert_eq!(after.edited_axis(&before), Some(Axis::Vertical));
+        let mut after = before;
+        after.lock_aspect = false;
+        after.apply(SettingField::Width, 40.);
+        assert_eq!(after.edited_axis(&before), Some(Axis::Horizontal));
+    }
+
+    #[test]
+    fn a_corrected_aspect_keeps_the_other_dimension() {
+        let mut settings = Settings {
+            lock_aspect: false,
+            ..Settings::default()
+        };
+        settings.apply(SettingField::Height, 60.);
+        // The ellipse could only take 1.5: the width (kept) stays.
+        settings.set_aspect_keeping(Axis::Horizontal, 1.5);
+        assert!((settings.width_cm - 30.).abs() < 1e-4);
+        assert!((settings.height_cm - 45.).abs() < 1e-4);
+
+        settings.set_aspect_keeping(Axis::Vertical, 0.5);
+        assert!((settings.height_cm - 45.).abs() < 1e-4);
+        assert!((settings.width_cm - 90.).abs() < 1e-4);
+        assert!((settings.aspect() - 0.5).abs() < 1e-4);
     }
 
     #[test]

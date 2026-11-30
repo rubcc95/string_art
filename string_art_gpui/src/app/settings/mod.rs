@@ -2,7 +2,7 @@
 
 mod model;
 
-pub(super) use model::{SelectionCriterion, SettingField, Settings};
+pub(super) use model::{Axis, SelectionCriterion, SettingField, Settings};
 
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Render, Subscription, Window, div, prelude::*, rgb,
@@ -14,6 +14,8 @@ use crate::ui::{self, SliderField, SliderFieldEvent};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum SettingsPanelEvent {
     Changed(Settings),
+    /// A slider was released after a drag.
+    Released,
 }
 
 pub(super) struct SettingsPanel {
@@ -50,9 +52,9 @@ impl SettingsPanel {
                     cx,
                 )
             });
-            let subscription = cx.subscribe(&slider, move |this, _, event, cx| {
-                let SliderFieldEvent::Changed(value) = *event;
-                this.on_field_changed(field, value, cx);
+            let subscription = cx.subscribe(&slider, move |this, _, event, cx| match *event {
+                SliderFieldEvent::Changed(value) => this.on_field_changed(field, value, cx),
+                SliderFieldEvent::Released => cx.emit(SettingsPanelEvent::Released),
             });
             fields.push((field, slider));
             subscriptions.push(subscription);
@@ -126,6 +128,71 @@ impl SettingsPanel {
             self.settings.apply(field, value);
         }
         cx.emit(SettingsPanelEvent::Changed(self.settings));
+    }
+
+    /// Whether the pointer is dragging any slider.
+    pub fn is_dragging(&self, cx: &gpui::App) -> bool {
+        self.fields
+            .iter()
+            .any(|(_, slider)| slider.read(cx).is_dragging())
+    }
+
+    /// Takes the proportion the ellipse could reach when it could not take
+    /// the one the form asked for. The dimension along `kept` stays; the other
+    /// one is corrected. Nothing is emitted: the caller already knows.
+    pub fn correct_aspect(&mut self, kept: Axis, aspect: f64, cx: &mut Context<Self>) {
+        self.settings.set_aspect_keeping(kept, aspect);
+        self.sync_size_sliders(cx);
+    }
+
+    fn sync_size_sliders(&mut self, cx: &mut Context<Self>) {
+        for field in [SettingField::Width, SettingField::Height] {
+            let value = field.value(&self.settings);
+            if let Some(slider) = self.slider(field) {
+                slider.update(cx, |slider, cx| slider.set_value(value, cx));
+            }
+        }
+    }
+
+    fn toggle_lock(&mut self, cx: &mut Context<Self>) {
+        self.settings.lock_aspect = !self.settings.lock_aspect;
+        cx.emit(SettingsPanelEvent::Changed(self.settings));
+        cx.notify();
+    }
+
+    /// Width and height, with the lock that links them in a narrow column to
+    /// their right.
+    fn size_fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let column = div()
+            .flex_none()
+            .w(gpui::px(28.))
+            .py(gpui::px(22.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .child(ui::link_line())
+            .child(
+                ui::lock_button("settings-lock-aspect", self.settings.lock_aspect)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_lock(cx))),
+            )
+            .child(ui::link_line());
+
+        div()
+            .w_full()
+            .flex()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .children(self.slider(SettingField::Width))
+                    .children(self.slider(SettingField::Height)),
+            )
+            .child(column)
     }
 
     fn set_cached(&mut self, cached: bool, cx: &mut Context<Self>) {
@@ -289,9 +356,13 @@ impl Render for SettingsPanel {
             .children(
                 self.fields
                     .iter()
-                    .filter(|(field, _)| !field.is_advanced())
+                    .filter(|(field, _)| {
+                        !field.is_advanced()
+                            && !matches!(field, SettingField::Width | SettingField::Height)
+                    })
                     .map(|(_, slider)| slider.clone()),
             )
+            .child(self.size_fields(cx))
             .child(self.advanced(cx))
     }
 }

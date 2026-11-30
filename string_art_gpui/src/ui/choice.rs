@@ -75,3 +75,42 @@ pub fn setting_label(label: impl Into<String>, hint: impl Into<String>) -> Div {
         .child(div().text_sm().text_color(rgb(TEXT)).child(label.into()))
         .child(div().text_xs().text_color(rgb(FAINT)).child(hint.into()))
 }
+
+/// Toggle between two linked fields: a padlock, closed when `locked`. Drawn
+/// with boxes because the bundled font has no lock glyph and the app ships no
+/// icon set. The caller adds the click handler.
+pub fn lock_button(id: impl Into<ElementId>, locked: bool) -> Stateful<Div> {
+    let color = rgb(if locked { ACCENT } else { MUTED });
+    // The shackle: a box without its bottom border. Open, it lifts and moves
+    // right, leaving its left leg out of the body.
+    let shackle = div()
+        .w(px(8.))
+        .h(px(7.))
+        .border_2()
+        .border_b_0()
+        .rounded_t(px(4.))
+        .border_color(color)
+        .when(!locked, |shackle| {
+            shackle.relative().top(px(-2.)).left(px(4.))
+        });
+    let body = div().w(px(12.)).h(px(9.)).rounded(px(2.)).bg(color);
+
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(28.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(0x232429)))
+        .child(shackle)
+        .child(body)
+}
+
+/// Thin line that links the lock with the fields it joins.
+pub fn link_line() -> Div {
+    div().flex_1().w(px(1.)).bg(rgb(BORDER))
+}

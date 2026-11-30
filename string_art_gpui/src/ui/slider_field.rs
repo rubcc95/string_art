@@ -11,6 +11,9 @@ use super::{ACCENT, BG, BORDER, FAINT, TEXT};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SliderFieldEvent {
     Changed(f64),
+    /// The pointer released the slider after dragging it. Every value of the
+    /// drag was already reported through `Changed`.
+    Released,
 }
 
 pub struct SliderField {
@@ -72,6 +75,18 @@ impl SliderField {
 
     pub fn value(&self) -> f64 {
         self.value
+    }
+
+    /// Whether the pointer is dragging the slider.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    fn release(&mut self, cx: &mut Context<Self>) {
+        if self.dragging {
+            self.dragging = false;
+            cx.emit(SliderFieldEvent::Released);
+        }
     }
 
     pub fn set_value(&mut self, value: f64, cx: &mut Context<Self>) {
@@ -261,7 +276,7 @@ impl Render for SliderField {
                                         let dragging = entity.read(cx).dragging;
                                         if !event.dragging() {
                                             if dragging {
-                                                entity.update(cx, |this, _| this.dragging = false);
+                                                entity.update(cx, |this, cx| this.release(cx));
                                             }
                                             return;
                                         }
@@ -279,7 +294,7 @@ impl Render for SliderField {
                                     let entity = entity.clone();
                                     move |_: &MouseUpEvent, _, _, cx| {
                                         if entity.read(cx).dragging {
-                                            entity.update(cx, |this, _| this.dragging = false);
+                                            entity.update(cx, |this, cx| this.release(cx));
                                         }
                                     }
                                 });

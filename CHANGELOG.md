@@ -61,6 +61,11 @@
   length exponent α of the squared error. Changing them rebuilds the prepared
   computation in the background. The line cache is leased once the board is
   built; if it does not fit, the tab reports it.
+- `string_art_gpui`: lock between the width and the height of the work. Locked,
+  editing one keeps the proportion of the ellipse; unlocked, it changes the
+  proportion and the ellipse follows along the edited dimension, or along the
+  other one when it does not fit in the image. Drags of the slider request the
+  prepared image on release.
 - `string_art_gpui`: computations run behind an object-safe `Computation`
   trait, implemented for every core `Computation` with the app's pipeline, so
   each walker and criterion keeps its monomorphized search loop.

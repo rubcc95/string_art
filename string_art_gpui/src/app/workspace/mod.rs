@@ -17,7 +17,7 @@ use crate::import::ImportedImage;
 use crate::ui;
 
 use super::AppView;
-use super::settings::{Settings, SettingsPanel, SettingsPanelEvent};
+use super::settings::{Axis, Settings, SettingsPanel, SettingsPanelEvent};
 
 use prepare::Preparation;
 
@@ -84,9 +84,9 @@ impl Workspace {
         let mut settings = Settings::default();
         settings.set_image_aspect(image.width, image.height);
         let panel = cx.new(|cx| SettingsPanel::new(settings, cx));
-        let subscription = cx.subscribe(&panel, |this, _, event, cx| {
-            let SettingsPanelEvent::Changed(settings) = *event;
-            this.on_settings_changed(settings, cx);
+        let subscription = cx.subscribe(&panel, |this, _, event, cx| match *event {
+            SettingsPanelEvent::Changed(settings) => this.on_settings_changed(settings, cx),
+            SettingsPanelEvent::Released => this.commit_ellipse(cx),
         });
 
         let preparation = Self::start_preparation(cx);
@@ -179,11 +179,49 @@ impl Workspace {
 
     fn on_settings_changed(&mut self, settings: Settings, cx: &mut Context<Self>) {
         let structural_changed = settings.structural() != self.settings.structural();
+        let edited = settings.edited_axis(&self.settings);
         self.settings = settings;
+        if let (false, Some(axis)) = (settings.lock_aspect, edited) {
+            self.follow_physical_size(axis, cx);
+        }
         if structural_changed {
             self.schedule_current();
         }
         cx.notify();
+    }
+
+    /// With the aspect unlocked, the physical size sets the proportion and the
+    /// ellipse follows it, changing the dimension the user edited. If the
+    /// ellipse cannot take that proportion, the form is corrected to the one
+    /// it reached.
+    ///
+    /// The prepared image is requested at once for typed values and when the
+    /// slider is released for drags, as when the ellipse is dragged.
+    fn follow_physical_size(&mut self, axis: Axis, cx: &mut Context<Self>) {
+        let (width, height) = (self.image.width, self.image.height);
+        let wanted = f64::from(self.settings.aspect());
+        let frame = self.ellipse.frame;
+        if (ellipse::pixel_aspect(frame, width, height) - wanted).abs() <= 1e-5 {
+            return;
+        }
+
+        let fitted = ellipse::fit_aspect(frame, wanted, axis, width, height);
+        self.ellipse.frame = fitted;
+
+        let reached = ellipse::pixel_aspect(fitted, width, height);
+        if (reached - wanted).abs() > 1e-4 * wanted {
+            let kept = match axis {
+                Axis::Horizontal => Axis::Vertical,
+                Axis::Vertical => Axis::Horizontal,
+            };
+            self.settings.set_aspect_keeping(kept, reached);
+            self.panel
+                .update(cx, |panel, cx| panel.correct_aspect(kept, reached, cx));
+        }
+
+        if !self.panel.read(cx).is_dragging(cx) {
+            self.commit_ellipse(cx);
+        }
     }
 
     /// Requests the preparation for the current frame and settings, reusing the

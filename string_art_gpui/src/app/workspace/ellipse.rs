@@ -2,6 +2,7 @@
 
 use gpui::{Bounds, Pixels, Point};
 
+use crate::app::settings::Axis;
 use crate::ui::{EllipseDragKind, EllipseFrame, EllipsePointerEvent, ResizeHandle};
 
 /// Smallest ellipse size, as a fraction of the image.
@@ -70,6 +71,65 @@ impl EllipseState {
             }
         }
     }
+}
+
+/// Height divided by width of `frame`, in pixels of an image of
+/// `image_width × image_height`.
+pub(crate) fn pixel_aspect(frame: EllipseFrame, image_width: u32, image_height: u32) -> f64 {
+    (f64::from(frame.height) * f64::from(image_height))
+        / (f64::from(frame.width) * f64::from(image_width))
+}
+
+/// Reshapes `frame` to `aspect` (height / width, in image pixels) by changing
+/// the dimension along `axis` and keeping the other one.
+///
+/// The ellipse keeps its centre and moves only as needed to stay inside the
+/// image. When the dimension along `axis` cannot reach the size the aspect
+/// asks for (it would leave the image or fall under the minimum size), it
+/// stays at the limit and the other dimension changes instead. If neither
+/// fits, the result is the closest aspect possible: the caller compares it
+/// with [`pixel_aspect`].
+pub(crate) fn fit_aspect(
+    frame: EllipseFrame,
+    aspect: f64,
+    axis: Axis,
+    image_width: u32,
+    image_height: u32,
+) -> EllipseFrame {
+    if !aspect.is_finite() || aspect <= 0. || image_width == 0 || image_height == 0 {
+        return frame;
+    }
+    let (iw, ih) = (f64::from(image_width), f64::from(image_height));
+    let (min, max) = (f64::from(MIN_SIZE), 1.);
+    // Sizes as fractions of the image.
+    let mut width = f64::from(frame.width);
+    let mut height = f64::from(frame.height);
+
+    match axis {
+        Axis::Vertical => {
+            let wanted = aspect * width * iw / ih;
+            height = wanted.clamp(min, max);
+            if height != wanted {
+                width = (height * ih / (aspect * iw)).clamp(min, max);
+            }
+        }
+        Axis::Horizontal => {
+            let wanted = height * ih / (aspect * iw);
+            width = wanted.clamp(min, max);
+            if width != wanted {
+                height = (aspect * width * iw / ih).clamp(min, max);
+            }
+        }
+    }
+
+    let center_x = f64::from(frame.x) + f64::from(frame.width) / 2.;
+    let center_y = f64::from(frame.y) + f64::from(frame.height) / 2.;
+    clamp(EllipseFrame {
+        x: (center_x - width / 2.) as f32,
+        y: (center_y - height / 2.) as f32,
+        width: width as f32,
+        height: height as f32,
+    })
 }
 
 /// One drag in progress. The frame at the start of the drag is kept so every
@@ -176,6 +236,76 @@ mod tests {
             width,
             height,
         }
+    }
+
+    fn assert_frame(actual: EllipseFrame, expected: EllipseFrame) {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        assert!(
+            close(actual.x, expected.x)
+                && close(actual.y, expected.y)
+                && close(actual.width, expected.width)
+                && close(actual.height, expected.height),
+            "{actual:?} != {expected:?}"
+        );
+    }
+
+    #[test]
+    fn fitting_changes_the_edited_dimension_around_the_centre() {
+        // Square image: the pixel aspect is height / width of the frame.
+        let start = frame(0.3, 0.3, 0.4, 0.4);
+        assert_frame(
+            fit_aspect(start, 1.5, Axis::Vertical, 100, 100),
+            frame(0.3, 0.2, 0.4, 0.6),
+        );
+        assert_frame(
+            fit_aspect(start, 0.5, Axis::Vertical, 100, 100),
+            frame(0.3, 0.4, 0.4, 0.2),
+        );
+        assert_frame(
+            fit_aspect(start, 0.5, Axis::Horizontal, 100, 100),
+            frame(0.1, 0.3, 0.8, 0.4),
+        );
+    }
+
+    #[test]
+    fn fitting_moves_the_ellipse_to_stay_inside() {
+        let start = frame(0.0, 0.5, 0.4, 0.4);
+        assert_frame(
+            fit_aspect(start, 2., Axis::Vertical, 100, 100),
+            frame(0.0, 0.2, 0.4, 0.8),
+        );
+    }
+
+    #[test]
+    fn fitting_changes_the_other_dimension_when_the_edited_one_does_not_fit() {
+        // Asking for 4:1 on a 0.4 wide frame would need 1.6 of height: it
+        // takes the whole height and narrows to keep the aspect.
+        let start = frame(0.3, 0.3, 0.4, 0.4);
+        let fitted = fit_aspect(start, 4., Axis::Vertical, 100, 100);
+        assert_frame(fitted, frame(0.375, 0., 0.25, 1.));
+        assert!((pixel_aspect(fitted, 100, 100) - 4.).abs() < 1e-5);
+
+        // Too thin: the height stays at the minimum and the width grows.
+        let fitted = fit_aspect(start, 0.05, Axis::Vertical, 100, 100);
+        assert!((fitted.height - MIN_SIZE).abs() < 1e-5);
+        assert!((pixel_aspect(fitted, 100, 100) - 0.05).abs() < 1e-4);
+    }
+
+    #[test]
+    fn fitting_uses_image_pixels() {
+        // In a 200×100 image, a frame of 0.4 × 0.4 is 80×40 px.
+        let start = frame(0.3, 0.3, 0.4, 0.4);
+        let fitted = fit_aspect(start, 1., Axis::Vertical, 200, 100);
+        assert_frame(fitted, frame(0.3, 0.1, 0.4, 0.8));
+        assert!((pixel_aspect(fitted, 200, 100) - 1.).abs() < 1e-5);
+    }
+
+    #[test]
+    fn an_impossible_aspect_gets_as_close_as_it_can() {
+        let start = frame(0.3, 0.3, 0.4, 0.4);
+        let fitted = fit_aspect(start, 100., Axis::Vertical, 100, 100);
+        assert_frame(fitted, frame(0.485, 0., MIN_SIZE, 1.));
+        assert!(pixel_aspect(fitted, 100, 100) < 100.);
     }
 
     #[test]
