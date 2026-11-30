@@ -1,6 +1,4 @@
 # Native release builds for Windows, Linux and macOS.
-#
-# Builds on every commit to main, and can also be started manually.
 name: Release build
 
 on:
