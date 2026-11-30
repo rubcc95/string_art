@@ -88,16 +88,7 @@ impl SettingsPanel {
             return;
         }
         self.settings.set_ellipse_aspect(aspect);
-        for field in [SettingField::Width, SettingField::Height] {
-            let value = field.value(&self.settings);
-            if let Some((_, slider)) = self
-                .fields
-                .iter()
-                .find(|(candidate, _)| *candidate == field)
-            {
-                slider.update(cx, |slider, cx| slider.set_value(value, cx));
-            }
-        }
+        self.sync_size_sliders(cx);
         cx.emit(SettingsPanelEvent::Changed(self.settings));
     }
 
@@ -152,6 +143,25 @@ impl SettingsPanel {
                 slider.update(cx, |slider, cx| slider.set_value(value, cx));
             }
         }
+        self.sync_resolution_sliders(cx);
+    }
+
+    /// The resolution follows the aspect: its range and both sides change
+    /// with it, and each side changes with the other.
+    fn sync_resolution_sliders(&mut self, cx: &mut Context<Self>) {
+        for field in [
+            SettingField::ResolutionWidth,
+            SettingField::ResolutionHeight,
+        ] {
+            let (min, max) = field.range(&self.settings);
+            let value = field.value(&self.settings);
+            if let Some(slider) = self.slider(field) {
+                slider.update(cx, |slider, cx| {
+                    slider.set_range(min, max, cx);
+                    slider.set_value(value, cx);
+                });
+            }
+        }
     }
 
     fn toggle_lock(&mut self, cx: &mut Context<Self>) {
@@ -160,9 +170,22 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    /// Width and height, with the lock that links them in a narrow column to
-    /// their right.
+    /// Width and height of the work, with the lock that links them in a
+    /// narrow column to their right.
     fn size_fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let lock = ui::lock_button("settings-lock-aspect", self.settings.lock_aspect)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_lock(cx)));
+        self.linked_pair(SettingField::Width, SettingField::Height, lock)
+    }
+
+    /// Two fields side by side with a narrow column to their right that links
+    /// them, with `middle` halfway between.
+    fn linked_pair(
+        &self,
+        first: SettingField,
+        second: SettingField,
+        middle: impl IntoElement,
+    ) -> impl IntoElement {
         let column = div()
             .flex_none()
             .w(gpui::px(28.))
@@ -172,10 +195,7 @@ impl SettingsPanel {
             .items_center()
             .gap_1()
             .child(ui::link_line())
-            .child(
-                ui::lock_button("settings-lock-aspect", self.settings.lock_aspect)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_lock(cx))),
-            )
+            .child(middle)
             .child(ui::link_line());
 
         div()
@@ -189,8 +209,8 @@ impl SettingsPanel {
                     .flex()
                     .flex_col()
                     .gap_5()
-                    .children(self.slider(SettingField::Width))
-                    .children(self.slider(SettingField::Height)),
+                    .children(self.slider(first))
+                    .children(self.slider(second)),
             )
             .child(column)
     }
@@ -295,7 +315,14 @@ impl SettingsPanel {
         if selected == SelectionCriterion::SquaredError {
             section = section.children(self.slider(SettingField::Alpha));
         }
-        section
+
+        // The resolution is always linked to the aspect of the work: the
+        // column only shows the link, there is nothing to toggle.
+        section.child(self.linked_pair(
+            SettingField::ResolutionWidth,
+            SettingField::ResolutionHeight,
+            div().size(gpui::px(6.)).rounded_full().bg(rgb(ui::BORDER)),
+        ))
     }
 
     fn on_field_changed(&mut self, field: SettingField, value: f64, cx: &mut Context<Self>) {
@@ -340,6 +367,17 @@ impl SettingsPanel {
                     slider.set_value(value, cx);
                 });
             }
+        }
+
+        // Any of the sizes may have changed the aspect or the resolution.
+        if matches!(
+            field,
+            SettingField::Width
+                | SettingField::Height
+                | SettingField::ResolutionWidth
+                | SettingField::ResolutionHeight
+        ) {
+            self.sync_resolution_sliders(cx);
         }
 
         cx.emit(SettingsPanelEvent::Changed(self.settings));

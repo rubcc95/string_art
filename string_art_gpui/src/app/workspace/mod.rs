@@ -86,7 +86,7 @@ impl Workspace {
         let panel = cx.new(|cx| SettingsPanel::new(settings, cx));
         let subscription = cx.subscribe(&panel, |this, _, event, cx| match *event {
             SettingsPanelEvent::Changed(settings) => this.on_settings_changed(settings, cx),
-            SettingsPanelEvent::Released => this.commit_ellipse(cx),
+            SettingsPanelEvent::Released => this.commit_image(cx),
         });
 
         let preparation = Self::start_preparation(cx);
@@ -107,7 +107,7 @@ impl Workspace {
 
         workspace.preparation.request_image(
             workspace.image.rgba.clone(),
-            workspace.ellipse.frame,
+            workspace.image_key(),
             workspace.settings,
         );
 
@@ -180,9 +180,13 @@ impl Workspace {
     fn on_settings_changed(&mut self, settings: Settings, cx: &mut Context<Self>) {
         let structural_changed = settings.structural() != self.settings.structural();
         let edited = settings.edited_axis(&self.settings);
+        let resolution_changed = settings.pixels() != self.settings.pixels();
         self.settings = settings;
         if let (false, Some(axis)) = (settings.lock_aspect, edited) {
             self.follow_physical_size(axis, cx);
+        }
+        if resolution_changed && !self.panel.read(cx).is_dragging(cx) {
+            self.commit_image(cx);
         }
         if structural_changed {
             self.schedule_current();
@@ -220,32 +224,40 @@ impl Workspace {
         }
 
         if !self.panel.read(cx).is_dragging(cx) {
-            self.commit_ellipse(cx);
+            self.commit_image(cx);
         }
     }
 
     /// Requests the preparation for the current frame and settings, reusing the
     /// prepared image when it is still valid.
     fn schedule_current(&mut self) {
-        if self.preparation.has_image_for(self.ellipse.frame) {
+        let key = self.image_key();
+        if self.preparation.has_image_for(key) {
             self.preparation.request_computation(self.settings);
         } else {
-            self.preparation.request_image(
-                self.image.rgba.clone(),
-                self.ellipse.frame,
-                self.settings,
-            );
+            self.preparation
+                .request_image(self.image.rgba.clone(), key, self.settings);
         }
     }
 
-    /// Called when a drag on the ellipse ends. Only the image changes, so this
-    /// never regenerates the image when the frame did not move.
-    pub(super) fn commit_ellipse(&mut self, cx: &mut Context<Self>) {
-        if self.preparation.requested_frame() == Some(self.ellipse.frame) {
+    /// What the prepared image must match: the ellipse and the resolution.
+    pub(super) fn image_key(&self) -> prepare::ImageKey {
+        prepare::ImageKey {
+            frame: self.ellipse.frame,
+            pixels: self.settings.pixels(),
+        }
+    }
+
+    /// Requests the prepared image for the current ellipse and resolution,
+    /// once a drag (of the ellipse or of a slider) ends or a value is typed.
+    /// Nothing happens when that image is the one already requested.
+    pub(super) fn commit_image(&mut self, cx: &mut Context<Self>) {
+        let key = self.image_key();
+        if self.preparation.requested_key() == Some(key) {
             return;
         }
         self.preparation
-            .request_image(self.image.rgba.clone(), self.ellipse.frame, self.settings);
+            .request_image(self.image.rgba.clone(), key, self.settings);
         cx.notify();
     }
 

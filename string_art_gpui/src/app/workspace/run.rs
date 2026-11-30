@@ -228,7 +228,7 @@ mod tests {
 
     use super::*;
     use crate::app::settings::{SelectionCriterion, Settings};
-    use crate::app::workspace::prepare::{build_computation, prepare_image};
+    use crate::app::workspace::prepare::{ImageKey, build_computation, prepare_image};
     use crate::exec::GpuiExec;
     use crate::ui::EllipseFrame;
 
@@ -255,7 +255,11 @@ mod tests {
         let par = GpuiExec::new(exec.clone());
         let (tx, rx) = mpsc::channel();
         exec.spawn(async move {
-            let image = prepare_image(&image, EllipseFrame::FULL).ok();
+            let key = ImageKey {
+                frame: EllipseFrame::FULL,
+                pixels: settings.pixels(),
+            };
+            let image = prepare_image(&image, key).ok();
             let computation = image.and_then(|image| {
                 build_computation(&image, settings, par, &AtomicBool::new(false)).ok()
             });

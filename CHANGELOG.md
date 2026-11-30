@@ -66,6 +66,12 @@
   proportion and the ellipse follows along the edited dimension, or along the
   other one when it does not fit in the image. Drags of the slider request the
   prepared image on release.
+- `string_art_gpui`: computation resolution in the advanced settings, as a
+  width and a height linked to the aspect of the work. It sets the total
+  pixels of the prepared image (1024² by default, up to 4096²); changing the
+  aspect keeps the total. The prepared image is identified by its crop and its
+  resolution, and the memory estimate before Start counts the resolution and
+  the live preview canvas.
 - `string_art_gpui`: computations run behind an object-safe `Computation`
   trait, implemented for every core `Computation` with the app's pipeline, so
   each walker and criterion keeps its monomorphized search loop.

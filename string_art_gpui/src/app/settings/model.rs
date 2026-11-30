@@ -13,6 +13,14 @@ const DEFAULT_DECAY: f32 = 0.9;
 /// Default number of threads drawn in one work.
 const DEFAULT_THREADS: u32 = 3000;
 
+/// Default number of pixels of the image the computation works on: 1024².
+pub(crate) const DEFAULT_PIXELS: usize = 1 << 20;
+/// Largest number of pixels of the computation image: 4096². Either side can
+/// be longer as long as the total stays under it.
+pub(crate) const MAX_PIXELS: usize = 4096 * 4096;
+/// Shortest side of the computation image, in pixels.
+const MIN_SIDE_PX: f64 = 16.;
+
 /// One of the two physical dimensions of the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Axis {
@@ -69,6 +77,9 @@ pub(crate) struct Settings {
     pub criterion: SelectionCriterion,
     /// Exponent of the length in [`SelectionCriterion::SquaredError`].
     pub alpha: f32,
+    /// Pixels of the image the computation works on. Its width and height
+    /// follow the aspect, so changing the aspect keeps the total.
+    pixels: usize,
     /// Height divided by width of the ellipse, in image pixels. The physical
     /// size of the work follows it so the drawing is never stretched.
     aspect: f32,
@@ -89,6 +100,7 @@ impl Default for Settings {
             cached: false,
             criterion: SelectionCriterion::Mean,
             alpha: 0.,
+            pixels: DEFAULT_PIXELS,
             aspect: 1.,
         }
     }
@@ -164,6 +176,43 @@ impl Settings {
         }
     }
 
+    /// Pixels of the image the computation works on.
+    pub fn pixels(&self) -> usize {
+        self.pixels
+    }
+
+    /// Width and height of the computation image for the current aspect.
+    /// The prepared image takes the aspect of the crop instead, so it can
+    /// differ by a pixel.
+    pub fn resolution(&self) -> (usize, usize) {
+        let pixels = self.pixels as f64;
+        let aspect = f64::from(self.aspect);
+        (
+            (pixels / aspect).sqrt().round().max(1.) as usize,
+            (pixels * aspect).sqrt().round().max(1.) as usize,
+        )
+    }
+
+    /// Range of the total pixels for the current aspect: the short side at
+    /// least [`MIN_SIDE_PX`] and the total at most [`MAX_PIXELS`].
+    fn pixel_range(&self) -> (f64, f64) {
+        let aspect = f64::from(self.aspect);
+        let min = (MIN_SIDE_PX * MIN_SIDE_PX * aspect.max(1. / aspect)).ceil();
+        (min.min(MAX_PIXELS as f64), MAX_PIXELS as f64)
+    }
+
+    /// Sets the resolution from one of its sides; the other follows the
+    /// aspect.
+    fn set_resolution(&mut self, axis: Axis, value: f64) {
+        let aspect = f64::from(self.aspect);
+        let pixels = match axis {
+            Axis::Horizontal => value * value * aspect,
+            Axis::Vertical => value * value / aspect,
+        };
+        let (min, max) = self.pixel_range();
+        self.pixels = pixels.round().clamp(min, max) as usize;
+    }
+
     /// Sets the proportion after the ellipse could not take the one the form
     /// asked for. The dimension along `kept` stays; the other one follows.
     pub fn set_aspect_keeping(&mut self, kept: Axis, aspect: f64) {
@@ -220,6 +269,8 @@ impl Settings {
             SettingField::Threads => self.threads = value.round() as u32,
             SettingField::Decay => self.decay = round_hundredth(value) as f32,
             SettingField::Alpha => self.alpha = round_hundredth(value) as f32,
+            SettingField::ResolutionWidth => self.set_resolution(Axis::Horizontal, value.round()),
+            SettingField::ResolutionHeight => self.set_resolution(Axis::Vertical, value.round()),
             SettingField::Width => self.set_width(value),
             SettingField::Height => self.set_height(value),
         }
@@ -276,10 +327,12 @@ pub(crate) enum SettingField {
     Width,
     Height,
     Alpha,
+    ResolutionWidth,
+    ResolutionHeight,
 }
 
 impl SettingField {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Nails,
         Self::MinDistance,
         Self::Radius,
@@ -289,11 +342,16 @@ impl SettingField {
         Self::Width,
         Self::Height,
         Self::Alpha,
+        Self::ResolutionWidth,
+        Self::ResolutionHeight,
     ];
 
     /// Whether the field lives in the advanced section.
     pub fn is_advanced(self) -> bool {
-        matches!(self, Self::Alpha)
+        matches!(
+            self,
+            Self::Alpha | Self::ResolutionWidth | Self::ResolutionHeight
+        )
     }
 
     pub fn label(self) -> String {
@@ -307,6 +365,8 @@ impl SettingField {
             Self::Width => t!("settings.width.label"),
             Self::Height => t!("settings.height.label"),
             Self::Alpha => t!("settings.alpha.label"),
+            Self::ResolutionWidth => t!("settings.resolution_width.label"),
+            Self::ResolutionHeight => t!("settings.resolution_height.label"),
         }
         .to_string()
     }
@@ -322,6 +382,8 @@ impl SettingField {
             Self::Width => t!("settings.width.hint"),
             Self::Height => t!("settings.height.hint"),
             Self::Alpha => t!("settings.alpha.hint"),
+            Self::ResolutionWidth => t!("settings.resolution_width.hint"),
+            Self::ResolutionHeight => t!("settings.resolution_height.hint"),
         }
         .to_string()
     }
@@ -331,14 +393,20 @@ impl SettingField {
             Self::Nails | Self::MinDistance | Self::Threads | Self::Decay | Self::Alpha => {
                 String::new()
             }
-            Self::Radius | Self::ThreadWidth => t!("units.px").to_string(),
+            Self::Radius | Self::ThreadWidth | Self::ResolutionWidth | Self::ResolutionHeight => {
+                t!("units.px").to_string()
+            }
             Self::Width | Self::Height => t!("units.cm").to_string(),
         }
     }
 
     pub fn decimals(self) -> u8 {
         match self {
-            Self::Nails | Self::MinDistance | Self::Threads => 0,
+            Self::Nails
+            | Self::MinDistance
+            | Self::Threads
+            | Self::ResolutionWidth
+            | Self::ResolutionHeight => 0,
             Self::Decay | Self::Alpha => 2,
             Self::Radius | Self::ThreadWidth | Self::Width | Self::Height => 1,
         }
@@ -346,7 +414,11 @@ impl SettingField {
 
     pub fn step(self) -> f64 {
         match self {
-            Self::Nails | Self::MinDistance | Self::Threads => 1.,
+            Self::Nails
+            | Self::MinDistance
+            | Self::Threads
+            | Self::ResolutionWidth
+            | Self::ResolutionHeight => 1.,
             Self::Decay | Self::Alpha => 0.01,
             Self::Radius | Self::ThreadWidth | Self::Width | Self::Height => 0.1,
         }
@@ -363,6 +435,8 @@ impl SettingField {
             Self::Width => f64::from(settings.width_cm),
             Self::Height => f64::from(settings.height_cm),
             Self::Alpha => f64::from(settings.alpha),
+            Self::ResolutionWidth => settings.resolution().0 as f64,
+            Self::ResolutionHeight => settings.resolution().1 as f64,
         }
     }
 
@@ -377,6 +451,16 @@ impl SettingField {
             Self::Threads => (1., 100_000.),
             Self::Decay | Self::Alpha => (0., 1.),
             Self::Width | Self::Height => (MIN_SIZE_CM, MAX_SIZE_CM),
+            Self::ResolutionWidth | Self::ResolutionHeight => {
+                let (min, max) = settings.pixel_range();
+                let aspect = f64::from(settings.aspect);
+                // Each side from the total: width² · aspect = pixels.
+                let side = |pixels: f64| match self {
+                    Self::ResolutionWidth => (pixels / aspect).sqrt(),
+                    _ => (pixels * aspect).sqrt(),
+                };
+                (side(min).ceil(), side(max).floor())
+            }
         }
     }
 }
@@ -544,6 +628,58 @@ mod tests {
         assert!((settings.height_cm - 45.).abs() < 1e-4);
         assert!((settings.width_cm - 90.).abs() < 1e-4);
         assert!((settings.aspect() - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_default_resolution_is_one_megapixel() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.resolution(), (1024, 1024));
+        settings.set_ellipse_aspect(0.5);
+        let (width, height) = settings.resolution();
+        assert_eq!(settings.pixels(), DEFAULT_PIXELS);
+        assert!((width * height).abs_diff(DEFAULT_PIXELS) < 2048);
+        assert!((height as f64 / width as f64 - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_resolution_side_sets_the_other_by_the_aspect() {
+        let mut settings = Settings::default();
+        settings.set_ellipse_aspect(0.5);
+        settings.apply(SettingField::ResolutionWidth, 2000.);
+        assert_eq!(settings.resolution(), (2000, 1000));
+        assert_eq!(settings.pixels(), 2_000_000);
+        settings.apply(SettingField::ResolutionHeight, 300.);
+        assert_eq!(settings.resolution(), (600, 300));
+    }
+
+    #[test]
+    fn changing_the_aspect_keeps_the_total_pixels() {
+        let mut settings = Settings::default();
+        settings.apply(SettingField::ResolutionWidth, 1500.);
+        let pixels = settings.pixels();
+        settings.set_ellipse_aspect(2.);
+        assert_eq!(settings.pixels(), pixels);
+        let (width, height) = settings.resolution();
+        assert!((height as f64 / width as f64 - 2.).abs() < 1e-2);
+    }
+
+    #[test]
+    fn the_resolution_is_bounded_by_its_total_and_its_short_side() {
+        let mut settings = Settings::default();
+        settings.set_ellipse_aspect(4.);
+        // 4096 wide would be 4096 × 16384: over the total.
+        settings.apply(SettingField::ResolutionWidth, 4096.);
+        assert_eq!(settings.pixels(), MAX_PIXELS);
+        let (width, height) = settings.resolution();
+        assert_eq!((width, height), (2048, 8192));
+
+        settings.apply(SettingField::ResolutionWidth, 1.);
+        let (width, height) = settings.resolution();
+        assert_eq!(width, 16);
+        assert_eq!(height, 64);
+
+        let (min, max) = SettingField::ResolutionHeight.range(&settings);
+        assert_eq!((min, max), (64., 8192.));
     }
 
     #[test]

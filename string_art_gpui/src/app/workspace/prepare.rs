@@ -47,10 +47,6 @@ use crate::ui::EllipseFrame;
 use super::super::settings::{SelectionCriterion, Settings};
 use super::computation::{Computation, Pipe};
 
-/// The computation works on an image of approximately this many pixels.
-const TARGET_EDGE: f64 = 1024.0;
-/// Pixels of the prepared image, up to rounding.
-pub(crate) const TARGET_PIXELS: usize = (TARGET_EDGE * TARGET_EDGE) as usize;
 /// Wait after the last request before starting a build.
 const PREPARE_DEBOUNCE: Duration = Duration::from_millis(250);
 
@@ -110,18 +106,23 @@ pub(crate) struct PreparedImage {
     _lease: Lease<'static>,
 }
 
+/// What a prepared image depends on: the crop and the resolution.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ImageKey {
+    pub frame: EllipseFrame,
+    /// Pixels of the prepared image, up to rounding.
+    pub pixels: usize,
+}
+
 pub(crate) enum PrepareSource {
-    /// Crop and rescale the source image with this frame.
-    Image {
-        rgba: Arc<RgbaImage>,
-        frame: EllipseFrame,
-    },
+    /// Crop and rescale the source image.
+    Image { rgba: Arc<RgbaImage>, key: ImageKey },
     /// Reuse the image already prepared for the current frame.
     Cached(Arc<PreparedImage>),
 }
 
 pub(crate) struct PrepareJob {
-    pub frame: EllipseFrame,
+    pub key: ImageKey,
     pub image_rev: u64,
     pub settings_rev: u64,
     pub source: PrepareSource,
@@ -130,7 +131,7 @@ pub(crate) struct PrepareJob {
 }
 
 pub(crate) struct Prepared {
-    pub frame: EllipseFrame,
+    pub key: ImageKey,
     pub image_rev: u64,
     pub settings_rev: u64,
     /// `None` when the image itself could not be prepared; `computation`
@@ -158,7 +159,8 @@ pub(crate) enum Applied {
     Failed(String),
 }
 
-/// Crops `frame` out of the source image and rescales it to ~2^20 pixels.
+/// Crops `key.frame` out of the source image and rescales it to about
+/// `key.pixels` pixels, keeping the aspect of the crop. It may enlarge it.
 ///
 /// The only buffers it allocates are the rescaled grey image (one byte per
 /// output pixel, released before returning) and the weights, which are
@@ -166,10 +168,10 @@ pub(crate) enum Applied {
 /// pixel by pixel, so nothing proportional to the source size is allocated.
 pub(crate) fn prepare_image(
     rgba: &RgbaImage,
-    frame: EllipseFrame,
+    key: ImageKey,
 ) -> Result<PreparedImage, PrepareError> {
-    let (x, y, width, height) = crop_rect(frame, rgba.width(), rgba.height());
-    let (out_width, out_height) = target_size(width, height);
+    let (x, y, width, height) = crop_rect(key.frame, rgba.width(), rgba.height());
+    let (out_width, out_height) = target_size(width, height, key.pixels);
     let pixels = out_width as usize * out_height as usize;
 
     let peak = pixels.saturating_mul(1 + size_of::<Frac>());
@@ -177,7 +179,8 @@ pub(crate) fn prepare_image(
 
     // Area average (`thumbnail`) instead of `resize`: it writes straight into
     // the output, without the f32 RGBA intermediate `resize` allocates (up to
-    // ~64 MB for a 4096 px crop).
+    // ~64 MB for a 4096 px crop). It also enlarges, close to a triangle
+    // filter (see the tests).
     let cropped = imageops::crop_imm(rgba, x, y, width, height);
     let luma = imageops::thumbnail(&LumaView(&*cropped), out_width, out_height);
     let weights = Monocolor::<Anchor<Direction>>::try_weights_from_image(&luma)
@@ -429,12 +432,13 @@ fn crop_rect(frame: EllipseFrame, width: u32, height: u32) -> (u32, u32, u32, u3
     (left, top, right - left, bottom - top)
 }
 
-fn target_size(width: u32, height: u32) -> (u32, u32) {
+/// Size of about `pixels` pixels with the aspect of `width × height`.
+fn target_size(width: u32, height: u32, pixels: usize) -> (u32, u32) {
     if width == 0 || height == 0 {
         return (1, 1);
     }
     let area = f64::from(width) * f64::from(height);
-    let scale = TARGET_EDGE / area.sqrt();
+    let scale = (pixels as f64 / area).sqrt();
     (
         (f64::from(width) * scale).round().max(1.) as u32,
         (f64::from(height) * scale).round().max(1.) as u32,
@@ -456,7 +460,7 @@ fn run_job(
 ) {
     let image = match source {
         PrepareSource::Cached(image) => image,
-        PrepareSource::Image { rgba, frame } => match prepare_image(&rgba, frame) {
+        PrepareSource::Image { rgba, key } => match prepare_image(&rgba, key) {
             Ok(image) => Arc::new(image),
             Err(error) => {
                 prep_log!("image failed: image_rev={_image_rev} settings_rev={_settings_rev}");
@@ -498,8 +502,8 @@ pub(crate) struct Preparation {
     jobs: Sender<PrepareJob>,
     prepared_image: Option<Arc<PreparedImage>>,
     prepared: Option<PreparedComputation>,
-    cached_frame: Option<EllipseFrame>,
-    requested_frame: Option<EllipseFrame>,
+    cached_key: Option<ImageKey>,
+    requested_key: Option<ImageKey>,
     image_rev: u64,
     settings_rev: u64,
     cancel: Arc<AtomicBool>,
@@ -553,7 +557,7 @@ impl Preparation {
                     }
 
                     let PrepareJob {
-                        frame,
+                        key,
                         image_rev,
                         settings_rev,
                         source,
@@ -577,7 +581,7 @@ impl Preparation {
                     .unwrap_or_else(|guard::Panicked| (None, Err(internal_error())));
 
                     let prepared = Prepared {
-                        frame,
+                        key,
                         image_rev,
                         settings_rev,
                         image,
@@ -595,8 +599,8 @@ impl Preparation {
             jobs,
             prepared_image: None,
             prepared: None,
-            cached_frame: None,
-            requested_frame: None,
+            cached_key: None,
+            requested_key: None,
             image_rev: 0,
             settings_rev: 0,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -626,13 +630,14 @@ impl Preparation {
     pub(crate) fn request_image(
         &mut self,
         rgba: Arc<RgbaImage>,
-        frame: EllipseFrame,
+        key: ImageKey,
         settings: Settings,
     ) {
+        let frame = key.frame;
         self.image_rev = self.image_rev.wrapping_add(1);
         self.settings_rev = self.settings_rev.wrapping_add(1);
         prep_log!(
-            "image {}: frame=({:.4}, {:.4}, {:.4}, {:.4}) image_rev={} source={}x{}",
+            "image {}: frame=({:.4}, {:.4}, {:.4}, {:.4}) pixels={} image_rev={} source={}x{}",
             if self.image_rev == 1 {
                 "start"
             } else {
@@ -642,23 +647,24 @@ impl Preparation {
             frame.y,
             frame.width,
             frame.height,
+            key.pixels,
             self.image_rev,
             rgba.width(),
             rgba.height()
         );
-        self.requested_frame = Some(frame);
+        self.requested_key = Some(key);
         self.prepared_image = None;
-        self.cached_frame = None;
+        self.cached_key = None;
         self.prepared = None;
         self.error = None;
         self.pending = true;
 
         let cancel = self.begin_job();
         let job = PrepareJob {
-            frame,
+            key,
             image_rev: self.image_rev,
             settings_rev: self.settings_rev,
-            source: PrepareSource::Image { rgba, frame },
+            source: PrepareSource::Image { rgba, key },
             settings,
             cancel,
         };
@@ -666,7 +672,7 @@ impl Preparation {
     }
 
     pub(crate) fn request_computation(&mut self, settings: Settings) {
-        let (Some(image), Some(frame)) = (self.prepared_image.clone(), self.cached_frame) else {
+        let (Some(image), Some(key)) = (self.prepared_image.clone(), self.cached_key) else {
             return;
         };
 
@@ -677,7 +683,7 @@ impl Preparation {
 
         let cancel = self.begin_job();
         let job = PrepareJob {
-            frame,
+            key,
             image_rev: self.image_rev,
             settings_rev: self.settings_rev,
             source: PrepareSource::Cached(image),
@@ -707,7 +713,7 @@ impl Preparation {
 
         if let Some(image) = prepared.image {
             self.prepared_image = Some(image);
-            self.cached_frame = Some(prepared.frame);
+            self.cached_key = Some(prepared.key);
         }
 
         if prepared.settings_rev != self.settings_rev {
@@ -728,10 +734,10 @@ impl Preparation {
                     "ready: image_rev={} settings_rev={} frame=({:.4}, {:.4}, {:.4}, {:.4}) image={}x{} nails={} min_distance={} radius={:.2} threads={}",
                     prepared.image_rev,
                     prepared.settings_rev,
-                    prepared.frame.x,
-                    prepared.frame.y,
-                    prepared.frame.width,
-                    prepared.frame.height,
+                    prepared.key.frame.x,
+                    prepared.key.frame.y,
+                    prepared.key.frame.width,
+                    prepared.key.frame.height,
                     _width,
                     _height,
                     _settings.nail_count,
@@ -778,17 +784,17 @@ impl Preparation {
         self.prepared.take()
     }
 
-    pub(crate) fn has_image_for(&self, frame: EllipseFrame) -> bool {
-        self.cached_frame == Some(frame) && self.prepared_image.is_some()
+    pub(crate) fn has_image_for(&self, key: ImageKey) -> bool {
+        self.cached_key == Some(key) && self.prepared_image.is_some()
     }
 
-    /// Whether the cached computation belongs to `frame`.
-    pub(crate) fn is_ready_for(&self, frame: EllipseFrame) -> bool {
-        self.cached_frame == Some(frame) && self.prepared.is_some()
+    /// Whether the cached computation belongs to `key`.
+    pub(crate) fn is_ready_for(&self, key: ImageKey) -> bool {
+        self.cached_key == Some(key) && self.prepared.is_some()
     }
 
-    pub(crate) fn requested_frame(&self) -> Option<EllipseFrame> {
-        self.requested_frame
+    pub(crate) fn requested_key(&self) -> Option<ImageKey> {
+        self.requested_key
     }
 
     pub(crate) fn is_pending(&self) -> bool {
@@ -831,8 +837,8 @@ mod tests {
                 jobs,
                 prepared_image: None,
                 prepared: None,
-                cached_frame: None,
-                requested_frame: None,
+                cached_key: None,
+                requested_key: None,
                 image_rev: 0,
                 settings_rev: 0,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -844,9 +850,16 @@ mod tests {
         )
     }
 
+    fn key(frame: EllipseFrame) -> ImageKey {
+        ImageKey {
+            frame,
+            pixels: 1 << 20,
+        }
+    }
+
     fn cache_image(preparation: &mut Preparation, frame: EllipseFrame) {
         preparation.prepared_image = Some(test_image());
-        preparation.cached_frame = Some(frame);
+        preparation.cached_key = Some(key(frame));
     }
 
     #[test]
@@ -866,19 +879,48 @@ mod tests {
     }
 
     #[test]
-    fn target_size_keeps_about_one_megapixel() {
-        assert_eq!(target_size(2048, 2048), (1024, 1024));
-        assert_eq!(target_size(4096, 1024), (2048, 512));
-        let (width, height) = target_size(3000, 777);
+    fn target_size_keeps_the_pixels_and_the_aspect() {
+        assert_eq!(target_size(2048, 2048, 1 << 20), (1024, 1024));
+        assert_eq!(target_size(4096, 1024, 1 << 20), (2048, 512));
+        let (width, height) = target_size(3000, 777, 1 << 20);
         assert!((width * height).abs_diff(1_048_576) < 2_048);
+        // Enlarging.
+        assert_eq!(target_size(100, 50, 2_000_000), (2000, 1000));
+        assert_eq!(target_size(64, 256, 4096 * 4096), (2048, 8192));
     }
 
     #[test]
     fn prepared_image_has_one_weight_per_pixel() {
         let image = RgbaImage::from_pixel(64, 32, image::Rgba([255, 0, 0, 255]));
-        let prepared = prepare_image(&image, EllipseFrame::FULL).unwrap();
+        let prepared = prepare_image(&image, key(EllipseFrame::FULL)).unwrap();
         assert_eq!(prepared.width * prepared.height, prepared.weights.len());
         assert!((prepared.width * prepared.height).abs_diff(1_048_576) < 2_048);
+    }
+
+    #[test]
+    fn the_prepared_image_follows_the_resolution() {
+        let image = RgbaImage::from_pixel(64, 32, image::Rgba([255, 0, 0, 255]));
+        for pixels in [2048, 3_000_000] {
+            let key = ImageKey {
+                frame: EllipseFrame::FULL,
+                pixels,
+            };
+            let prepared = prepare_image(&image, key).unwrap();
+            // The aspect of the crop, up to the rounding of each side.
+            assert!(prepared.width.abs_diff(2 * prepared.height) <= 1);
+            assert!((prepared.width * prepared.height).abs_diff(pixels) < pixels / 100 + 4);
+        }
+    }
+
+    #[test]
+    fn the_resolution_is_part_of_the_image_key() {
+        let (mut preparation, _jobs) = test_preparation();
+        cache_image(&mut preparation, EllipseFrame::FULL);
+        assert!(preparation.has_image_for(key(EllipseFrame::FULL)));
+        assert!(!preparation.has_image_for(ImageKey {
+            frame: EllipseFrame::FULL,
+            pixels: 2 << 20,
+        }));
     }
 
     /// Reference: the previous pipeline (`resize` with a triangle filter,
@@ -901,7 +943,7 @@ mod tests {
     #[test]
     fn a_flat_image_gives_flat_weights() {
         let image = RgbaImage::from_pixel(3000, 1700, image::Rgba([40, 90, 200, 255]));
-        let prepared = prepare_image(&image, EllipseFrame::FULL).unwrap();
+        let prepared = prepare_image(&image, key(EllipseFrame::FULL)).unwrap();
         let first = prepared.weights[0];
         assert!(prepared.weights.iter().all(|&weight| weight == first));
     }
@@ -916,7 +958,7 @@ mod tests {
                 let edge = if x > y { 255 } else { 0 };
                 image::Rgba([ramp, edge, ramp / 2 + edge / 2, 255])
             });
-            let prepared = prepare_image(&image, EllipseFrame::FULL).unwrap();
+            let prepared = prepare_image(&image, key(EllipseFrame::FULL)).unwrap();
             let reference = triangle_weights(&image, prepared.width as u32, prepared.height as u32);
             let diff = mean_abs_diff(&prepared.weights, &reference);
             assert!(diff < 0.01, "size {size}: mean difference {diff}");
@@ -971,7 +1013,7 @@ mod tests {
         let (mut preparation, jobs) = test_preparation();
         let rgba = Arc::new(RgbaImage::new(8, 8));
         let first = EllipseFrame::FULL;
-        preparation.request_image(rgba.clone(), first, Settings::default());
+        preparation.request_image(rgba.clone(), key(first), Settings::default());
         let job = jobs.try_recv().expect("the job should be queued");
         let first_rev = job.image_rev;
         assert!(matches!(job.source, PrepareSource::Image { .. }));
@@ -982,7 +1024,7 @@ mod tests {
             width: 0.5,
             height: 0.5,
         };
-        preparation.request_image(rgba, second, Settings::default());
+        preparation.request_image(rgba, key(second), Settings::default());
         let job = jobs.try_recv().expect("the job should be queued");
         assert!(matches!(job.source, PrepareSource::Image { .. }));
         assert_eq!(job.image_rev, first_rev + 1);
@@ -1003,7 +1045,7 @@ mod tests {
         settings.threads = 10;
 
         let image = RgbaImage::from_pixel(64, 64, image::Rgba([255, 255, 255, 255]));
-        preparation.request_image(Arc::new(image), EllipseFrame::FULL, settings);
+        preparation.request_image(Arc::new(image), key(EllipseFrame::FULL), settings);
 
         let prepared = results_rx
             .recv_blocking()
@@ -1037,7 +1079,7 @@ mod tests {
             image::Rgba([255, 255, 255, 255]),
         ));
         for _ in 0..50 {
-            preparation.request_image(image.clone(), EllipseFrame::FULL, settings);
+            preparation.request_image(image.clone(), key(EllipseFrame::FULL), settings);
         }
 
         let (tx, rx) = mpsc::channel();
@@ -1060,7 +1102,7 @@ mod tests {
         let (mut preparation, jobs) = test_preparation();
         preparation.request_image(
             Arc::new(RgbaImage::new(8, 8)),
-            EllipseFrame::FULL,
+            key(EllipseFrame::FULL),
             Settings::default(),
         );
         let first = jobs.try_recv().expect("the job should be queued");

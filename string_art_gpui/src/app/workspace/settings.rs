@@ -10,7 +10,9 @@ use crate::memory;
 use crate::ui;
 
 use super::Workspace;
-use super::prepare::{self, computation_bytes};
+use crate::raster::{Canvas, RASTER_SCALE};
+
+use super::prepare::computation_bytes;
 
 impl Workspace {
     pub(super) fn settings_view(
@@ -48,7 +50,7 @@ impl Workspace {
             }
 
             if ended {
-                workspace.commit_ellipse(cx);
+                workspace.commit_image(cx);
             }
         });
         let preview = ui::preview_card(
@@ -225,7 +227,9 @@ impl Workspace {
     /// budget, whatever else is loaded. Whether they fit next to the other
     /// tabs is only known when the board is built, and reported there.
     fn memory_shortfall(&self) -> Option<usize> {
-        let needed = computation_bytes(&self.settings, prepare::TARGET_PIXELS)?;
+        let (width, height) = self.settings.resolution();
+        let needed = computation_bytes(&self.settings, self.settings.pixels())?
+            .checked_add(Canvas::bytes(width, height, RASTER_SCALE))?;
         (needed > memory::limit()).then_some(needed)
     }
 
@@ -236,7 +240,7 @@ impl Workspace {
         }
 
         let settings = self.settings;
-        let ready = if self.preparation.is_ready_for(self.ellipse.frame) {
+        let ready = if self.preparation.is_ready_for(self.image_key()) {
             self.preparation.take_ready()
         } else {
             None
