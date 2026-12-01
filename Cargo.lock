@@ -5113,6 +5113,7 @@ name = "string_art_gpui"
 version = "0.2.0-alpha.1"
 dependencies = [
  "async-channel",
+ "core-foundation-sys",
  "directories",
  "futures-lite",
  "gpui",
@@ -5132,11 +5133,13 @@ dependencies = [
  "string_art_serial",
  "sys-locale",
  "thiserror 2.0.21",
+ "uom",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm_thread",
  "web-sys",
  "web-time",
+ "windows-sys",
 ]
 
 [[package]]
@@ -5712,6 +5715,16 @@ name = "unsafe-libyaml"
 version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
+
+[[package]]
+name = "uom"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a739f83872836c82a4f2527d4e54b37007b3de68cafe7edde95fd695968bf4b9"
+dependencies = [
+ "num-traits",
+ "typenum",
+]
 
 [[package]]
 name = "url"

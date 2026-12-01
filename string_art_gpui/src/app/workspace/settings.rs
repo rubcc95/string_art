@@ -1,8 +1,6 @@
 //! Settings screen of one workspace: preview, form and start button.
 
-use gpui::{
-    AnyElement, Context, KeyDownEvent, ObjectFit, Window, div, img, prelude::*, px, rgb, size,
-};
+use gpui::{AnyElement, Context, KeyDownEvent, ObjectFit, Window, div, img, prelude::*, px, rgb};
 use rust_i18n::t;
 
 use crate::i18n;
@@ -40,7 +38,6 @@ impl Workspace {
         }
 
         let preview_size = self.image.preview.size(0);
-        let image_size = size(px(self.image.width as f32), px(self.image.height as f32));
         let on_pointer = cx.listener(|workspace, event: &ui::EllipsePointerEvent, _window, cx| {
             let ended = matches!(*event, ui::EllipsePointerEvent::Up);
 
@@ -59,12 +56,12 @@ impl Workspace {
                 .object_fit(ObjectFit::Contain),
             ui::ellipse_overlay(
                 preview_size,
-                image_size,
+                (self.settings.width, self.settings.height),
                 self.ellipse.frame,
                 self.ellipse.hover,
                 self.ellipse.arrows_seen,
                 self.settings.nail_count,
-                self.settings.nail_radius_px,
+                self.settings.nail_radius,
                 on_pointer,
             ),
             !split,

@@ -38,6 +38,7 @@ use string_art::{
     geometry::Rect,
     nails::{self, Anchor, Circular, Point, circular::Direction},
 };
+use uom::si::length::millimeter;
 
 use crate::exec::GpuiExec;
 use crate::guard;
@@ -71,18 +72,12 @@ pub(crate) struct PreparedComputation {
     computation: Box<dyn Computation>,
     /// What the indices of its lines mean.
     legend: Arc<dyn LineLegend>,
-    /// Factor from pixels of the original image to computation pixels.
-    image_scale: f32,
     _lease: Lease<'static>,
     /// Budget share of the line cache, in cached mode.
     _cache_lease: Option<Lease<'static>>,
 }
 
 impl PreparedComputation {
-    pub(crate) fn image_scale(&self) -> f32 {
-        self.image_scale
-    }
-
     pub(crate) fn legend(&self) -> &Arc<dyn LineLegend> {
         &self.legend
     }
@@ -107,8 +102,6 @@ pub(crate) struct PreparedImage {
     pub width: usize,
     pub height: usize,
     pub weights: Vec<Frac>,
-    /// Factor from pixels of the original image to pixels of the prepared one.
-    pub radius_scale: f32,
     /// Budget share of `weights`.
     _lease: Lease<'static>,
 }
@@ -195,14 +188,10 @@ pub(crate) fn prepare_image(
     drop(luma);
     lease.shrink_to(weights.len() * size_of::<Frac>());
 
-    let scale_x = out_width as f32 / width as f32;
-    let scale_y = out_height as f32 / height as f32;
-
     Ok(PreparedImage {
         width: out_width as usize,
         height: out_height as usize,
         weights,
-        radius_scale: (scale_x + scale_y) / 2.,
         _lease: lease,
     })
 }
@@ -235,18 +224,12 @@ pub(crate) fn computation_bytes(settings: &Settings, pixels: usize) -> Option<us
         SelectionCriterion::SquaredError => 2,
     };
     let (count, min) = (settings.nail_count, settings.min_nail_distance);
-    let board = if uses_point_nails(settings) {
+    let board = if settings.point_nails() {
         Ellipse::<Point>::estimated_bytes(count, min)?
     } else {
         Ellipse::<Circular>::estimated_bytes(count, min)?
     };
     board.checked_add(pixels.checked_mul(size_of::<Frac>())?.checked_mul(maps)?)
-}
-
-/// A radius of zero builds point nails: one straight segment per pair of
-/// nails instead of the four tangents of circular ones.
-fn uses_point_nails(settings: &Settings) -> bool {
-    settings.nail_radius_px <= 0.
 }
 
 /// The error shown when the line cache does not fit in memory.
@@ -279,10 +262,10 @@ pub(crate) fn build_computation(
     exec: GpuiExec,
     cancel: &AtomicBool,
 ) -> Result<PreparedComputation, PrepareError> {
-    if uses_point_nails(&settings) {
+    if settings.point_nails() {
         build_with_nails(image, settings, exec, cancel, Point)
     } else {
-        let radius = settings.nail_radius_px * image.radius_scale;
+        let radius = settings.nail_radius_px(image.width, image.height);
         build_with_nails(image, settings, exec, cancel, Circular(radius))
     }
 }
@@ -376,7 +359,6 @@ where
     Ok(PreparedComputation {
         computation,
         legend,
-        image_scale: image.radius_scale,
         _lease: lease,
         _cache_lease: cache_lease,
     })
@@ -527,12 +509,12 @@ fn run_job(
     }
 
     prep_log!(
-        "computation start/restart: image_rev={} settings_rev={} nails={} min_distance={} radius={:.2} threads={} image={}x{}",
+        "computation start/restart: image_rev={} settings_rev={} nails={} min_distance={} radius={:.2}mm threads={} image={}x{}",
         _image_rev,
         _settings_rev,
         settings.nail_count,
         settings.min_nail_distance,
-        settings.nail_radius_px,
+        settings.nail_radius.get::<millimeter>(),
         settings.threads,
         image.width,
         image.height
@@ -781,7 +763,7 @@ impl Preparation {
         match prepared.computation {
             Ok(computation) => {
                 prep_log!(
-                    "ready: image_rev={} settings_rev={} frame=({:.4}, {:.4}, {:.4}, {:.4}) image={}x{} nails={} min_distance={} radius={:.2} threads={}",
+                    "ready: image_rev={} settings_rev={} frame=({:.4}, {:.4}, {:.4}, {:.4}) image={}x{} nails={} min_distance={} radius={:.2}mm threads={}",
                     prepared.image_rev,
                     prepared.settings_rev,
                     prepared.key.frame.x,
@@ -792,7 +774,7 @@ impl Preparation {
                     _height,
                     _settings.nail_count,
                     _settings.min_nail_distance,
-                    _settings.nail_radius_px,
+                    _settings.nail_radius.get::<millimeter>(),
                     _settings.threads
                 );
                 self.prepared = None;
@@ -809,12 +791,12 @@ impl Preparation {
             }
             Err(PrepareError::Message(message)) => {
                 prep_log!(
-                    "failed: image_rev={} settings_rev={} nails={} min_distance={} radius={:.2} threads={} error={}",
+                    "failed: image_rev={} settings_rev={} nails={} min_distance={} radius={:.2}mm threads={} error={}",
                     prepared.image_rev,
                     prepared.settings_rev,
                     _settings.nail_count,
                     _settings.min_nail_distance,
-                    _settings.nail_radius_px,
+                    _settings.nail_radius.get::<millimeter>(),
                     _settings.threads,
                     message
                 );
@@ -868,14 +850,15 @@ impl Preparation {
 mod tests {
     use super::*;
     use crate::app::settings::SettingField;
+    use crate::units::LengthUnit;
     use async_channel::Receiver;
+    use uom::si::f32::Length;
 
     fn test_image() -> Arc<PreparedImage> {
         Arc::new(PreparedImage {
             width: 2,
             height: 2,
             weights: vec![Frac::ZERO; 4],
-            radius_scale: 1.,
             _lease: memory::try_lease(4 * size_of::<Frac>()).unwrap(),
         })
     }
@@ -1039,7 +1022,7 @@ mod tests {
         let mut settings = Settings::default();
         let weights = computation_bytes(&Settings::default(), 0).unwrap();
         let circular = computation_bytes(&settings, 0).unwrap();
-        settings.nail_radius_px = 0.;
+        settings.nail_radius = Length::default();
         let point = computation_bytes(&settings, 0).unwrap();
         assert!(point < circular);
         assert_eq!(weights, circular);
@@ -1105,7 +1088,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.nail_count = 32;
         settings.min_nail_distance = 2;
-        settings.nail_radius_px = 0.5;
+        settings.nail_radius = LengthUnit::Millimeter.length(0.5);
         settings.threads = 10;
 
         let image = RgbaImage::from_pixel(64, 64, image::Rgba([255, 255, 255, 255]));
@@ -1134,7 +1117,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.nail_count = 32;
         settings.min_nail_distance = 2;
-        settings.nail_radius_px = 0.5;
+        settings.nail_radius = LengthUnit::Millimeter.length(0.5);
         settings.threads = 10;
 
         let image = Arc::new(RgbaImage::from_pixel(

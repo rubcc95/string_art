@@ -43,12 +43,12 @@ impl SettingsPanel {
                 SliderField::new(
                     field.label(),
                     field.hint(),
-                    field.suffix(),
+                    field.suffix(settings.units),
                     field.value(&settings),
                     min,
                     max,
-                    field.step(),
-                    field.decimals(),
+                    field.step(settings.units),
+                    field.decimals(settings.units),
                     cx,
                 )
             });

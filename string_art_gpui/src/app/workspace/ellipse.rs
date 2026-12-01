@@ -28,6 +28,11 @@ impl Default for EllipseState {
 }
 
 impl EllipseState {
+    /// Whether the pointer is moving or resizing the ellipse.
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     /// Applies a pointer event. Returns `true` when the view should repaint.
     pub fn pointer(&mut self, event: &EllipsePointerEvent) -> bool {
         match *event {

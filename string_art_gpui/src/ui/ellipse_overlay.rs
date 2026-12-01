@@ -8,6 +8,8 @@
 use std::f32::consts::TAU;
 use std::rc::Rc;
 use std::time::Duration;
+use uom::si::f32::Length;
+use uom::si::length::millimeter;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, DevicePixels, FillOptions, FillRule,
@@ -147,25 +149,26 @@ struct ArrowPaths {
 /// nail and keeps the eight resize arrows mounted with independent fades.
 ///
 /// `image_size` must be the size of the image as it is handed to the renderer,
-/// so the mask lines up with the pixels actually painted. `source_size` is the
-/// size of the image the computation works on, used to scale the nail radius.
+/// so the mask lines up with the pixels actually painted. `work_size` is the
+/// physical width and height of the work inside the ellipse, used to scale the
+/// nail radius.
 /// The element fills its parent, which positions it over the image.
 pub fn ellipse_overlay(
     image_size: Size<DevicePixels>,
-    source_size: Size<Pixels>,
+    work_size: (Length, Length),
     frame: EllipseFrame,
     hover: Option<ResizeHandle>,
     arrows_seen: [bool; 8],
     nail_count: usize,
-    nail_radius_px: f32,
+    nail_radius: Length,
     on_pointer: impl Fn(&EllipsePointerEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let mut root = div().relative().size_full().child(base_overlay(
         image_size,
-        source_size,
+        work_size,
         frame,
         nail_count,
-        nail_radius_px,
+        nail_radius,
         on_pointer,
     ));
 
@@ -185,10 +188,10 @@ pub fn ellipse_overlay(
 
 fn base_overlay(
     image_size: Size<DevicePixels>,
-    source_size: Size<Pixels>,
+    work_size: (Length, Length),
     frame: EllipseFrame,
     nail_count: usize,
-    nail_radius_px: f32,
+    nail_radius: Length,
     on_pointer: impl Fn(&EllipsePointerEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let paint_pointer = Rc::new(on_pointer);
@@ -214,7 +217,7 @@ fn base_overlay(
 
             Some(OverlayPaths {
                 mask: mask.build().ok()?,
-                nails: nail_path(ellipse, source_size, nail_count, nail_radius_px),
+                nails: nail_path(ellipse, work_size, nail_count, nail_radius),
                 image,
                 ellipse,
             })
@@ -515,22 +518,22 @@ fn add_ellipse(builder: &mut PathBuilder, center: Point<Pixels>, size: Size<Pixe
 /// Builds one circle per nail at the same positions `string_art::Ellipse` uses.
 fn nail_path(
     ellipse: Bounds<Pixels>,
-    source_size: Size<Pixels>,
+    work_size: (Length, Length),
     nail_count: usize,
-    nail_radius_px: f32,
+    nail_radius: Length,
 ) -> Option<Path> {
-    if nail_count == 0 || source_size.width <= px(0.) || source_size.height <= px(0.) {
+    let work_width = work_size.0.get::<millimeter>();
+    let work_height = work_size.1.get::<millimeter>();
+    if nail_count == 0 || work_width <= 0. || work_height <= 0. {
         return None;
     }
 
-    let source_width = source_size.width.as_f32();
-    let source_height = source_size.height.as_f32();
     let ellipse_width = ellipse.size.width.as_f32();
     let ellipse_height = ellipse.size.height.as_f32();
     // The preview may have rounded differently on each axis, so average both
     // scales to keep the nails round.
-    let scale = (ellipse_width / source_width + ellipse_height / source_height) / 2.;
-    let radius = (nail_radius_px * scale).max(MIN_NAIL_RADIUS);
+    let scale = (ellipse_width / work_width + ellipse_height / work_height) / 2.;
+    let radius = (nail_radius.get::<millimeter>() * scale).max(MIN_NAIL_RADIUS);
 
     let cx = ellipse.origin.x.as_f32() + ellipse_width / 2.;
     let cy = ellipse.origin.y.as_f32() + ellipse_height / 2.;

@@ -15,6 +15,7 @@ use rust_i18n::t;
 
 use crate::import::ImportedImage;
 use crate::ui;
+use crate::units;
 
 use super::AppView;
 use super::settings::{Axis, Settings, SettingsPanel, SettingsPanelEvent};
@@ -81,7 +82,7 @@ impl EventEmitter<WorkspaceEvent> for Workspace {}
 
 impl Workspace {
     pub fn new(image: ImportedImage, cx: &mut Context<Self>) -> Self {
-        let mut settings = Settings::default();
+        let mut settings = Settings::new(units::current());
         settings.set_image_aspect(image.width, image.height);
         let panel = cx.new(|cx| SettingsPanel::new(settings, cx));
         let subscription = cx.subscribe(&panel, |this, _, event, cx| match *event {
@@ -188,7 +189,11 @@ impl Workspace {
         if resolution_changed && !self.panel.read(cx).is_dragging(cx) {
             self.commit_image(cx);
         }
-        if structural_changed {
+        // While a drag is moving the crop or the resolution, the new image is
+        // requested on release, with the settings of that moment.
+        let dragging = self.ellipse.is_dragging() || self.panel.read(cx).is_dragging(cx);
+        let awaits_release = dragging && self.preparation.requested_key() != Some(self.image_key());
+        if structural_changed && !awaits_release {
             self.schedule_current();
         }
         cx.notify();

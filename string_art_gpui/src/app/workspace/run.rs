@@ -219,6 +219,7 @@ mod tests {
     use crate::app::workspace::prepare::{ImageKey, build_computation, prepare_image};
     use crate::exec::GpuiExec;
     use crate::ui::EllipseFrame;
+    use crate::units::LengthUnit;
 
     /// A computation of `threads` lines on a gradient, built off the main
     /// thread as the app does.
@@ -230,7 +231,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.nail_count = 256;
         settings.min_nail_distance = 4;
-        settings.nail_radius_px = 0.5;
+        settings.nail_radius = LengthUnit::Millimeter.length(0.5);
         settings.threads = threads;
         settings
     }
@@ -305,7 +306,7 @@ mod tests {
             ] {
                 let mut settings = test_settings(50);
                 settings.nail_count = 64;
-                settings.nail_radius_px = radius;
+                settings.nail_radius = LengthUnit::Millimeter.length(radius);
                 settings.cached = cached;
                 settings.criterion = criterion;
                 settings.alpha = alpha;

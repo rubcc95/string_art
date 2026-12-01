@@ -55,6 +55,7 @@ web-time = "1.1"
 gpui = { git = "https://github.com/zed-industries/zed", default-features = false }
 gpui_platform = { git = "https://github.com/zed-industries/zed", default-features = false }
 rtrb = "0.4.1"
+uom = { version = "0.38", default-features = false, features = ["f32", "si", "std"] }
 
 [target.'cfg(all(any(target_os = "linux", target_os = "freebsd"), not(target_env = "ohos")))'.dependencies]
 gpui_platform = { git = "https://github.com/zed-industries/zed", default-features = false, features = ["x11", "wayland"] }
@@ -63,6 +64,12 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", default-feature
 rfd = "0.18"
 directories = "6"
 sys-locale = "0.3"
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+core-foundation-sys = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2"

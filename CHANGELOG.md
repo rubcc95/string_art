@@ -78,6 +78,14 @@
 - `string_art_gpui`: a nail radius of zero builds point nails (one straight
   segment per pair of nails instead of four tangents), with a board and a line
   cache four times smaller.
+- `string_art_gpui`: the nail radius and the thread width are physical lengths,
+  no longer pixels. They are turned into pixels from the size of the work, so
+  neither the imported image nor the computation resolution changes how they
+  look. With circular nails, changing the size of the work rebuilds the
+  computation. Lengths are `uom` quantities.
+- `string_art_gpui`: metric or imperial units, taken from the `-u-ms-` or
+  `-u-rg-` extension of the language tag, the measurement setting of the
+  system, or the country (time zone on the web), metric otherwise.
 - `string_art_gpui`: each step leaves the computation as a `Line` of indices
   (nail, link, color) next to its segment, no larger than the typed core step,
   and a `LineLegend` says what those indices mean. Both are kept for the

@@ -1,13 +1,11 @@
 //! Computation settings model, independent from the UI.
 
 use rust_i18n::t;
+use uom::si::f32::Length;
+use uom::si::length::millimeter;
 
-/// Smallest physical size of the work, in centimetres.
-const MIN_SIZE_CM: f64 = 10.;
-/// Largest physical size of the work, in centimetres.
-const MAX_SIZE_CM: f64 = 1000.;
-/// Physical width of the work when the ellipse has not been resized yet.
-const DEFAULT_WIDTH_CM: f64 = 30.;
+use crate::units::{LengthUnit, UnitSystem};
+
 /// Default amount of energy removed when a thread passes over a pixel.
 const DEFAULT_DECAY: f32 = 0.9;
 /// Default number of threads drawn in one work.
@@ -58,17 +56,93 @@ impl SelectionCriterion {
     }
 }
 
+/// How a length is edited in one unit system: every number is in `unit`.
+#[derive(Clone, Copy, Debug)]
+struct LengthSpec {
+    unit: LengthUnit,
+    min: f64,
+    max: f64,
+    default: f64,
+    decimals: u8,
+}
+
+impl LengthSpec {
+    /// Physical width and height of the work.
+    fn size(units: UnitSystem) -> Self {
+        let (min, max, default) = match units {
+            UnitSystem::Metric => (10., 1000., 30.),
+            UnitSystem::Imperial => (4., 400., 12.),
+        };
+        Self {
+            unit: units.size_unit(),
+            min,
+            max,
+            default,
+            decimals: 1,
+        }
+    }
+
+    /// Radius of the nails; zero builds point nails.
+    fn radius(units: UnitSystem) -> Self {
+        let (max, default, decimals) = match units {
+            UnitSystem::Metric => (5., 0.6, 1),
+            UnitSystem::Imperial => (0.2, 0.025, 3),
+        };
+        Self {
+            unit: units.detail_unit(),
+            min: 0.,
+            max,
+            default,
+            decimals,
+        }
+    }
+
+    fn thread(units: UnitSystem) -> Self {
+        let (min, max, default, decimals) = match units {
+            UnitSystem::Metric => (0.05, 3., 0.3, 2),
+            UnitSystem::Imperial => (0.002, 0.12, 0.012, 3),
+        };
+        Self {
+            unit: units.detail_unit(),
+            min,
+            max,
+            default,
+            decimals,
+        }
+    }
+
+    fn length(self, value: f64) -> Length {
+        self.unit.length(round(value, self.decimals))
+    }
+
+    /// `length` as shown to the user.
+    fn value(self, length: Length) -> f64 {
+        round(self.unit.value(length), self.decimals)
+    }
+
+    fn range(self) -> (f64, f64) {
+        (self.min, self.max)
+    }
+
+    fn default_length(self) -> Length {
+        self.length(self.default)
+    }
+}
+
 /// The settings a computation is started with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Settings {
     pub nail_count: usize,
     pub min_nail_distance: usize,
-    pub nail_radius_px: f32,
-    pub thread_width_px: f32,
+    pub nail_radius: Length,
+    pub thread_width: Length,
     pub threads: u32,
     pub decay: f32,
-    pub width_cm: f32,
-    pub height_cm: f32,
+    /// Physical size of the work.
+    pub width: Length,
+    pub height: Length,
+    /// The units the lengths are edited and rounded in.
+    pub units: UnitSystem,
     /// Editing one physical dimension keeps the proportion of the ellipse.
     /// Unlocked, it changes the proportion and the ellipse follows.
     pub lock_aspect: bool,
@@ -87,15 +161,24 @@ pub(crate) struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
+        Self::new(UnitSystem::Metric)
+    }
+}
+
+impl Settings {
+    /// The defaults, with round lengths in `units`.
+    pub fn new(units: UnitSystem) -> Self {
+        let size = LengthSpec::size(units).default_length();
         Self {
             nail_count: 512,
             min_nail_distance: 20,
-            nail_radius_px: 2.,
-            thread_width_px: 1.,
+            nail_radius: LengthSpec::radius(units).default_length(),
+            thread_width: LengthSpec::thread(units).default_length(),
             threads: DEFAULT_THREADS,
             decay: DEFAULT_DECAY,
-            width_cm: DEFAULT_WIDTH_CM as f32,
-            height_cm: DEFAULT_WIDTH_CM as f32,
+            width: size,
+            height: size,
+            units,
             lock_aspect: true,
             cached: false,
             criterion: SelectionCriterion::Mean,
@@ -107,7 +190,8 @@ impl Default for Settings {
 }
 
 /// The settings that change the prebuilt computation. Everything else (decay,
-/// threads, physical size, thread width) is applied when a computation starts.
+/// threads, thread width and, with point nails, the physical size) is applied
+/// when a computation starts.
 ///
 /// The walker and the criterion are part of the computation's type, so
 /// changing them rebuilds it too.
@@ -115,7 +199,10 @@ impl Default for Settings {
 pub(crate) struct StructuralSettings {
     pub nail_count: usize,
     pub min_nail_distance: usize,
-    pub nail_radius_px: f32,
+    pub nail_radius: Length,
+    /// The size of the work turns the radius into pixels. `None` with point
+    /// nails, which have no radius to turn.
+    pub size: Option<(Length, Length)>,
     pub cached: bool,
     pub criterion: SelectionCriterion,
     /// Only meaningful for the squared error; zero otherwise, so moving the
@@ -132,11 +219,37 @@ impl Settings {
         StructuralSettings {
             nail_count: self.nail_count,
             min_nail_distance: self.min_nail_distance,
-            nail_radius_px: self.nail_radius_px,
+            nail_radius: self.nail_radius,
+            size: (!self.point_nails()).then_some((self.width, self.height)),
             cached: self.cached,
             criterion: self.criterion,
             alpha: self.effective_alpha(),
         }
+    }
+
+    /// A radius of zero builds point nails: one straight segment per pair of
+    /// nails instead of the four tangents of circular ones.
+    pub fn point_nails(&self) -> bool {
+        self.nail_radius <= Length::default()
+    }
+
+    /// Pixels per millimetre of an image of `width` × `height` pixels covering
+    /// the work. The image may have rounded differently on each axis, so both
+    /// scales are averaged.
+    fn pixels_per_mm(&self, width: usize, height: usize) -> f32 {
+        (width as f32 / self.width.get::<millimeter>()
+            + height as f32 / self.height.get::<millimeter>())
+            / 2.
+    }
+
+    /// The nail radius in pixels of such an image.
+    pub fn nail_radius_px(&self, width: usize, height: usize) -> f32 {
+        self.nail_radius.get::<millimeter>() * self.pixels_per_mm(width, height)
+    }
+
+    /// The thread width in pixels of such an image.
+    pub fn thread_width_px(&self, width: usize, height: usize) -> f32 {
+        self.thread_width.get::<millimeter>() * self.pixels_per_mm(width, height)
     }
 
     /// The α the computation uses: zero unless the squared error is selected.
@@ -155,24 +268,26 @@ impl Settings {
         if !aspect.is_finite() || aspect <= 0. {
             return;
         }
+        let size = LengthSpec::size(self.units);
+        let (min, max) = (size.min, size.max);
         // Outside this interval there is no pair of dimensions inside
-        // `MIN_SIZE_CM..=MAX_SIZE_CM` with the requested proportion.
-        let aspect = aspect.clamp(MIN_SIZE_CM / MAX_SIZE_CM, MAX_SIZE_CM / MIN_SIZE_CM) as f32;
+        // `min..=max` with the requested proportion.
+        let aspect = aspect.clamp(min / max, max / min) as f32;
         self.aspect = aspect;
 
         let aspect = f64::from(aspect);
-        let width = f64::from(self.width_cm);
+        let width = size.value(self.width);
         let height = width * aspect;
-        if height < MIN_SIZE_CM {
-            let width = round_tenth(MIN_SIZE_CM / aspect).clamp(MIN_SIZE_CM, MAX_SIZE_CM);
-            self.width_cm = width as f32;
-            self.height_cm = round_tenth(width * aspect) as f32;
-        } else if height > MAX_SIZE_CM {
-            let width = round_tenth(MAX_SIZE_CM / aspect).clamp(MIN_SIZE_CM, MAX_SIZE_CM);
-            self.width_cm = width as f32;
-            self.height_cm = round_tenth(width * aspect) as f32;
+        if height < min {
+            let width = round(min / aspect, size.decimals).clamp(min, max);
+            self.width = size.length(width);
+            self.height = size.length(width * aspect);
+        } else if height > max {
+            let width = round(max / aspect, size.decimals).clamp(min, max);
+            self.width = size.length(width);
+            self.height = size.length(width * aspect);
         } else {
-            self.height_cm = round_tenth(height) as f32;
+            self.height = size.length(height);
         }
     }
 
@@ -222,10 +337,11 @@ impl Settings {
                 if !aspect.is_finite() || aspect <= 0. {
                     return;
                 }
-                let aspect = aspect.clamp(MIN_SIZE_CM / MAX_SIZE_CM, MAX_SIZE_CM / MIN_SIZE_CM);
-                let width =
-                    round_tenth(f64::from(self.height_cm) / aspect).clamp(MIN_SIZE_CM, MAX_SIZE_CM);
-                self.width_cm = width as f32;
+                let size = LengthSpec::size(self.units);
+                let (min, max) = (size.min, size.max);
+                let aspect = aspect.clamp(min / max, max / min);
+                let width = (size.value(self.height) / aspect).clamp(min, max);
+                self.width = size.length(width);
                 self.aspect = aspect as f32;
             }
         }
@@ -233,9 +349,9 @@ impl Settings {
 
     /// The dimension that differs between `self` and `before`, if one does.
     pub fn edited_axis(&self, before: &Settings) -> Option<Axis> {
-        if self.width_cm != before.width_cm {
+        if self.width != before.width {
             Some(Axis::Horizontal)
-        } else if self.height_cm != before.height_cm {
+        } else if self.height != before.height {
             Some(Axis::Vertical)
         } else {
             None
@@ -264,11 +380,13 @@ impl Settings {
             SettingField::MinDistance => {
                 self.min_nail_distance = value.round() as usize;
             }
-            SettingField::Radius => self.nail_radius_px = round_tenth(value) as f32,
-            SettingField::ThreadWidth => self.thread_width_px = round_tenth(value) as f32,
+            SettingField::Radius => self.nail_radius = LengthSpec::radius(self.units).length(value),
+            SettingField::ThreadWidth => {
+                self.thread_width = LengthSpec::thread(self.units).length(value)
+            }
             SettingField::Threads => self.threads = value.round() as u32,
-            SettingField::Decay => self.decay = round_hundredth(value) as f32,
-            SettingField::Alpha => self.alpha = round_hundredth(value) as f32,
+            SettingField::Decay => self.decay = round(value, 2) as f32,
+            SettingField::Alpha => self.alpha = round(value, 2) as f32,
             SettingField::ResolutionWidth => self.set_resolution(Axis::Horizontal, value.round()),
             SettingField::ResolutionHeight => self.set_resolution(Axis::Vertical, value.round()),
             SettingField::Width => self.set_width(value),
@@ -277,42 +395,41 @@ impl Settings {
     }
 
     fn set_width(&mut self, value: f64) {
+        let size = LengthSpec::size(self.units);
         if !self.lock_aspect {
-            self.width_cm = round_tenth(value.clamp(MIN_SIZE_CM, MAX_SIZE_CM)) as f32;
-            self.aspect = self.height_cm / self.width_cm;
+            self.width = size.length(value.clamp(size.min, size.max));
+            self.aspect = (size.value(self.height) / size.value(self.width)) as f32;
             return;
         }
         let aspect = f64::from(self.aspect);
         // Keep the derived height inside the accepted range too.
-        let min = (MIN_SIZE_CM / aspect).max(MIN_SIZE_CM);
-        let max = (MAX_SIZE_CM / aspect).min(MAX_SIZE_CM);
+        let min = (size.min / aspect).max(size.min);
+        let max = (size.max / aspect).min(size.max);
         let width = value.clamp(min, max);
-        self.width_cm = round_tenth(width) as f32;
-        self.height_cm = round_tenth(width * aspect) as f32;
+        self.width = size.length(width);
+        self.height = size.length(width * aspect);
     }
 
     fn set_height(&mut self, value: f64) {
+        let size = LengthSpec::size(self.units);
         if !self.lock_aspect {
-            self.height_cm = round_tenth(value.clamp(MIN_SIZE_CM, MAX_SIZE_CM)) as f32;
-            self.aspect = self.height_cm / self.width_cm;
+            self.height = size.length(value.clamp(size.min, size.max));
+            self.aspect = (size.value(self.height) / size.value(self.width)) as f32;
             return;
         }
         let aspect = f64::from(self.aspect);
         // Keep the derived width inside the accepted range too.
-        let min = (MIN_SIZE_CM * aspect).max(MIN_SIZE_CM);
-        let max = (MAX_SIZE_CM * aspect).min(MAX_SIZE_CM);
+        let min = (size.min * aspect).max(size.min);
+        let max = (size.max * aspect).min(size.max);
         let height = value.clamp(min, max);
-        self.height_cm = round_tenth(height) as f32;
-        self.width_cm = round_tenth(height / aspect) as f32;
+        self.height = size.length(height);
+        self.width = size.length(height / aspect);
     }
 }
 
-fn round_tenth(value: f64) -> f64 {
-    (value * 10.).round() / 10.
-}
-
-fn round_hundredth(value: f64) -> f64 {
-    (value * 100.).round() / 100.
+fn round(value: f64, decimals: u8) -> f64 {
+    let factor = 10f64.powi(i32::from(decimals));
+    (value * factor).round() / factor
 }
 
 /// One of the values edited in the settings view.
@@ -388,19 +505,26 @@ impl SettingField {
         .to_string()
     }
 
-    pub fn suffix(self) -> String {
+    /// How the field is edited, for the fields that are lengths.
+    fn length_spec(self, units: UnitSystem) -> Option<LengthSpec> {
         match self {
-            Self::Nails | Self::MinDistance | Self::Threads | Self::Decay | Self::Alpha => {
-                String::new()
-            }
-            Self::Radius | Self::ThreadWidth | Self::ResolutionWidth | Self::ResolutionHeight => {
-                t!("units.px").to_string()
-            }
-            Self::Width | Self::Height => t!("units.cm").to_string(),
+            Self::Radius => Some(LengthSpec::radius(units)),
+            Self::ThreadWidth => Some(LengthSpec::thread(units)),
+            Self::Width | Self::Height => Some(LengthSpec::size(units)),
+            _ => None,
         }
     }
 
-    pub fn decimals(self) -> u8 {
+    pub fn suffix(self, units: UnitSystem) -> String {
+        match self {
+            Self::ResolutionWidth | Self::ResolutionHeight => t!("units.px").to_string(),
+            _ => self
+                .length_spec(units)
+                .map_or_else(String::new, |spec| spec.unit.symbol()),
+        }
+    }
+
+    pub fn decimals(self, units: UnitSystem) -> u8 {
         match self {
             Self::Nails
             | Self::MinDistance
@@ -408,32 +532,31 @@ impl SettingField {
             | Self::ResolutionWidth
             | Self::ResolutionHeight => 0,
             Self::Decay | Self::Alpha => 2,
-            Self::Radius | Self::ThreadWidth | Self::Width | Self::Height => 1,
+            Self::Radius => LengthSpec::radius(units).decimals,
+            Self::ThreadWidth => LengthSpec::thread(units).decimals,
+            Self::Width | Self::Height => LengthSpec::size(units).decimals,
         }
     }
 
-    pub fn step(self) -> f64 {
-        match self {
-            Self::Nails
-            | Self::MinDistance
-            | Self::Threads
-            | Self::ResolutionWidth
-            | Self::ResolutionHeight => 1.,
-            Self::Decay | Self::Alpha => 0.01,
-            Self::Radius | Self::ThreadWidth | Self::Width | Self::Height => 0.1,
-        }
+    /// One unit of the last decimal shown.
+    pub fn step(self, units: UnitSystem) -> f64 {
+        10f64.powi(-i32::from(self.decimals(units)))
     }
 
     pub fn value(self, settings: &Settings) -> f64 {
+        let length = |length: Length| {
+            self.length_spec(settings.units)
+                .map_or(0., |spec| spec.value(length))
+        };
         match self {
             Self::Nails => settings.nail_count as f64,
             Self::MinDistance => settings.min_nail_distance as f64,
-            Self::Radius => f64::from(settings.nail_radius_px),
-            Self::ThreadWidth => f64::from(settings.thread_width_px),
+            Self::Radius => length(settings.nail_radius),
+            Self::ThreadWidth => length(settings.thread_width),
             Self::Threads => f64::from(settings.threads),
             Self::Decay => f64::from(settings.decay),
-            Self::Width => f64::from(settings.width_cm),
-            Self::Height => f64::from(settings.height_cm),
+            Self::Width => length(settings.width),
+            Self::Height => length(settings.height),
             Self::Alpha => f64::from(settings.alpha),
             Self::ResolutionWidth => settings.resolution().0 as f64,
             Self::ResolutionHeight => settings.resolution().1 as f64,
@@ -447,12 +570,11 @@ impl SettingField {
                 let max = (settings.nail_count.saturating_sub(1) / 2).max(1);
                 (1., max as f64)
             }
-            // A radius of zero builds point nails.
-            Self::Radius => (0., 8.),
-            Self::ThreadWidth => (0.1, 8.),
             Self::Threads => (1., 100_000.),
             Self::Decay | Self::Alpha => (0., 1.),
-            Self::Width | Self::Height => (MIN_SIZE_CM, MAX_SIZE_CM),
+            Self::Radius => LengthSpec::radius(settings.units).range(),
+            Self::ThreadWidth => LengthSpec::thread(settings.units).range(),
+            Self::Width | Self::Height => LengthSpec::size(settings.units).range(),
             Self::ResolutionWidth | Self::ResolutionHeight => {
                 let (min, max) = settings.pixel_range();
                 let aspect = f64::from(settings.aspect);
@@ -471,6 +593,10 @@ impl SettingField {
 mod tests {
     use super::*;
 
+    fn value(settings: &Settings, field: SettingField) -> f64 {
+        field.value(settings)
+    }
+
     #[test]
     fn lowering_the_nail_count_keeps_the_minimum_distance_valid() {
         let mut settings = Settings::default();
@@ -483,13 +609,13 @@ mod tests {
     fn values_are_clamped_and_rounded() {
         let mut settings = Settings::default();
         settings.apply(SettingField::Radius, 99.);
-        assert_eq!(settings.nail_radius_px, 8.);
+        assert_eq!(value(&settings, SettingField::Radius), 5.);
         settings.apply(SettingField::Radius, 0.04);
-        assert_eq!(settings.nail_radius_px, 0.);
+        assert!(settings.point_nails());
         settings.apply(SettingField::Radius, -1.);
-        assert_eq!(settings.nail_radius_px, 0.);
+        assert_eq!(value(&settings, SettingField::Radius), 0.);
         settings.apply(SettingField::ThreadWidth, 0.03);
-        assert_eq!(settings.thread_width_px, 0.1);
+        assert_eq!(value(&settings, SettingField::ThreadWidth), 0.05);
         settings.apply(SettingField::MinDistance, 0.);
         assert_eq!(settings.min_nail_distance, 1);
         settings.apply(SettingField::Decay, 9.);
@@ -507,8 +633,6 @@ mod tests {
             SettingField::Threads,
             SettingField::ThreadWidth,
             SettingField::Decay,
-            SettingField::Width,
-            SettingField::Height,
         ] {
             let mut changed = settings;
             changed.apply(field, field.value(&settings) + 5.);
@@ -523,6 +647,8 @@ mod tests {
             SettingField::Nails,
             SettingField::MinDistance,
             SettingField::Radius,
+            SettingField::Width,
+            SettingField::Height,
         ] {
             let mut changed = settings;
             changed.apply(field, field.value(&settings) + 1.);
@@ -547,6 +673,84 @@ mod tests {
     }
 
     #[test]
+    fn the_size_does_not_rebuild_point_nails() {
+        let mut settings = Settings::default();
+        settings.apply(SettingField::Radius, 0.);
+        let structural = settings.structural();
+        settings.apply(SettingField::Width, 80.);
+        assert_eq!(settings.structural(), structural);
+    }
+
+    #[test]
+    fn the_default_lengths_are_about_two_and_one_pixels() {
+        for units in [UnitSystem::Metric, UnitSystem::Imperial] {
+            let settings = Settings::new(units);
+            let radius = settings.nail_radius_px(1024, 1024);
+            let thread = settings.thread_width_px(1024, 1024);
+            assert!((radius - 2.1).abs() < 0.2, "{units:?}: {radius}");
+            assert!((thread - 1.).abs() < 0.1, "{units:?}: {thread}");
+        }
+    }
+
+    #[test]
+    fn pixels_follow_the_resolution_and_the_size_of_the_work() {
+        let mut settings = Settings::default();
+        let radius = settings.nail_radius_px(1024, 1024);
+        assert!((settings.nail_radius_px(2048, 2048) - 2. * radius).abs() < 1e-4);
+        settings.apply(SettingField::Width, 60.);
+        assert!((settings.nail_radius_px(1024, 1024) - radius / 2.).abs() < 1e-4);
+        // 0.6 mm on 600 mm drawn with 1024 pixels.
+        assert!((settings.nail_radius_px(1024, 1024) - 1.024).abs() < 1e-3);
+    }
+
+    #[test]
+    fn imperial_lengths_are_edited_in_inches() {
+        let units = UnitSystem::Imperial;
+        let mut settings = Settings::new(units);
+        assert_eq!(value(&settings, SettingField::Width), 12.);
+        assert_eq!(value(&settings, SettingField::Radius), 0.025);
+        assert_eq!(SettingField::Radius.decimals(units), 3);
+
+        for field in [SettingField::Radius, SettingField::ThreadWidth] {
+            settings.apply(field, 0.031);
+            assert_eq!(value(&settings, field), 0.031);
+        }
+
+        settings.set_ellipse_aspect(0.5);
+        settings.apply(SettingField::Width, 25.3);
+        assert_eq!(value(&settings, SettingField::Width), 25.3);
+        assert_eq!(value(&settings, SettingField::Height), 12.7);
+        settings.apply(SettingField::Height, 1000.);
+        assert_eq!(value(&settings, SettingField::Height), 200.);
+        assert_eq!(value(&settings, SettingField::Width), 400.);
+        settings.apply(SettingField::Width, 0.);
+        assert_eq!(value(&settings, SettingField::Height), 4.);
+    }
+
+    #[test]
+    fn every_typed_value_is_read_back() {
+        for units in [UnitSystem::Metric, UnitSystem::Imperial] {
+            let mut settings = Settings::new(units);
+            settings.lock_aspect = false;
+            for field in [
+                SettingField::Radius,
+                SettingField::ThreadWidth,
+                SettingField::Width,
+                SettingField::Height,
+            ] {
+                let (min, max) = field.range(&settings);
+                let step = field.step(units);
+                let steps = ((max - min) / step).round() as u32;
+                for index in 0..=steps.min(2000) {
+                    let typed = round(min + f64::from(index) * step, field.decimals(units));
+                    settings.apply(field, typed);
+                    assert_eq!(field.value(&settings), typed, "{units:?} {field:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn alpha_only_rebuilds_with_the_squared_error() {
         let mut settings = Settings::default();
         let structural = settings.structural();
@@ -564,8 +768,8 @@ mod tests {
     fn default_physical_size_matches_the_image_aspect() {
         let mut settings = Settings::default();
         settings.set_image_aspect(64, 32);
-        assert!((settings.width_cm - 30.).abs() < 1e-4);
-        assert!((settings.height_cm - 15.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Width) - 30.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Height) - 15.).abs() < 1e-4);
         assert!((settings.aspect() - 0.5).abs() < 1e-4);
     }
 
@@ -575,12 +779,12 @@ mod tests {
         settings.set_ellipse_aspect(0.5);
 
         settings.apply(SettingField::Width, 60.);
-        assert!((settings.width_cm - 60.).abs() < 1e-4);
-        assert!((settings.height_cm - 30.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Width) - 60.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Height) - 30.).abs() < 1e-4);
 
         settings.apply(SettingField::Height, 20.);
-        assert!((settings.width_cm - 40.).abs() < 1e-4);
-        assert!((settings.height_cm - 20.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Width) - 40.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Height) - 20.).abs() < 1e-4);
     }
 
     #[test]
@@ -590,18 +794,18 @@ mod tests {
         settings.lock_aspect = false;
 
         settings.apply(SettingField::Height, 30.);
-        assert!((settings.width_cm - 30.).abs() < 1e-4);
-        assert!((settings.height_cm - 30.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Width) - 30.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Height) - 30.).abs() < 1e-4);
         assert!((settings.aspect() - 1.).abs() < 1e-4);
 
         settings.apply(SettingField::Width, 60.);
-        assert!((settings.height_cm - 30.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Height) - 30.).abs() < 1e-4);
         assert!((settings.aspect() - 0.5).abs() < 1e-4);
 
         // The range does not depend on the aspect any more.
         settings.apply(SettingField::Width, 1000.);
-        assert!((settings.width_cm - 1000.).abs() < 1e-4);
-        assert!((settings.height_cm - 30.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Width) - 1000.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Height) - 30.).abs() < 1e-4);
     }
 
     #[test]
@@ -627,12 +831,12 @@ mod tests {
         settings.apply(SettingField::Height, 60.);
         // The ellipse could only take 1.5: the width (kept) stays.
         settings.set_aspect_keeping(Axis::Horizontal, 1.5);
-        assert!((settings.width_cm - 30.).abs() < 1e-4);
-        assert!((settings.height_cm - 45.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Width) - 30.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Height) - 45.).abs() < 1e-4);
 
         settings.set_aspect_keeping(Axis::Vertical, 0.5);
-        assert!((settings.height_cm - 45.).abs() < 1e-4);
-        assert!((settings.width_cm - 90.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Height) - 45.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Width) - 90.).abs() < 1e-4);
         assert!((settings.aspect() - 0.5).abs() < 1e-4);
     }
 
@@ -693,8 +897,8 @@ mod tests {
         let mut settings = Settings::default();
         settings.set_ellipse_aspect(0.5);
         settings.set_ellipse_aspect(0.75);
-        assert!((settings.width_cm - 30.).abs() < 1e-4);
-        assert!((settings.height_cm - 22.5).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Width) - 30.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Height) - 22.5).abs() < 1e-4);
     }
 
     #[test]
@@ -703,11 +907,11 @@ mod tests {
         settings.set_ellipse_aspect(2.);
 
         settings.apply(SettingField::Width, 1000.);
-        assert!((settings.width_cm - 500.).abs() < 1e-4);
-        assert!((settings.height_cm - 1000.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Width) - 500.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Height) - 1000.).abs() < 1e-4);
 
         settings.apply(SettingField::Height, 1000.);
-        assert!((settings.width_cm - 500.).abs() < 1e-4);
-        assert!((settings.height_cm - 1000.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Width) - 500.).abs() < 1e-4);
+        assert!((value(&settings, SettingField::Height) - 1000.).abs() < 1e-4);
     }
 }

@@ -16,6 +16,7 @@ mod import;
 mod memory;
 mod raster;
 mod ui;
+mod units;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -48,6 +49,7 @@ fn run() {
         // produced, and the locale has to be set before the first render.
         let config = config::Config::load();
         i18n::init(&config);
+        units::init(&config);
 
         let restore_bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
         let view = cx.new(|cx| app::AppView::new(config, cx));
