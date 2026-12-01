@@ -72,6 +72,9 @@
   aspect keeps the total. The prepared image is identified by its crop and its
   resolution, and the memory estimate before Start counts the resolution and
   the live preview canvas.
+- `string_art_gpui`: the live preview is rasterized at a fixed 1024² pixels
+  with the aspect of the work, whatever the computation resolution; lines and
+  thread width are scaled from computation pixels to the raster.
 - `string_art_gpui`: a nail radius of zero builds point nails (one straight
   segment per pair of nails instead of four tangents), with a board and a line
   cache four times smaller.

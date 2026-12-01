@@ -10,7 +10,7 @@ use crate::memory;
 use crate::ui;
 
 use super::Workspace;
-use crate::raster::{Canvas, RASTER_SCALE};
+use crate::raster::Canvas;
 
 use super::prepare::computation_bytes;
 
@@ -229,7 +229,7 @@ impl Workspace {
     fn memory_shortfall(&self) -> Option<usize> {
         let (width, height) = self.settings.resolution();
         let needed = computation_bytes(&self.settings, self.settings.pixels())?
-            .checked_add(Canvas::bytes(width, height, RASTER_SCALE))?;
+            .checked_add(Canvas::bytes(width, height))?;
         (needed > memory::limit()).then_some(needed)
     }
 

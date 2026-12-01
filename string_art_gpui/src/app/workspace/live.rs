@@ -19,7 +19,7 @@ use rust_i18n::t;
 use crate::app::settings::Settings;
 use crate::i18n;
 use crate::memory;
-use crate::raster::{Canvas, RASTER_SCALE, Rgb};
+use crate::raster::{Canvas, Rgb};
 use crate::ui;
 
 use super::prepare::PreparedComputation;
@@ -123,7 +123,7 @@ impl ComputationTab {
         let thickness = self.settings.thread_width_px * computation.image_scale();
         let total = computation.len();
         let out_of_memory = || {
-            let needed = Canvas::bytes(rect.width, rect.height, RASTER_SCALE) + Run::bytes(total);
+            let needed = Canvas::bytes(rect.width, rect.height) + Run::bytes(total);
             ComputationState::Failed(
                 t!(
                     "computation.error.memory",
@@ -134,7 +134,7 @@ impl ComputationTab {
             )
         };
 
-        let Some(canvas) = Canvas::try_new(rect.width, rect.height, RASTER_SCALE) else {
+        let Some(canvas) = Canvas::try_new(rect.width, rect.height) else {
             self.state = out_of_memory();
             return;
         };

@@ -18,8 +18,10 @@ use string_art::geometry::Segment;
 
 use crate::memory::{self, Lease};
 
-/// Raster pixels per computation pixel.
-pub(crate) const RASTER_SCALE: f32 = 1.;
+/// Total pixels of the raster, whatever the resolution of the computation.
+/// The raster keeps the aspect of the computation; only the amount of pixels
+/// is fixed.
+pub(crate) const RASTER_PIXELS: usize = 1024 * 1024;
 
 /// Coverage from which a pixel is considered opaque: nothing drawn after it
 /// would be visible.
@@ -40,25 +42,42 @@ pub(crate) struct Canvas {
 }
 
 impl Canvas {
+    /// Factor from computation pixels to raster pixels that brings a
+    /// computation of `width` × `height` pixels to [`RASTER_PIXELS`].
+    fn scale(width: usize, height: usize) -> f32 {
+        let pixels = (width.max(1) as f64) * (height.max(1) as f64);
+        (RASTER_PIXELS as f64 / pixels).sqrt() as f32
+    }
+
     /// Raster size for a computation of `width` × `height` pixels.
     fn size(width: usize, height: usize, scale: f32) -> (usize, usize) {
         let side = |value: usize| ((value as f32 * scale).round() as usize).max(1);
         (side(width), side(height))
     }
 
-    /// Bytes the canvas holds: the accumulation buffer and one published
-    /// image.
-    pub(crate) fn bytes(width: usize, height: usize, scale: f32) -> usize {
+    /// Bytes the canvas holds for a computation of `width` × `height`
+    /// pixels: the accumulation buffer and one published image.
+    pub(crate) fn bytes(width: usize, height: usize) -> usize {
+        Self::bytes_with_scale(width, height, Self::scale(width, height))
+    }
+
+    fn bytes_with_scale(width: usize, height: usize, scale: f32) -> usize {
         let (width, height) = Self::size(width, height, scale);
         width
             .saturating_mul(height)
             .saturating_mul(size_of::<[f32; 4]>() + 4)
     }
 
-    /// An empty canvas for a computation of `width` × `height` pixels, or
-    /// `None` if it does not fit in the memory budget.
-    pub(crate) fn try_new(width: usize, height: usize, scale: f32) -> Option<Self> {
-        let lease = memory::try_lease(Self::bytes(width, height, scale))?;
+    /// An empty canvas of about [`RASTER_PIXELS`] for a computation of
+    /// `width` × `height` pixels, or `None` if it does not fit in the memory
+    /// budget.
+    pub(crate) fn try_new(width: usize, height: usize) -> Option<Self> {
+        Self::with_scale(width, height, Self::scale(width, height))
+    }
+
+    /// An empty canvas of `scale` raster pixels per computation pixel.
+    fn with_scale(width: usize, height: usize, scale: f32) -> Option<Self> {
+        let lease = memory::try_lease(Self::bytes_with_scale(width, height, scale))?;
         let (width, height) = Self::size(width, height, scale);
         let len = width * height;
         let mut pixels = Vec::new();
@@ -217,7 +236,33 @@ mod tests {
     }
 
     fn canvas(width: usize, height: usize) -> Canvas {
-        Canvas::try_new(width, height, 1.).unwrap()
+        Canvas::with_scale(width, height, 1.).unwrap()
+    }
+
+    #[test]
+    fn the_raster_has_a_fixed_amount_of_pixels() {
+        for side in [256, 1024, 2048] {
+            let canvas = Canvas::try_new(side, side).unwrap();
+            assert_eq!((canvas.width, canvas.height), (1024, 1024), "side {side}");
+        }
+    }
+
+    #[test]
+    fn the_raster_keeps_the_aspect_of_the_computation() {
+        let canvas = Canvas::try_new(2000, 1000).unwrap();
+        assert_eq!((canvas.width, canvas.height), (1448, 724));
+        let pixels = (canvas.width * canvas.height) as f32;
+        assert!((pixels / RASTER_PIXELS as f32 - 1.).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_line_is_scaled_with_the_raster() {
+        let mut canvas = Canvas::try_new(256, 256).unwrap();
+        canvas.draw_under(&segment(0., 100.3, 256., 100.3), [0.; 3], 0.5);
+        for x in [0, 500, 1023] {
+            let column: f32 = (0..1024).map(|y| alpha(&canvas, x, y)).sum();
+            assert!((column - 2.).abs() < 1e-3, "column {x}: {column}");
+        }
     }
 
     fn alpha(canvas: &Canvas, x: usize, y: usize) -> f32 {
