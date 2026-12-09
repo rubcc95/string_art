@@ -5,7 +5,8 @@ use std::convert::Infallible;
 use string_art::board::{Board, IntoBoard};
 use string_art::geometry::Rect;
 use string_art::nails::{Anchor, Circular, circular::Direction};
-use string_art::walk::{Cached, Clip, Walk};
+use string_art::Walk;
+use string_art::walk::{Cached, Clip};
 use string_art::{Computation, Decay, Ellipse, Executor, Frac, Mean, Monocolor, Work};
 
 /// Minimal single-threaded backend, so the test does not need `string_art_serial`.

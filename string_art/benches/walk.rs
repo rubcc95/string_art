@@ -46,8 +46,11 @@ use std::time::Instant;
 use string_art::board::{Board, IntoBoard};
 use string_art::geometry::{Rect, Segment};
 use string_art::nails::Circular;
-use string_art::walk::{Cached, Clip, Walk};
 use string_art::{Criterion, Decay, Ellipse, Frac, Scalar, SquaredError, SquaredErrorAlpha};
+use string_art::{
+    Walk,
+    walk::{Cached, Clip},
+};
 
 type Seg = Segment<f32>;
 type BenchBoard = <Ellipse<Circular> as IntoBoard>::Board;

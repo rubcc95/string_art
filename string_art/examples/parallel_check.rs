@@ -15,8 +15,7 @@ use string_art::computation::ComputationExecutor;
 use string_art::geometry::Rect;
 use string_art::nails::{self, circular::Direction};
 use string_art::*;
-use string_art_serial::SerialExec;
-use string_art_threads::ThreadsExec;
+use string_art::{SerialExec, ThreadsExec};
 
 const SIZE: u32 = 256;
 const NAILS: usize = 64;

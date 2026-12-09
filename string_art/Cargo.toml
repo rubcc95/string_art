@@ -55,18 +55,15 @@ mean = ["dep:string_art_mean"]
 nail-circular = ["dep:string_art_nail_circular"]
 nail-point = ["dep:string_art_nail_point"]
 serde = ["string_art_core/serde"]
-serial = ["string_art_serial"]
+serial = ["dep:string_art_serial"]
 squared-error = ["dep:string_art_squared_error"]
-threads = ["string_art_threads"]
-
-[dev-dependencies]
-string_art_serial = { workspace = true }
-string_art_threads = { workspace = true }
+threads = ["dep:string_art_threads"]
 
 [[example]]
 name = "parallel_check"
-required-features = ["image"]
+required-features = ["image", "serial", "threads"]
 
 [[bench]]
 name = "walk"
 harness = false
+required-features = ["clip", "cached", "squared-error"]

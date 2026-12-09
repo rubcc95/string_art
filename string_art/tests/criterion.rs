@@ -8,7 +8,8 @@ use string_art::computation::Pipeline;
 use string_art::criterion::reduction;
 use string_art::geometry::Rect;
 use string_art::nails::{Anchor, Circular, circular::Direction};
-use string_art::walk::{CacheTooLarge, Cached, Clip, Walk};
+use string_art::Walk;
+use string_art::walk::{CacheTooLarge, Cached, Clip};
 use string_art::*;
 
 /// Minimal single-threaded backend: one batch holds every candidate.
