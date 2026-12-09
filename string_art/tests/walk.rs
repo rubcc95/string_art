@@ -7,7 +7,7 @@ use string_art::geometry::Rect;
 use string_art::nails::{Anchor, Circular, circular::Direction};
 use string_art::Walk;
 use string_art::walk::{Cached, Clip};
-use string_art::{Computation, Decay, Ellipse, Executor, Frac, Mean, Monocolor, Work};
+use string_art::{Computation, Decay, Ellipse, Executor, Frac, Mean, Monochrome, Work};
 
 /// Minimal single-threaded backend, so the test does not need `string_art_serial`.
 #[derive(Clone, Copy)]
@@ -153,8 +153,8 @@ fn cached_computation_matches_clip() {
     let decay = Decay::Flat(Frac::from_num(0.2));
 
     let pipeline =
-        || -> Monocolor<Anchor<Direction>> { Monocolor::new(Anchor::default(), weights(), STEPS) };
-    let trace = |steps: Vec<string_art::computation::Step<Monocolor<Anchor<Direction>>>>| {
+        || -> Monochrome<Anchor<Direction>> { Monochrome::new(Anchor::default(), weights(), STEPS) };
+    let trace = |steps: Vec<string_art::computation::Step<Monochrome<Anchor<Direction>>>>| {
         steps
             .into_iter()
             .map(|step| {

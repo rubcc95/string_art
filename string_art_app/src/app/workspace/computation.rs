@@ -21,7 +21,7 @@ use std::fmt::Display;
 use std::marker::PhantomData;
 
 use string_art::{
-    Board, Criterion, Decay, Monocolor, Walk,
+    Board, Criterion, Decay, Monochrome, Walk,
     computation::{ComputationExecutor, StepError},
     geometry::{Rect, Segment},
     nails::{self, Anchor},
@@ -30,7 +30,7 @@ use string_art::{
 use crate::exec::GpuiExec;
 
 /// The pipeline of a computation of the app, for nails linked by `L`.
-pub(crate) type Pipe<L> = Monocolor<Anchor<L>>;
+pub(crate) type Pipe<L> = Monochrome<Anchor<L>>;
 
 /// One thread of the work, with the types of its computation reduced to
 /// indices.
@@ -200,7 +200,7 @@ mod tests {
         Segment::new(Point { x: 1., y: 2. }, Point { x: 3., y: 4. })
     }
 
-    /// The color index of a `Monocolor` step: its only item.
+    /// The color index of a `Monochrome` step: its only item.
     fn color<L: Clone + Default>() -> <Pipe<L> as Iterator>::Item {
         Pipe::<L>::new(Anchor::default(), Vec::new(), 1)
             .next()

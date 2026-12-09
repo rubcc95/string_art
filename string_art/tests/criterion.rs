@@ -33,7 +33,7 @@ const NAILS: usize = 32;
 const MIN_DISTANCE: usize = 2;
 const STEPS: u32 = 60;
 
-type Pipe = Monocolor<Anchor<Direction>>;
+type Pipe = Monochrome<Anchor<Direction>>;
 type TestBoard = <Ellipse<Circular> as IntoBoard>::Board;
 
 fn ellipse() -> Ellipse<Circular> {
@@ -59,7 +59,7 @@ fn weights() -> Vec<Frac> {
 }
 
 fn pipeline() -> Pipe {
-    Monocolor::new(Anchor::default(), weights(), STEPS)
+    Monochrome::new(Anchor::default(), weights(), STEPS)
 }
 
 fn rect() -> Rect<usize> {

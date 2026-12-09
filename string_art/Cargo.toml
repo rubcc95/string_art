@@ -27,7 +27,7 @@ string_art_clip = { workspace = true, optional = true }
 string_art_cached = { workspace = true, optional = true }
 string_art_mean = { workspace = true, optional = true }
 string_art_squared_error = { workspace = true, optional = true }
-string_art_monocolor = { workspace = true, optional = true }
+string_art_monochrome = { workspace = true, optional = true }
 string_art_serial = { workspace = true, optional = true }
 string_art_threads = { workspace = true, optional = true }
 
@@ -43,14 +43,14 @@ default = [
     "nail-circular",
     "clip",
     "mean",
-    "monocolor",
+    "monochrome",
     "threads",
 ]
 cached = ["dep:string_art_cached"]
 clip = ["dep:string_art_clip"]
 ellipse = ["dep:string_art_ellipse"]
-image = ["dep:image", "string_art_color/image", "string_art_monocolor?/image"]
-monocolor = ["dep:string_art_monocolor"]
+image = ["dep:image", "string_art_color/image", "string_art_monochrome?/image"]
+monochrome = ["dep:string_art_monochrome"]
 mean = ["dep:string_art_mean"]
 nail-circular = ["dep:string_art_nail_circular"]
 nail-point = ["dep:string_art_nail_point"]

@@ -5080,7 +5080,7 @@ dependencies = [
  "string_art_core",
  "string_art_ellipse",
  "string_art_mean",
- "string_art_monocolor",
+ "string_art_monochrome",
  "string_art_nail_circular",
  "string_art_nail_point",
  "string_art_serial",
@@ -5198,7 +5198,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "string_art_monocolor"
+name = "string_art_monochrome"
 version = "0.2.0-alpha.1"
 dependencies = [
  "image",

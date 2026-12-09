@@ -37,10 +37,10 @@ fn test_image(size: u32) -> image::RgbImage {
 /// Runs `steps` steps and returns the trace, so both backends can be compared.
 fn run<X>(par: X) -> Vec<(usize, u8, f32, f32)>
 where
-    X: ComputationExecutor<BenchBoard, Monocolor<nails::Anchor<Direction>>, Mean, Clip>,
+    X: ComputationExecutor<BenchBoard, Monochrome<nails::Anchor<Direction>>, Mean, Clip>,
 {
     let image = test_image(SIZE);
-    let monocolor: Monocolor<nails::Anchor<Direction>> = Monocolor::from_image(&image, STEPS);
+    let monochrome: Monochrome<nails::Anchor<Direction>> = Monochrome::from_image(&image, STEPS);
     let board = Ellipse::new(
         Rect::new(SIZE as f32, SIZE as f32),
         nails::Circular(0.1),
@@ -52,7 +52,7 @@ where
 
     let computation = Computation::new(
         par,
-        monocolor,
+        monochrome,
         board,
         rect,
         Decay::Flat(Frac::from_num(0.2)),

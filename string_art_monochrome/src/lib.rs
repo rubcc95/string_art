@@ -4,12 +4,12 @@ use string_art_color::Color;
 use string_art_core::computation::{ColorMap, Pipeline};
 use string_art_core::{Frac, frac_from_u8};
 
-pub struct Monocolor<A> {
+pub struct Monochrome<A> {
     map: ColorMap<A, Black>,
     threads: u32,
 }
 
-impl<A> Monocolor<A> {
+impl<A> Monochrome<A> {
     pub fn weights(&self) -> &[Frac] {
         &self.map.weights
     }
@@ -62,7 +62,7 @@ fn weight_of<P: image::Pixel<Subpixel = u8>>(mut pixel: P) -> Frac {
     frac_from_u8(luma)
 }
 
-impl<A: Default> Monocolor<A> {
+impl<A: Default> Monochrome<A> {
     #[inline]
     pub fn new(anchor: A, weights: Vec<Frac>, threads: u32) -> Self {
         Self {
@@ -117,26 +117,26 @@ impl core::fmt::Display for Black {
 }
 
 #[derive(Clone, Copy)]
-pub struct MonocolorIndex;
+pub struct MonochromeIndex;
 
-impl Into<usize> for MonocolorIndex {
+impl Into<usize> for MonochromeIndex {
     fn into(self) -> usize {
         0
     }
 }
 
-impl std::fmt::Display for MonocolorIndex {
+impl std::fmt::Display for MonochromeIndex {
     fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         Ok(())
     }
 }
 
-impl<A> Iterator for Monocolor<A> {
-    type Item = MonocolorIndex;
+impl<A> Iterator for Monochrome<A> {
+    type Item = MonochromeIndex;
     fn next(&mut self) -> Option<Self::Item> {
         self.threads.checked_sub(1).map(|val| {
             self.threads = val;
-            MonocolorIndex
+            MonochromeIndex
         })
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -145,17 +145,17 @@ impl<A> Iterator for Monocolor<A> {
     }
 }
 
-impl<A> FusedIterator for Monocolor<A> {}
-impl<A> ExactSizeIterator for Monocolor<A> {
+impl<A> FusedIterator for Monochrome<A> {}
+impl<A> ExactSizeIterator for Monochrome<A> {
     fn len(&self) -> usize {
         self.threads as usize
     }
 }
 
-impl<A: Clone> Pipeline for Monocolor<A> {
+impl<A: Clone> Pipeline for Monochrome<A> {
     type Anchor = A;
     type Color = Black;
-    type Index = MonocolorIndex;
+    type Index = MonochromeIndex;
 
     fn color_map(&self, _: &Self::Index) -> &ColorMap<A, Black> {
         &self.map
@@ -180,8 +180,8 @@ mod tests {
         let image = image::RgbaImage::from_fn(7, 5, |x, y| {
             image::Rgba([(x * 37) as u8, (y * 51) as u8, (x * y * 13) as u8, 200])
         });
-        let weights = Monocolor::<()>::weights_from_image(&image);
-        let try_weights = Monocolor::<()>::try_weights_from_image(&image).unwrap();
+        let weights = Monochrome::<()>::weights_from_image(&image);
+        let try_weights = Monochrome::<()>::try_weights_from_image(&image).unwrap();
         assert_eq!(weights, try_weights);
         assert_eq!(try_weights.capacity(), 7 * 5);
     }

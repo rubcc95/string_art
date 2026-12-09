@@ -36,7 +36,7 @@
 - `Parallel::map`: non-blocking way to distribute work. By default it delegates
   to `for_each`, so backends that can block pay nothing.
 - `string_art`: `Ellipse::estimated_bytes`, the memory a board needs, computed
-  before building it; `Monocolor::try_weights_from_image`, the fallible variant
+  before building it; `Monochrome::try_weights_from_image`, the fallible variant
   of `weights_from_image`; and `ellipse::Error::OutOfMemory`.
 - `string_art_app`: global memory budget (`memory`). Boards, prepared images
   and imported images lease their size before allocating and the lease is only

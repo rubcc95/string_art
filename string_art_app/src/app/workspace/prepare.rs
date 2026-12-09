@@ -29,7 +29,7 @@ use gpui::BackgroundExecutor;
 use image::{GenericImageView, Luma, Pixel as _, Rgba, RgbaImage, imageops};
 use rust_i18n::t;
 use string_art::{
-    Cached, Clip, Color, Criterion, Decay, Ellipse, Frac, Mean, Monocolor, SquaredError,
+    Cached, Clip, Color, Criterion, Decay, Ellipse, Frac, Mean, Monochrome, SquaredError,
     SquaredErrorAlpha, Walk,
     board::IntoBoard,
     computation::{ComputationError, ComputationExecutor, Pipeline},
@@ -182,7 +182,7 @@ pub(crate) fn prepare_image(
     // filter (see the tests).
     let cropped = imageops::crop_imm(rgba, x, y, width, height);
     let luma = imageops::thumbnail(&LumaView(&*cropped), out_width, out_height);
-    let weights = Monocolor::<Anchor<Direction>>::try_weights_from_image(&luma)
+    let weights = Monochrome::<Anchor<Direction>>::try_weights_from_image(&luma)
         .map_err(|_| out_of_memory(peak))?;
     drop(luma);
     lease.shrink_to(weights.len() * size_of::<Frac>());
@@ -316,7 +316,7 @@ where
     weights.extend_from_slice(&image.weights);
 
     let rect = Rect::new(image.height, image.width);
-    let pipeline: Pipe<N::Link> = Monocolor::new(Anchor::default(), weights, settings.threads);
+    let pipeline: Pipe<N::Link> = Monochrome::new(Anchor::default(), weights, settings.threads);
     let colors = pipeline
         .color_maps()
         .iter()
@@ -969,7 +969,7 @@ mod tests {
     /// then the inverted luma of every pixel).
     fn triangle_weights(rgba: &RgbaImage, width: u32, height: u32) -> Vec<Frac> {
         let resized = imageops::resize(rgba, width, height, imageops::FilterType::Triangle);
-        Monocolor::<Anchor<Direction>>::weights_from_image(&resized)
+        Monochrome::<Anchor<Direction>>::weights_from_image(&resized)
     }
 
     fn mean_abs_diff(a: &[Frac], b: &[Frac]) -> f64 {

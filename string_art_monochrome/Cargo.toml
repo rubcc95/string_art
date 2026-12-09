@@ -1,5 +1,5 @@
 [package]
-name = "string_art_monocolor"
+name = "string_art_monochrome"
 description = "Single-color pipeline for string_art."
 version.workspace = true
 edition.workspace = true

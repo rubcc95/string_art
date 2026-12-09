@@ -13,7 +13,7 @@ members = [
     "string_art_mean",
     "string_art_squared_error",
     "string_art_ellipse",
-    "string_art_monocolor",
+    "string_art_monochrome",
     "string_art_executor",
     "string_art_serial",
     "string_art_threads",
@@ -49,7 +49,7 @@ string_art_cached = { version = "0.2.0-alpha.1", path = "string_art_cached" }
 string_art_mean = { version = "0.2.0-alpha.1", path = "string_art_mean" }
 string_art_squared_error = { version = "0.2.0-alpha.1", path = "string_art_squared_error" }
 string_art_ellipse = { version = "0.2.0-alpha.1", path = "string_art_ellipse" }
-string_art_monocolor = { version = "0.2.0-alpha.1", path = "string_art_monocolor" }
+string_art_monochrome = { version = "0.2.0-alpha.1", path = "string_art_monochrome" }
 string_art_executor = { version = "0.2.0-alpha.1", path = "string_art_executor", default-features = false }
 string_art_geometry = { version = "0.2.0-alpha.1", path = "string_art_geometry", default-features = false }
 string_art_grid = { version = "0.2.0-alpha.1", path = "string_art_grid" }
