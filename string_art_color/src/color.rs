@@ -58,10 +58,10 @@ impl<T: Copy> Color for image::Rgb<T> {
     }
 
     fn g(&self) -> T {
-        self.0[0]
+        self.0[1]
     }
 
     fn b(&self) -> T {
-        self.0[0]
+        self.0[2]
     }
 }
