@@ -38,7 +38,7 @@ fn test_image(size: u32) -> image::RgbImage {
 /// Runs `steps` steps and returns the trace, so both backends can be compared.
 fn run<X>(par: X) -> Vec<(usize, u8, f32, f32)>
 where
-    X: ComputationExecutor<BenchBoard, Monocolor<nails::Anchor<Direction>>, Clip>,
+    X: ComputationExecutor<BenchBoard, Monocolor<nails::Anchor<Direction>>, Mean, Clip>,
 {
     let image = test_image(SIZE);
     let monocolor: Monocolor<nails::Anchor<Direction>> = Monocolor::from_image(&image, STEPS);
@@ -57,6 +57,8 @@ where
         board,
         rect,
         Decay::Flat(Frac::from_num(0.2)),
+        Mean,
+        |_| Ok::<_, std::convert::Infallible>(Clip::new(rect)),
     )
     .expect("the color map does not match the area");
 

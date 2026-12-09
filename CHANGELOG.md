@@ -24,13 +24,13 @@
 - `string_art`: the `clip` and `cached` cargo features, both enabled by default.
   Disabling one removes its walker; disabling both leaves only `PixelWalk` so a
   consumer can plug its own implementation without paying for the built-ins.
-- `string_art_gpui`: English, Spanish, French, Portuguese, Italian, German,
+- `string_art_app`: English, Spanish, French, Portuguese, Italian, German,
   Catalan, Galician and Basque UI. The language follows the system by default
   and can be forced with the new `config.json` (`STRING_ART_LANG` overrides it
   on native builds).
-- `string_art_gpui`: locale-aware number formatting and parsing through ICU4X,
+- `string_art_app`: locale-aware number formatting and parsing through ICU4X,
   including decimal separators, grouping and plural forms.
-- `string_art_gpui`: `GpuiExec` backend that distributes the sweep over the
+- `string_art_app`: `GpuiExec` backend that distributes the sweep over the
   multithreaded pool of `gpui_web` (the dispatcher's `wasm_thread` threads), plus a
   non-blocking `map` on `Parallel` for backends that cannot wait.
 - `Parallel::map`: non-blocking way to distribute work. By default it delegates
@@ -38,12 +38,12 @@
 - `string_art`: `Ellipse::estimated_bytes`, the memory a board needs, computed
   before building it; `Monocolor::try_weights_from_image`, the fallible variant
   of `weights_from_image`; and `ellipse::Error::OutOfMemory`.
-- `string_art_gpui`: global memory budget (`memory`). Boards, prepared images
+- `string_art_app`: global memory budget (`memory`). Boards, prepared images
   and imported images lease their size before allocating and the lease is only
   granted under a limit (640 MB on wasm), so a large build cannot leave the
   rest of the app without memory. Settings that can never fit show a warning
   and disable Start.
-- `string_art_gpui`: `guard`, which keeps a panic in background work from
+- `string_art_app`: `guard`, which keeps a panic in background work from
   leaving anyone waiting for it. With unwind (native) the panic becomes an
   error; with abort (wasm) the panic hook releases the waiters before the
   thread dies, the preparation loop is restarted and the import does not stay
@@ -56,41 +56,41 @@
   only on the chosen line, so their search loop costs the same as the mean's.
   New constructors: `Computation::with_criterion` and
   `with_criterion_with_cancel`; the existing ones keep using `Mean`.
-- `string_art_gpui`: "Advanced" section in the settings, collapsed by default,
+- `string_art_app`: "Advanced" section in the settings, collapsed by default,
   with cached mode, the selection criterion (mean or squared error) and the
   length exponent α of the squared error. Changing them rebuilds the prepared
   computation in the background. The line cache is leased once the board is
   built; if it does not fit, the tab reports it.
-- `string_art_gpui`: lock between the width and the height of the work. Locked,
+- `string_art_app`: lock between the width and the height of the work. Locked,
   editing one keeps the proportion of the ellipse; unlocked, it changes the
   proportion and the ellipse follows along the edited dimension, or along the
   other one when it does not fit in the image. Drags of the slider request the
   prepared image on release.
-- `string_art_gpui`: computation resolution in the advanced settings, as a
+- `string_art_app`: computation resolution in the advanced settings, as a
   width and a height linked to the aspect of the work. It sets the total
   pixels of the prepared image (1024² by default, up to 4096²); changing the
   aspect keeps the total. The prepared image is identified by its crop and its
   resolution, and the memory estimate before Start counts the resolution and
   the live preview canvas.
-- `string_art_gpui`: the live preview is rasterized at a fixed 1024² pixels
+- `string_art_app`: the live preview is rasterized at a fixed 1024² pixels
   with the aspect of the work, whatever the computation resolution; lines and
   thread width are scaled from computation pixels to the raster.
-- `string_art_gpui`: a nail radius of zero builds point nails (one straight
+- `string_art_app`: a nail radius of zero builds point nails (one straight
   segment per pair of nails instead of four tangents), with a board and a line
   cache four times smaller.
-- `string_art_gpui`: the nail radius and the thread width are physical lengths,
+- `string_art_app`: the nail radius and the thread width are physical lengths,
   no longer pixels. They are turned into pixels from the size of the work, so
   neither the imported image nor the computation resolution changes how they
   look. With circular nails, changing the size of the work rebuilds the
   computation. Lengths are `uom` quantities.
-- `string_art_gpui`: metric or imperial units, taken from the `-u-ms-` or
+- `string_art_app`: metric or imperial units, taken from the `-u-ms-` or
   `-u-rg-` extension of the language tag, the measurement setting of the
   system, or the country (time zone on the web), metric otherwise.
-- `string_art_gpui`: each step leaves the computation as a `Line` of indices
+- `string_art_app`: each step leaves the computation as a `Line` of indices
   (nail, link, color) next to its segment, no larger than the typed core step,
   and a `LineLegend` says what those indices mean. Both are kept for the
   export of the result.
-- `string_art_gpui`: computations run behind an object-safe `Computation`
+- `string_art_app`: computations run behind an object-safe `Computation`
   trait, implemented for every core `Computation` with the app's pipeline, so
   each walker and criterion keeps its monomorphized search loop.
 - `string_art`: `PixelWalk::sum` (total and pixel count, for the search loop)
@@ -104,7 +104,7 @@
   geometry rasterizer directly and `Cached` reads a precomputed index list.
 - `string_art`: `Rect::get_pixel_indexes_in_segment` and `Segment::bresenham`
   were removed in favour of `Rect::for_each_pixel_index_in_segment`.
-- `string_art_gpui` now requires Rust 1.88 because of ICU4X. The publishable
+- `string_art_app` now requires Rust 1.88 because of ICU4X. The publishable
   core crates keep the workspace MSRV of 1.85.
 - `string_art` is no longer generic over the numeric type: it uses 64-bit
   fixed point (`U0F32` for each pixel's energy, `U32F32` for the accumulator).
@@ -121,15 +121,15 @@
 - `string_art`: every large allocation of `Ellipse` and `Cached` uses
   `try_reserve`: running out of memory is an error instead of an abort (which
   on wasm killed the thread and left the caller waiting forever).
-- `string_art_gpui`: `GpuiExec::for_each` lets the caller take part in the
+- `string_art_app`: `GpuiExec::for_each` lets the caller take part in the
   work. Helpers claim batches from a shared counter, so when no pool thread is
   free the caller runs every batch itself instead of deadlocking. A panicking
   batch poisons the executor (`GpuiExec::is_poisoned`); each computation gets
   its own through `GpuiExec::fresh`.
-- `string_art_gpui`: the prepared image is rescaled with an area average
+- `string_art_app`: the prepared image is rescaled with an area average
   (`imageops::thumbnail`) over the luma of a view of the crop. It no longer
   copies the crop nor allocates the f32 RGBA intermediate of `resize`.
-- `string_art_gpui`: the import checks the dimensions and leases the memory
+- `string_art_app`: the import checks the dimensions and leases the memory
   from the image header, before decoding, and downscales before rotating and
   converting to RGBA.
 
@@ -138,7 +138,7 @@
   `Rect::for_each_pixel_index_in_segment`.
 - The build scaffolding for Android/Termux: the `clippy-driver` wrapper,
   the `.harness` `TMPDIR` and the rest of the `lint.sh` patches.
-- The `gpui` feature of `string_art_gpui`: gpui is no longer optional.
+- The `gpui` feature of `string_art_app`: gpui is no longer optional.
 - `string_art_math`: nobody uses it anymore.
 - The entire Dioxus GUI: `string_art_gui`, `string_art_gui_common`,
   `string_art_gui_web_worker`, `string_art_gui_web_worker_registrar` and `xtask`.

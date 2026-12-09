@@ -1,11 +1,12 @@
 //! `Clip` and `Cached` must visit the same pixels and produce the same steps.
 #![cfg(all(feature = "clip", feature = "cached"))]
 
+use std::convert::Infallible;
 use string_art::board::{Board, IntoBoard};
 use string_art::geometry::Rect;
 use string_art::nails::{Anchor, Circular, circular::Direction};
-use string_art::walk::{Cached, Clip, PixelWalk};
-use string_art::{Computation, Decay, Ellipse, Executor, Frac, Monocolor, Work};
+use string_art::walk::{Cached, Clip, Walk};
+use string_art::{Computation, Decay, Ellipse, Executor, Frac, Mean, Monocolor, Work};
 
 /// Minimal single-threaded backend, so the test does not need `string_art_serial`.
 #[derive(Clone, Copy)]
@@ -166,12 +167,16 @@ fn cached_computation_matches_clip() {
             .collect::<Vec<_>>()
     };
 
-    let clip = Computation::new(Serial, pipeline(), ellipse(), rect, decay).expect("invalid map");
+    let clip = Computation::new(Serial, pipeline(), ellipse(), rect, decay, Mean, |_| {
+        Ok::<_, Infallible>(Clip::new(rect))
+    })
+    .expect("invalid map");
     let clip_steps: Vec<_> = clip.map(|step| step.expect("step failed")).collect();
 
-    let cached =
-        Computation::new_cached(Serial, pipeline(), ellipse(), rect, decay, 64 * 1024 * 1024)
-            .expect("the cache should fit");
+    let cached = Computation::new(Serial, pipeline(), ellipse(), rect, decay, Mean, |board| {
+        Cached::from_board(board, rect, 64 * 1024 * 1024)
+    })
+    .expect("the cache should fit");
     let cached_steps: Vec<_> = cached.map(|step| step.expect("step failed")).collect();
 
     assert_eq!(clip_steps.len(), cached_steps.len());

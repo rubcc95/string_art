@@ -1,0 +1,20 @@
+[package]
+name = "string_art_nail_circular"
+description = "Circular nails for string_art: threads are tangent to circles around the nails."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+string_art_core = { workspace = true }
+derive_more = { workspace = true }
+thiserror = { workspace = true }
+

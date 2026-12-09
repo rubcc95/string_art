@@ -46,7 +46,7 @@ use std::time::Instant;
 use string_art::board::{Board, IntoBoard};
 use string_art::geometry::{Rect, Segment};
 use string_art::nails::Circular;
-use string_art::walk::{Cached, Clip, PixelWalk};
+use string_art::walk::{Cached, Clip, Walk};
 use string_art::{Criterion, Decay, Ellipse, Frac, Scalar, SquaredError, SquaredErrorAlpha};
 
 type Seg = Segment<f32>;
@@ -123,7 +123,7 @@ fn sum_ideal(segments: &[Seg], rect: &Rect<usize>, weights: &[Frac]) -> u64 {
 }
 
 /// Drives a real walker over every segment, as the computation does.
-fn sum_walk<W: PixelWalk>(walk: &W, segments: &[Seg], weights: &[Frac]) -> u64 {
+fn sum_walk<W: Walk>(walk: &W, segments: &[Seg], weights: &[Frac]) -> u64 {
     let mut check = 0u64;
     for (key, segment) in segments.iter().enumerate() {
         check = check.wrapping_add(walk.accumulate(key, segment, weights).to_bits());
@@ -132,7 +132,7 @@ fn sum_walk<W: PixelWalk>(walk: &W, segments: &[Seg], weights: &[Frac]) -> u64 {
 }
 
 /// Scores every segment through a criterion, as the computation does.
-fn score_walk<W: PixelWalk, C: Criterion>(
+fn score_walk<W: Walk, C: Criterion>(
     walk: &W,
     criterion: &C,
     segments: &[Seg],

@@ -102,9 +102,9 @@ jobs:
           set -euo pipefail
           wasm-bindgen \
             --target web \
-            --out-dir string_art_gpui/web \
-            --out-name string_art_gpui \
-            "target/wasm32-unknown-unknown/${PROFILE}/string_art_gpui.wasm"
+            --out-dir string_art_app/web \
+            --out-name string_art_app \
+            "target/wasm32-unknown-unknown/${PROFILE}/string_art_app.wasm"
 
       - name: Prepare site
         shell: bash
@@ -112,13 +112,13 @@ jobs:
           THREADS: ${{ inputs.threads || 'true' }}
         run: |
           set -euo pipefail
-          web=string_art_gpui/web
-          wasm="$web/string_art_gpui_bg.wasm"
+          web=string_art_app/web
+          wasm="$web/string_art_app_bg.wasm"
           size=$(stat -c %s "$wasm")
           sed -i -E "s/(name=\"wasm-bytes\" content=\")[0-9]+(\")/\1${size}\2/" "$web/index.html"
           rm -rf site
           mkdir -p site
-          cp "$web/index.html" "$web/string_art_gpui.js" "$wasm" "$web"/*.d.ts site/
+          cp "$web/index.html" "$web/string_art_app.js" "$wasm" "$web"/*.d.ts site/
           if [ "$THREADS" = "true" ]; then
             cp .github/web/coi-serviceworker.js site/
             grep -q "coi-serviceworker.js" site/index.html ||

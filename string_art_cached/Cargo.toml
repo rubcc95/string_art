@@ -1,0 +1,19 @@
+[package]
+name = "string_art_cached"
+description = "Cached pixel walk for string_art: precomputes the pixels of every segment."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+string_art_core = { workspace = true }
+thiserror = { workspace = true }
+

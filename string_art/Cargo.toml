@@ -16,26 +16,48 @@ exclude = [".vscode"]
 
 
 [dependencies]
-string_art_executor = { workspace = true }
-string_art_geometry = { workspace = true }
+string_art_core = { workspace = true }
 string_art_color = { workspace = true }
-derive_more = { workspace = true }
-thiserror = { workspace = true }
-fixed = "^1.29"
 
-# Optional
-## Feature "image"
+# Implementations, one feature each
+string_art_ellipse = { workspace = true, optional = true }
+string_art_nail_point = { workspace = true, optional = true }
+string_art_nail_circular = { workspace = true, optional = true }
+string_art_clip = { workspace = true, optional = true }
+string_art_cached = { workspace = true, optional = true }
+string_art_mean = { workspace = true, optional = true }
+string_art_squared_error = { workspace = true, optional = true }
+string_art_monocolor = { workspace = true, optional = true }
+string_art_serial = { workspace = true, optional = true }
+string_art_threads = { workspace = true, optional = true }
+
+
+# Feature "image"
 image = { workspace = true, optional = true }
 
-## Feature "serde"
-serde = { workspace = true, optional = true }
-
 [features]
-default = ["image", "clip", "cached"]
-image = ["dep:image", "string_art_color/image"]
-clip = []
-cached = []
-serde = ["dep:serde", "string_art_geometry/serde", "fixed/serde"]
+default = [
+    "image",
+    "ellipse",
+    "nail-point",
+    "nail-circular",
+    "clip",
+    "mean",
+    "monocolor",
+    "threads",
+]
+cached = ["dep:string_art_cached"]
+clip = ["dep:string_art_clip"]
+ellipse = ["dep:string_art_ellipse"]
+image = ["dep:image", "string_art_color/image", "string_art_monocolor?/image"]
+monocolor = ["dep:string_art_monocolor"]
+mean = ["dep:string_art_mean"]
+nail-circular = ["dep:string_art_nail_circular"]
+nail-point = ["dep:string_art_nail_point"]
+serde = ["string_art_core/serde"]
+serial = ["string_art_serial"]
+squared-error = ["dep:string_art_squared_error"]
+threads = ["string_art_threads"]
 
 [dev-dependencies]
 string_art_serial = { workspace = true }

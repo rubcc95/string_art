@@ -2,12 +2,13 @@
 //! naive search picks, and `Mean` must behave as before.
 #![cfg(all(feature = "clip", feature = "cached"))]
 
+use std::convert::Infallible;
 use string_art::board::{Board, IntoBoard, SegmentRef};
 use string_art::computation::Pipeline;
 use string_art::criterion::reduction;
 use string_art::geometry::Rect;
 use string_art::nails::{Anchor, Circular, circular::Direction};
-use string_art::walk::{Cached, Clip, PixelWalk};
+use string_art::walk::{CacheTooLarge, Cached, Clip, Walk};
 use string_art::*;
 
 /// Minimal single-threaded backend: one batch holds every candidate.
@@ -62,6 +63,14 @@ fn pipeline() -> Pipe {
 
 fn rect() -> Rect<usize> {
     Rect::new(SIZE, SIZE)
+}
+
+fn clip() -> impl FnOnce(&TestBoard) -> Result<Clip, Infallible> {
+    |_| Ok(Clip::new(rect()))
+}
+
+fn cached() -> impl FnOnce(&TestBoard) -> Result<Cached, CacheTooLarge> {
+    |board| Cached::from_board(board, rect(), usize::MAX)
 }
 
 fn trace(
@@ -126,13 +135,13 @@ fn naive_best(
 /// Runs `computation` step by step, checking every step against the naive
 /// search. Halfway through it changes the decay.
 fn check_against_naive<X, W, C>(
-    mut computation: Computation<TestBoard, Pipe, X, W, C>,
+    mut computation: Computation<TestBoard, Pipe, X, C, W>,
     decays: [Decay; 2],
     alpha: Option<f64>,
 ) where
-    W: PixelWalk,
+    W: Walk,
     C: Criterion,
-    X: computation::ComputationExecutor<TestBoard, Pipe, W, C>,
+    X: computation::ComputationExecutor<TestBoard, Pipe, C, W>,
 {
     for step in 0..STEPS {
         if step == STEPS / 2 {
@@ -167,14 +176,14 @@ const DECAYS: [Decay; 2] = [
 
 #[test]
 fn squared_error_matches_naive_search_clip() {
-    let computation = Computation::with_criterion(
+    let computation = Computation::new(
         Serial,
         pipeline(),
-        ellipse().into_board(1),
+        ellipse(),
         rect(),
         DECAYS[0],
-        Clip::new(rect()),
         SquaredError,
+        clip(),
     )
     .expect("invalid map");
     check_against_naive(computation, DECAYS, None);
@@ -182,16 +191,14 @@ fn squared_error_matches_naive_search_clip() {
 
 #[test]
 fn squared_error_matches_naive_search_cached() {
-    let board = ellipse().into_board(1);
-    let walk = Cached::from_board(&board, rect(), usize::MAX).expect("the cache should fit");
-    let computation = Computation::with_criterion(
+    let computation = Computation::new(
         Serial,
         pipeline(),
-        board,
+        ellipse(),
         rect(),
         DECAYS[0],
-        walk,
         SquaredError,
+        cached(),
     )
     .expect("invalid map");
     check_against_naive(computation, DECAYS, None);
@@ -200,16 +207,14 @@ fn squared_error_matches_naive_search_cached() {
 #[test]
 fn squared_error_alpha_matches_naive_search() {
     for alpha in [0.3, 1.0] {
-        let board = ellipse().into_board(1);
-        let walk = Cached::from_board(&board, rect(), usize::MAX).expect("the cache should fit");
-        let computation = Computation::with_criterion(
+        let computation = Computation::new(
             Serial,
             pipeline(),
-            board,
+            ellipse(),
             rect(),
             DECAYS[0],
-            walk,
             SquaredErrorAlpha::new(alpha),
+            cached(),
         )
         .expect("invalid map");
         check_against_naive(computation, DECAYS, Some(alpha));
@@ -218,24 +223,24 @@ fn squared_error_alpha_matches_naive_search() {
 
 #[test]
 fn alpha_zero_picks_like_squared_error() {
-    let plain = Computation::with_criterion(
+    let plain = Computation::new(
         Serial,
         pipeline(),
-        ellipse().into_board(1),
+        ellipse(),
         rect(),
         DECAYS[0],
-        Clip::new(rect()),
         SquaredError,
+        clip(),
     )
     .expect("invalid map");
-    let alpha = Computation::with_criterion(
+    let alpha = Computation::new(
         Serial,
         pipeline(),
-        ellipse().into_board(1),
+        ellipse(),
         rect(),
         DECAYS[0],
-        Clip::new(rect()),
         SquaredErrorAlpha::new(0.),
+        clip(),
     )
     .expect("invalid map");
     assert_eq!(trace(plain), trace(alpha));
@@ -243,16 +248,24 @@ fn alpha_zero_picks_like_squared_error() {
 
 #[test]
 fn explicit_mean_matches_default_constructor() {
-    let default =
-        Computation::new(Serial, pipeline(), ellipse(), rect(), DECAYS[0]).expect("invalid map");
-    let explicit = Computation::with_criterion(
+    let default = Computation::new(
         Serial,
         pipeline(),
-        ellipse().into_board(1),
+        ellipse(),
         rect(),
         DECAYS[0],
-        Clip::new(rect()),
         Mean,
+        clip(),
+    )
+    .expect("invalid map");
+    let explicit = Computation::new(
+        Serial,
+        pipeline(),
+        ellipse(),
+        rect(),
+        DECAYS[0],
+        Mean,
+        clip(),
     )
     .expect("invalid map");
     assert_eq!(trace(default), trace(explicit));
@@ -260,16 +273,24 @@ fn explicit_mean_matches_default_constructor() {
 
 #[test]
 fn squared_error_differs_from_mean() {
-    let mean =
-        Computation::new(Serial, pipeline(), ellipse(), rect(), DECAYS[0]).expect("invalid map");
-    let squared = Computation::with_criterion(
+    let mean = Computation::new(
         Serial,
         pipeline(),
-        ellipse().into_board(1),
+        ellipse(),
         rect(),
         DECAYS[0],
-        Clip::new(rect()),
+        Mean,
+        clip(),
+    )
+    .expect("invalid map");
+    let squared = Computation::new(
+        Serial,
+        pipeline(),
+        ellipse(),
+        rect(),
+        DECAYS[0],
         SquaredError,
+        clip(),
     )
     .expect("invalid map");
     assert_ne!(trace(mean), trace(squared));

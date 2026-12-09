@@ -1,30 +1,76 @@
+//! Convert images into thread patterns for creating string art.
+//!
+//! This crate composes `string_art_core` with its implementations. Each one is
+//! behind a feature of the same name, enabled by default:
+//!
+//! | feature               | provides                                      |
+//! |-----------------------|-----------------------------------------------|
+//! | `ellipse`             | [`Ellipse`]                                   |
+//! | `nail-point`          | [`nails::Point`]                              |
+//! | `nail-circular`       | [`nails::Circular`]                           |
+//! | `clip`                | [`walk::Clip`]                                |
+//! | `cached`              | [`walk::Cached`]                              |
+//! | `mean`                | [`criterion::Mean`]                           |
+//! | `squared-error`       | [`criterion::SquaredError`], [`criterion::SquaredErrorAlpha`] |
+//! | `monocolor`           | [`Monocolor`]                                 |
+//!
+//! `image` adds the conversions from images, and `serde` the serialization.
 #![forbid(unsafe_code)]
 
-pub mod board;
-pub mod computation;
-pub mod criterion;
-pub mod ellipse;
-pub mod nails;
-pub mod walk;
-
-mod decay;
-mod monocolor;
-mod num;
-
 pub use string_art_color as color;
-pub use string_art_geometry as geometry;
+pub use string_art_core::{
+    Criterion, Decay, Executor, Frac, Scalar, Walk, Work, board, computation, geometry,
+};
+#[cfg(feature = "ellipse")]
+pub use string_art_ellipse as ellipse;
+
+/// How the computation scores each candidate line.
+#[cfg(any(feature = "mean", feature = "squared-error"))]
+pub mod criterion {
+    #[cfg(feature = "mean")]
+    pub use string_art_mean::Mean;
+    #[cfg(feature = "squared-error")]
+    pub use string_art_squared_error::{AlphaScores, SquaredError, SquaredErrorAlpha, reduction};
+}
+
+/// How the computation visits the pixels of a segment.
+#[cfg(any(feature = "cached", feature = "clip"))]
+pub mod walk {
+    #[cfg(feature = "cached")]
+    pub use string_art_cached::{CacheTooLarge, Cached};
+    #[cfg(feature = "clip")]
+    pub use string_art_clip::Clip;
+}
+
+/// Nail shapes.
+pub mod nails {
+    pub use string_art_core::nails::{Anchor, Builder, Handle, Links};
+
+    #[cfg(feature = "nail-circular")]
+    pub use string_art_nail_circular as circular;
+    #[cfg(feature = "nail-circular")]
+    pub use string_art_nail_circular::Circular;
+    #[cfg(feature = "nail-point")]
+    pub use string_art_nail_point::Point;
+}
 
 pub use board::Board;
 pub use color::Color;
 pub use computation::Computation;
-pub use criterion::{Criterion, Mean, SquaredError, SquaredErrorAlpha};
-pub use decay::Decay;
+
+#[cfg(feature = "mean")]
+pub use criterion::Mean;
+#[cfg(feature = "squared-error")]
+pub use criterion::{SquaredError, SquaredErrorAlpha};
+#[cfg(feature = "ellipse")]
 pub use ellipse::Ellipse;
-pub use monocolor::Monocolor;
-pub use num::{Frac, Scalar};
-pub use string_art_executor::*;
+#[cfg(feature = "monocolor")]
+pub use string_art_monocolor::Monocolor;
+#[cfg(feature = "serial")]
+pub use string_art_serial::SerialExec;
+#[cfg(feature = "threads")]
+pub use string_art_threads::ThreadsExec;
 #[cfg(feature = "clip")]
 pub use walk::Clip;
-pub use walk::PixelWalk;
 #[cfg(feature = "cached")]
 pub use walk::{CacheTooLarge, Cached};

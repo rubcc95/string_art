@@ -1,0 +1,18 @@
+[package]
+name = "string_art_mean"
+description = "Mean-energy criterion for string_art: the original and default selection rule."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+string_art_core = { workspace = true }
+

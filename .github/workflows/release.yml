@@ -68,11 +68,11 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build (release)
-        run: cargo build --release --locked --package string_art_gpui --target ${{ matrix.target }}
+        run: cargo build --release --locked --package string_art_app --target ${{ matrix.target }}
 
       - name: Strip
         if: runner.os == 'Linux'
-        run: strip "target/${{ matrix.target }}/release/string_art_gpui"
+        run: strip "target/${{ matrix.target }}/release/string_art_app"
 
       - name: Package (Linux/macOS)
         if: runner.os != 'Windows'
@@ -81,7 +81,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           mkdir -p dist
-          tar -C "target/${TARGET}/release" -czf "dist/${ASSET}" string_art_gpui
+          tar -C "target/${TARGET}/release" -czf "dist/${ASSET}" string_art_app
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -91,7 +91,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "target/$env:TARGET/release/string_art_gpui.exe" "dist/$env:ASSET"
+          Copy-Item "target/$env:TARGET/release/string_art_app.exe" "dist/$env:ASSET"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

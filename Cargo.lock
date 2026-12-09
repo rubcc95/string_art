@@ -5073,43 +5073,23 @@ dependencies = [
 name = "string_art"
 version = "0.2.0-alpha.1"
 dependencies = [
- "derive_more",
- "fixed",
  "image",
- "serde",
+ "string_art_cached",
+ "string_art_clip",
  "string_art_color",
- "string_art_executor",
- "string_art_geometry",
+ "string_art_core",
+ "string_art_ellipse",
+ "string_art_mean",
+ "string_art_monocolor",
+ "string_art_nail_circular",
+ "string_art_nail_point",
  "string_art_serial",
+ "string_art_squared_error",
  "string_art_threads",
- "thiserror 2.0.21",
 ]
 
 [[package]]
-name = "string_art_color"
-version = "0.2.0-alpha.1"
-dependencies = [
- "derive_more",
- "image",
- "num-traits",
- "string_art_geometry",
- "string_art_grid",
-]
-
-[[package]]
-name = "string_art_executor"
-version = "0.2.0-alpha.1"
-
-[[package]]
-name = "string_art_geometry"
-version = "0.2.0-alpha.1"
-dependencies = [
- "num-traits",
- "serde",
-]
-
-[[package]]
-name = "string_art_gpui"
+name = "string_art_app"
 version = "0.2.0-alpha.1"
 dependencies = [
  "async-channel",
@@ -5143,10 +5123,103 @@ dependencies = [
 ]
 
 [[package]]
+name = "string_art_cached"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "string_art_core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "string_art_clip"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "string_art_core",
+]
+
+[[package]]
+name = "string_art_color"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "derive_more",
+ "image",
+ "num-traits",
+ "string_art_geometry",
+ "string_art_grid",
+]
+
+[[package]]
+name = "string_art_core"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "derive_more",
+ "fixed",
+ "serde",
+ "string_art_executor",
+ "string_art_geometry",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "string_art_ellipse"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "derive_more",
+ "string_art_core",
+ "string_art_nail_circular",
+ "string_art_nail_point",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "string_art_executor"
+version = "0.2.0-alpha.1"
+
+[[package]]
+name = "string_art_geometry"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "num-traits",
+ "serde",
+]
+
+[[package]]
 name = "string_art_grid"
 version = "0.2.0-alpha.1"
 dependencies = [
  "string_art_geometry",
+]
+
+[[package]]
+name = "string_art_mean"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "string_art_core",
+]
+
+[[package]]
+name = "string_art_monocolor"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "image",
+ "string_art_color",
+ "string_art_core",
+]
+
+[[package]]
+name = "string_art_nail_circular"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "derive_more",
+ "string_art_core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "string_art_nail_point"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "string_art_core",
 ]
 
 [[package]]
@@ -5162,6 +5235,13 @@ name = "string_art_serial"
 version = "0.2.0-alpha.1"
 dependencies = [
  "string_art_executor",
+]
+
+[[package]]
+name = "string_art_squared_error"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "string_art_core",
 ]
 
 [[package]]

@@ -1,0 +1,28 @@
+[package]
+name = "string_art_core"
+description = "Core of string_art: the computation and the traits its implementations plug into."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+string_art_executor = { workspace = true }
+string_art_geometry = { workspace = true }
+derive_more = { workspace = true }
+thiserror = { workspace = true }
+fixed = "^1.29"
+
+# Optional
+serde = { workspace = true, optional = true }
+
+[features]
+default = []
+serde = ["dep:serde", "string_art_geometry/serde", "fixed/serde"]
