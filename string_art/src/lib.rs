@@ -13,6 +13,7 @@
 //! | `mean`                | [`criterion::Mean`]                           |
 //! | `squared-error`       | [`criterion::SquaredError`], [`criterion::SquaredErrorAlpha`] |
 //! | `monochrome`           | [`Monochrome`]                                 |
+//! | `multicolor`           | [`Multicolor`]                                 |
 //!
 //! `image` adds the conversions from images, and `serde` the serialization.
 #![forbid(unsafe_code)]
@@ -66,6 +67,8 @@ pub use criterion::{SquaredError, SquaredErrorAlpha};
 pub use ellipse::Ellipse;
 #[cfg(feature = "monochrome")]
 pub use string_art_monochrome::Monochrome;
+#[cfg(feature = "multicolor")]
+pub use string_art_multicolor::{Multicolor, MulticolorIndex};
 #[cfg(feature = "serial")]
 pub use string_art_serial::SerialExec;
 #[cfg(feature = "threads")]

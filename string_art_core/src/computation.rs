@@ -29,6 +29,14 @@ pub trait Pipeline: Iterator<Item = Self::Index> {
     fn color_map_mut(&mut self, index: &Self::Index) -> &mut ColorMap<Self::Anchor, Self::Color>;
     fn color_maps(&self) -> &[ColorMap<Self::Anchor, Self::Color>];
     fn color_maps_mut(&mut self) -> &mut [ColorMap<Self::Anchor, Self::Color>];
+
+    /// Whether the pipeline changed the weights of its color maps since the
+    /// last call (clearing the flag). Checked by the computation right after
+    /// each [`Iterator::next`] so it can rebuild the state of the criterion.
+    /// Never changing them is the default.
+    fn take_weights_changed(&mut self) -> bool {
+        false
+    }
 }
 
 pub trait ComputationExecutor<B, P, C, W>:
@@ -320,6 +328,12 @@ where
 
     fn next(&mut self) -> Option<Self::Item> {
         self.pipeline.next().and_then(|index| {
+            if self.pipeline.take_weights_changed() {
+                let inner = &mut self.inner;
+                for (scores, map) in inner.scores.iter_mut().zip(self.pipeline.color_maps()) {
+                    *scores = inner.criterion.init(inner.rect, &map.weights, inner.decay);
+                }
+            }
             let slot: usize = index.clone().into();
             let map = self.pipeline.color_map_mut(&index);
             let inner = &mut self.inner;

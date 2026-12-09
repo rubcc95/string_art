@@ -28,6 +28,7 @@ string_art_cached = { workspace = true, optional = true }
 string_art_mean = { workspace = true, optional = true }
 string_art_squared_error = { workspace = true, optional = true }
 string_art_monochrome = { workspace = true, optional = true }
+string_art_multicolor = { workspace = true, optional = true }
 string_art_serial = { workspace = true, optional = true }
 string_art_threads = { workspace = true, optional = true }
 
@@ -51,6 +52,7 @@ clip = ["dep:string_art_clip"]
 ellipse = ["dep:string_art_ellipse"]
 image = ["dep:image", "string_art_color/image", "string_art_monochrome?/image"]
 monochrome = ["dep:string_art_monochrome"]
+multicolor = ["dep:string_art_multicolor"]
 mean = ["dep:string_art_mean"]
 nail-circular = ["dep:string_art_nail_circular"]
 nail-point = ["dep:string_art_nail_point"]
