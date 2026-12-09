@@ -1,16 +1,14 @@
+use std::convert::Infallible;
 use std::iter::FusedIterator;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::criterion::{Criterion, Mean};
+use crate::Executor;
+use crate::board::{Board, IntoBoard};
+use crate::criterion::Criterion;
+use crate::decay::Decay;
+use crate::geometry::{Rect, Segment};
 use crate::num::Frac;
-#[cfg(feature = "clip")]
-use crate::walk::Clip;
-use crate::walk::PixelWalk;
-#[cfg(feature = "cached")]
-use crate::walk::{CacheTooLarge, Cached};
-use crate::*;
-use board::*;
-use geometry::Rect;
+use crate::walk::Walk;
 
 pub struct ColorMap<A, C> {
     pub anchor: A,
@@ -33,34 +31,36 @@ pub trait Pipeline: Iterator<Item = Self::Index> {
     fn color_maps_mut(&mut self) -> &mut [ColorMap<Self::Anchor, Self::Color>];
 }
 
-pub trait ComputationExecutor<B, P, W, C = Mean>:
-    for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>
+pub trait ComputationExecutor<B, P, C, W>:
+    for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, C, W>>
 where
     B: Board,
     P: Pipeline<Anchor = B::Anchor>,
-    W: PixelWalk,
     C: Criterion,
+    W: Walk,
 {
 }
 
-impl<T, B, P, W, C> ComputationExecutor<B, P, W, C> for T
+impl<T, B, P, C, W> ComputationExecutor<B, P, C, W> for T
 where
-    T: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
+    T: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, C, W>>,
     B: Board,
     P: Pipeline<Anchor = B::Anchor>,
-    W: PixelWalk,
     C: Criterion,
+    W: Walk,
 {
 }
+
 use internal::*;
 mod internal {
-
-    use super::{Pipeline, PixelWalk};
-    use crate::criterion::{Criterion, Mean};
-    use crate::{Board, Frac, Work, board::SegmentRef as _};
+    use super::{Pipeline, Walk};
+    use crate::Work;
+    use crate::board::{Board, SegmentRef as _};
+    use crate::criterion::Criterion;
+    use crate::num::Frac;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    pub struct ComputationWork<'a, B, P: Pipeline, W, C: Criterion = Mean> {
+    pub struct ComputationWork<'a, B, P: Pipeline, C: Criterion, W> {
         pub board: &'a B,
         pub anchor: &'a P::Anchor,
         pub weights: &'a [Frac],
@@ -70,12 +70,12 @@ mod internal {
         pub cancel: Option<&'a AtomicBool>,
     }
 
-    impl<'a, B, P, W, C> Work<WorkBuffer<P, C>> for ComputationWork<'a, B, P, W, C>
+    impl<'a, B, P, C, W> Work<WorkBuffer<P, C>> for ComputationWork<'a, B, P, C, W>
     where
         B: Board,
         P: Pipeline<Anchor = B::Anchor>,
-        W: PixelWalk,
         C: Criterion,
+        W: Walk,
     {
         fn run(&self, i: usize, next_line: &mut WorkBuffer<P, C>) {
             *next_line = None;
@@ -118,7 +118,7 @@ mod internal {
         }
     }
 
-    pub type WorkBuffer<P, C = Mean> =
+    pub type WorkBuffer<P, C> =
         Option<NextLineWeighted<<P as Pipeline>::Anchor, <C as Criterion>::Score>>;
 
     #[derive(Clone)]
@@ -147,35 +147,33 @@ mod internal {
 
 /// The step-by-step computation.
 ///
-/// `C` decides which line is drawn next; see [`crate::criterion`]. It defaults
-/// to [`Mean`], the original criterion.
-pub struct Computation<B, P: Pipeline, X, W: PixelWalk, C: Criterion = Mean> {
+/// `C` decides which line is drawn next (see [`crate::criterion`]) and `W` how
+/// the pixels of each segment are visited (see [`crate::walk`]). Neither has a
+/// default: they are chosen by the caller.
+pub struct Computation<B, P: Pipeline, X, C: Criterion, W: Walk> {
     pipeline: P,
-    inner: Inner<B, P, X, W, C>,
+    inner: Inner<B, P, X, C, W>,
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("The length of the color map buffer does not match the length of the rectangle area.")]
 pub struct RectAreaError;
 
+/// Why a computation could not be built.
+///
+/// `E` is the error of the walker factory; it is [`Infallible`] for walkers
+/// that cannot fail.
 #[derive(Debug, thiserror::Error)]
-pub enum ComputationError {
+pub enum ComputationError<E = Infallible> {
     #[error(transparent)]
     Area(#[from] RectAreaError),
     #[error("The computation was cancelled.")]
     Cancelled,
+    #[error("{0}")]
+    Walk(E),
 }
 
-#[cfg(feature = "cached")]
-#[derive(Debug, thiserror::Error)]
-pub enum CachedError {
-    #[error(transparent)]
-    Area(#[from] RectAreaError),
-    #[error(transparent)]
-    Cache(#[from] CacheTooLarge),
-}
-
-impl<B, P: Pipeline, X, W: PixelWalk, C: Criterion> Computation<B, P, X, W, C> {
+impl<B, P: Pipeline, X, C: Criterion, W: Walk> Computation<B, P, X, C, W> {
     pub fn board(&self) -> &B {
         &self.inner.board
     }
@@ -197,83 +195,85 @@ impl<B, P: Pipeline, X, W: PixelWalk, C: Criterion> Computation<B, P, X, W, C> {
     pub fn par(&self) -> &X {
         &self.inner.par
     }
-    /// The pixel walker it was created with.
-    pub fn walk(&self) -> &W {
-        &self.inner.walk
-    }
     /// The selection criterion it was created with.
     pub fn criterion(&self) -> &C {
         &self.inner.criterion
     }
+    /// The pixel walker it was created with.
+    pub fn walk(&self) -> &W {
+        &self.inner.walk
+    }
     /// Replaces the decay rule without rebuilding the board.
     ///
-    /// Rebuilds the state of the criterion, which may depend on the decay
-    /// (nothing to do for [`Mean`]).
-    pub fn set_decay(&mut self, decay: decay::Decay) {
+    /// Rebuilds the state of the criterion, which may depend on the decay.
+    pub fn set_decay(&mut self, decay: Decay) {
         let inner = &mut self.inner;
         inner.decay = decay;
         for (scores, map) in inner.scores.iter_mut().zip(self.pipeline.color_maps()) {
             *scores = inner.criterion.init(inner.rect, &map.weights, decay);
         }
     }
-    pub fn decay(&self) -> decay::Decay {
+    pub fn decay(&self) -> Decay {
         self.inner.decay
     }
 }
 
-impl<B, P, X, W, C> Computation<B, P, X, W, C>
+impl<B, P, X, C, W> Computation<B, P, X, C, W>
 where
     B: Board,
     P: Pipeline<Anchor = B::Anchor>,
-    W: PixelWalk,
     C: Criterion,
-    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
+    W: Walk,
+    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, C, W>>,
 {
-    /// Builds the computation from an already-constructed board, with the
-    /// given selection criterion.
+    /// Builds the board from `into_board` (sized from `par.workers()`), then
+    /// the walker from the board with `make_walk`, and starts the computation.
     ///
-    /// `board` must have been produced with the same executor: its batches are
-    /// sized from `par.workers()`.
-    pub fn with_criterion(
+    /// Never returns [`ComputationError::Cancelled`].
+    pub fn new<T, E>(
         par: X,
         pipeline: P,
-        board: B,
+        into_board: T,
         rect: Rect<usize>,
-        decay: decay::Decay,
-        walk: W,
+        decay: Decay,
         criterion: C,
-    ) -> Result<Self, RectAreaError> {
+        make_walk: impl FnOnce(&B) -> Result<W, E>,
+    ) -> Result<Self, ComputationError<E>>
+    where
+        T: IntoBoard<Board = B>,
+    {
         static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
-        match Self::with_criterion_with_cancel(
+        Self::new_with_cancel(
             par,
             pipeline,
-            board,
+            into_board,
             rect,
             decay,
-            walk,
             criterion,
+            make_walk,
             &NEVER_CANCEL,
-        ) {
-            Ok(this) => Ok(this),
-            Err(ComputationError::Area(error)) => Err(error),
-            Err(ComputationError::Cancelled) => unreachable!("the local token is never set"),
-        }
+        )
     }
 
-    /// Same as [`Self::with_criterion`], but checks `cancel` while the first
-    /// best line of every color map is resolved.
+    /// Same as [`Self::new`], but checks `cancel` while the first best line of
+    /// every color map is resolved.
     #[allow(clippy::too_many_arguments)]
-    pub fn with_criterion_with_cancel(
+    pub fn new_with_cancel<T, E>(
         par: X,
         pipeline: P,
-        board: B,
+        into_board: T,
         rect: Rect<usize>,
-        decay: decay::Decay,
-        walk: W,
+        decay: Decay,
         criterion: C,
+        make_walk: impl FnOnce(&B) -> Result<W, E>,
         cancel: &AtomicBool,
-    ) -> Result<Self, ComputationError> {
+    ) -> Result<Self, ComputationError<E>>
+    where
+        T: IntoBoard<Board = B>,
+    {
         let workers = par.workers();
+        let board = into_board.into_board(workers);
+        let walk = make_walk(&board).map_err(ComputationError::Walk)?;
         let mut this = Self {
             pipeline,
             inner: Inner {
@@ -308,110 +308,13 @@ where
     }
 }
 
-impl<B, P, X, W> Computation<B, P, X, W>
+impl<B, P, X, C, W> Iterator for Computation<B, P, X, C, W>
 where
     B: Board,
     P: Pipeline<Anchor = B::Anchor>,
-    W: PixelWalk,
-    X: for<'a> Executor<WorkBuffer<P>, ComputationWork<'a, B, P, W>>,
-{
-    /// Builds the computation from an already-constructed board, with the
-    /// [`Mean`] criterion.
-    ///
-    /// `board` must have been produced with the same executor: its batches are
-    /// sized from `par.workers()`.
-    pub fn with_board(
-        par: X,
-        pipeline: P,
-        board: B,
-        rect: Rect<usize>,
-        decay: decay::Decay,
-        walk: W,
-    ) -> Result<Self, RectAreaError> {
-        Self::with_criterion(par, pipeline, board, rect, decay, walk, Mean)
-    }
-
-    /// Same as [`Self::with_board`], but checks `cancel` while the first best
-    /// line of every color map is resolved.
-    pub fn with_board_with_cancel(
-        par: X,
-        pipeline: P,
-        board: B,
-        rect: Rect<usize>,
-        decay: decay::Decay,
-        walk: W,
-        cancel: &AtomicBool,
-    ) -> Result<Self, ComputationError> {
-        Self::with_criterion_with_cancel(par, pipeline, board, rect, decay, walk, Mean, cancel)
-    }
-
-    /// Builds the computation with a walker derived from the constructed board.
-    pub fn new_with<T: IntoBoard<Board = B>>(
-        par: X,
-        pipeline: P,
-        into_board: T,
-        rect: Rect<usize>,
-        decay: decay::Decay,
-        make_walk: impl FnOnce(&B) -> W,
-    ) -> Result<Self, RectAreaError> {
-        let workers = par.workers();
-        let board = into_board.into_board(workers);
-        let walk = make_walk(&board);
-        Self::with_board(par, pipeline, board, rect, decay, walk)
-    }
-}
-
-#[cfg(feature = "clip")]
-impl<B, P, X> Computation<B, P, X, Clip>
-where
-    B: Board,
-    P: Pipeline<Anchor = B::Anchor>,
-    X: for<'a> Executor<WorkBuffer<P>, ComputationWork<'a, B, P, Clip>>,
-{
-    pub fn new<T: IntoBoard<Board = B>>(
-        par: X,
-        pipeline: P,
-        into_board: T,
-        rect: Rect<usize>,
-        decay: decay::Decay,
-    ) -> Result<Self, RectAreaError> {
-        Self::new_with(par, pipeline, into_board, rect, decay, |_| Clip::new(rect))
-    }
-}
-
-#[cfg(feature = "cached")]
-impl<B, P, X> Computation<B, P, X, Cached>
-where
-    B: Board,
-    P: Pipeline<Anchor = B::Anchor>,
-    X: for<'a> Executor<WorkBuffer<P>, ComputationWork<'a, B, P, Cached>>,
-{
-    /// Builds the computation with a fully precomputed line cache.
-    ///
-    /// `max_bytes` is a hard budget: if the cache would not fit, this returns
-    /// [`CachedError::Cache`] before allocating anything.
-    pub fn new_cached<T: IntoBoard<Board = B>>(
-        par: X,
-        pipeline: P,
-        into_board: T,
-        rect: Rect<usize>,
-        decay: decay::Decay,
-        max_bytes: usize,
-    ) -> Result<Self, CachedError> {
-        let workers = par.workers();
-        let board = into_board.into_board(workers);
-        let walk = Cached::from_board(&board, rect, max_bytes)?;
-        Ok(Self::with_board(par, pipeline, board, rect, decay, walk)?)
-    }
-}
-
-impl<B, P, X, W, C> Iterator for Computation<B, P, X, W, C>
-where
-    B: Board,
-    P: Pipeline<Anchor = B::Anchor>,
-    W: PixelWalk,
     C: Criterion,
-    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
+    W: Walk,
+    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, C, W>>,
 {
     type Item = Result<Step<P>, StepError>;
 
@@ -449,26 +352,26 @@ where
     }
 }
 
-impl<B, P, X, W, C> ExactSizeIterator for Computation<B, P, X, W, C>
+impl<B, P, X, C, W> ExactSizeIterator for Computation<B, P, X, C, W>
 where
     B: Board,
     P: Pipeline<Anchor = B::Anchor> + ExactSizeIterator,
-    W: PixelWalk,
     C: Criterion,
-    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
+    W: Walk,
+    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, C, W>>,
 {
     fn len(&self) -> usize {
         self.pipeline.len()
     }
 }
 
-impl<B, P, X, W, C> FusedIterator for Computation<B, P, X, W, C>
+impl<B, P, X, C, W> FusedIterator for Computation<B, P, X, C, W>
 where
     B: Board,
     P: Pipeline<Anchor = B::Anchor> + FusedIterator,
-    W: PixelWalk,
     C: Criterion,
-    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
+    W: Walk,
+    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, C, W>>,
 {
 }
 
@@ -476,10 +379,10 @@ where
 #[error("Computation error")]
 pub struct StepError;
 
-struct Inner<B, P: Pipeline, X, W, C: Criterion> {
+struct Inner<B, P: Pipeline, X, C: Criterion, W> {
     par: X,
     board: B,
-    decay: decay::Decay,
+    decay: Decay,
     rect: Rect<usize>,
     bufs: Vec<WorkBuffer<P, C>>,
     walk: W,
@@ -488,13 +391,13 @@ struct Inner<B, P: Pipeline, X, W, C: Criterion> {
     scores: Vec<C::Scores>,
 }
 
-impl<B, P, X, W, C> Inner<B, P, X, W, C>
+impl<B, P, X, C, W> Inner<B, P, X, C, W>
 where
     B: Board,
     P: Pipeline<Anchor = B::Anchor>,
-    W: PixelWalk,
     C: Criterion,
-    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, W, C>>,
+    W: Walk,
+    X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, C, W>>,
 {
     fn get_best_line(
         &mut self,
@@ -524,5 +427,5 @@ where
 pub struct Step<P: Pipeline> {
     pub color: P::Index,
     pub anchor: P::Anchor,
-    pub segment: geometry::Segment<f32>,
+    pub segment: Segment<f32>,
 }

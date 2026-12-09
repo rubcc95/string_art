@@ -29,11 +29,10 @@ use gpui::BackgroundExecutor;
 use image::{GenericImageView, Luma, Pixel as _, Rgba, RgbaImage, imageops};
 use rust_i18n::t;
 use string_art::{
-    Cached, Clip, Color, Decay, Ellipse, Frac, Mean, Monocolor, PixelWalk, SquaredError,
-    SquaredErrorAlpha,
+    Cached, Clip, Color, Criterion, Decay, Ellipse, Frac, Mean, Monocolor, SquaredError,
+    SquaredErrorAlpha, Walk,
     board::IntoBoard,
     computation::{ComputationError, ComputationExecutor, Pipeline},
-    criterion::Criterion,
     ellipse,
     geometry::Rect,
     nails::{self, Anchor, Circular, Point, circular::Direction},
@@ -316,7 +315,6 @@ where
         .map_err(|_| out_of_memory(bytes))?;
     weights.extend_from_slice(&image.weights);
 
-    let board = ellipse.into_board(exec.workers());
     let rect = Rect::new(image.height, image.width);
     let pipeline: Pipe<N::Link> = Monocolor::new(Anchor::default(), weights, settings.threads);
     let colors = pipeline
@@ -328,26 +326,30 @@ where
     let parts = Parts {
         exec,
         pipeline,
-        board,
+        into_board: ellipse,
         rect,
         decay: Decay::Flat(frac(settings.decay)),
         cancel,
     };
 
-    let (computation, cache_lease) = if settings.cached {
-        // `estimate` is an upper bound of the cache, known without building it.
-        let estimate = Cached::estimate(&parts.board);
-        let mut cache_lease =
-            memory::try_lease(estimate).ok_or_else(|| cache_out_of_memory(estimate))?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(PrepareError::Cancelled);
-        }
-        let walk = Cached::from_board(&parts.board, rect, estimate)
-            .map_err(|error| cache_out_of_memory(error.needed))?;
-        cache_lease.shrink_to(walk.bytes());
-        (parts.with_walk(walk, &settings)?, Some(cache_lease))
+    let mut cache_lease = None;
+    let computation = if settings.cached {
+        parts.with_walk(&settings, |board: &BoardOf<N>| {
+            // `estimate` is an upper bound of the cache, known without building it.
+            let estimate = Cached::estimate(board);
+            let mut lease =
+                memory::try_lease(estimate).ok_or_else(|| cache_out_of_memory(estimate))?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(PrepareError::Cancelled);
+            }
+            let walk = Cached::from_board(board, rect, estimate)
+                .map_err(|error| cache_out_of_memory(error.needed))?;
+            lease.shrink_to(walk.bytes());
+            cache_lease = Some(lease);
+            Ok(walk)
+        })?
     } else {
-        (parts.with_walk(Clip::new(rect), &settings)?, None)
+        parts.with_walk(&settings, |_| Ok(Clip::new(rect)))?
     };
 
     // With abort, a batch that panicked on another thread does not reach
@@ -366,60 +368,67 @@ where
 
 /// Everything a computation needs except the walker and the criterion, which
 /// pick its type, together with the nails.
-struct Parts<'a, B, L> {
+struct Parts<'a, T, L> {
     exec: GpuiExec,
     pipeline: Pipe<L>,
-    board: B,
+    into_board: T,
     rect: Rect<usize>,
     decay: Decay,
     cancel: &'a AtomicBool,
 }
 
-impl<B, L> Parts<'_, B, L>
+impl<T, L> Parts<'_, T, L>
 where
-    B: string_art::Board<Anchor = Anchor<L>> + Send + Sync + 'static,
+    T: IntoBoard,
+    T::Board: string_art::Board<Anchor = Anchor<L>> + Send + Sync + 'static,
     L: Clone + Default + Into<usize> + Send + Sync + 'static,
 {
-    /// Picks the criterion of `settings` for `walk`.
+    /// Picks the criterion of `settings` for the walker `make_walk` builds
+    /// from the board.
     fn with_walk<W>(
         self,
-        walk: W,
         settings: &Settings,
+        make_walk: impl FnOnce(&T::Board) -> Result<W, PrepareError>,
     ) -> Result<Box<dyn Computation>, PrepareError>
     where
-        W: PixelWalk + Send + Sync + 'static,
+        W: Walk + Send + Sync + 'static,
     {
         match settings.criterion {
-            SelectionCriterion::Mean => self.finish(walk, Mean),
+            SelectionCriterion::Mean => self.finish(make_walk, Mean),
             SelectionCriterion::SquaredError if settings.alpha <= 0. => {
-                self.finish(walk, SquaredError)
+                self.finish(make_walk, SquaredError)
             }
             SelectionCriterion::SquaredError => {
-                self.finish(walk, SquaredErrorAlpha::new(f64::from(settings.alpha)))
+                self.finish(make_walk, SquaredErrorAlpha::new(f64::from(settings.alpha)))
             }
         }
     }
 
-    fn finish<W, C>(self, walk: W, criterion: C) -> Result<Box<dyn Computation>, PrepareError>
+    fn finish<W, C>(
+        self,
+        make_walk: impl FnOnce(&T::Board) -> Result<W, PrepareError>,
+        criterion: C,
+    ) -> Result<Box<dyn Computation>, PrepareError>
     where
-        W: PixelWalk + 'static,
+        W: Walk + 'static,
         C: Criterion + 'static,
-        GpuiExec: ComputationExecutor<B, Pipe<L>, W, C>,
-        string_art::Computation<B, Pipe<L>, GpuiExec, W, C>: Computation,
+        GpuiExec: ComputationExecutor<T::Board, Pipe<L>, C, W>,
+        string_art::Computation<T::Board, Pipe<L>, GpuiExec, C, W>: Computation,
     {
-        let computation = string_art::Computation::with_criterion_with_cancel(
+        let computation = string_art::Computation::new_with_cancel(
             self.exec,
             self.pipeline,
-            self.board,
+            self.into_board,
             self.rect,
             self.decay,
-            walk,
             criterion,
+            make_walk,
             self.cancel,
         )
         .map_err(|error| match error {
             ComputationError::Cancelled => PrepareError::Cancelled,
             ComputationError::Area(error) => PrepareError::Message(error.to_string()),
+            ComputationError::Walk(error) => error,
         })?;
         Ok(Box::new(computation))
     }

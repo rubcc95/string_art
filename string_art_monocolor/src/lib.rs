@@ -1,6 +1,8 @@
 use std::iter::FusedIterator;
 
-use crate::{Color, computation::*, num::*};
+use string_art_color::Color;
+use string_art_core::computation::{ColorMap, Pipeline};
+use string_art_core::{Frac, frac_from_u8};
 
 pub struct Monocolor<A> {
     map: ColorMap<A, Black>,

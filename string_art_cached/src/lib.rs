@@ -1,125 +1,9 @@
-//! How the computation visits the pixels of a segment.
-//!
-//! The walk is the hottest loop in the program, so the choice is a type
-//! parameter: `W: PixelWalk` is monomorphized and never dispatched dynamically.
-//! Two implementations ship with the crate:
-//!
-//! * [`Clip`] walks each segment on demand, with one bounds test per segment.
-//! * [`Cached`] precomputes the pixel list of every segment once.
-//!
-//! The search loop only calls concrete methods (`accumulate` and `sum`), never
-//! a generic `for_each(.., visit: FnMut)`. In wasm a generic `for_each` in the
-//! trait costs ~20%: the closure is not inlined through the extra layer. With
-//! concrete methods the walker is within ~2% of a free function.
-//!
-//! [`PixelWalk::for_each_pixel`] does take a closure, but it is only meant for
-//! the chosen line, once per step, where that cost does not show.
-//!
-//! The trait does not require `Send` or `Sync`: the parallel executors that
-//! need them ask for them on the work they receive.
-
-#[cfg(feature = "cached")]
-use crate::board::Board;
-use crate::decay::Decay;
-#[cfg(any(feature = "clip", feature = "cached"))]
-use crate::geometry::Rect;
-use crate::geometry::Segment;
-#[cfg(any(feature = "clip", feature = "cached"))]
-use crate::num::scalar_from_frac;
-use crate::num::{Frac, Scalar};
-#[cfg(feature = "cached")]
+use string_art_core::board::Board;
+use string_art_core::geometry::{Rect, Segment};
+use string_art_core::{Decay, Frac, Scalar, Walk, scalar_from_frac};
 use thiserror::Error;
 
-/// Walks the pixels of a segment for the computation.
-pub trait PixelWalk {
-    /// Mean remaining energy along `segment`, or zero when it crosses no pixel.
-    ///
-    /// `key` is the board's segment index (`SegmentRef::index`). Walkers that do
-    /// not cache may ignore it.
-    fn accumulate(&self, key: usize, segment: &Segment<f32>, weights: &[Frac]) -> Scalar;
-
-    /// Sum of `values` along `segment`, and the number of pixels visited.
-    ///
-    /// Part of the search loop, like [`Self::accumulate`]. Callers that ignore
-    /// the count do not pay for it once inlined.
-    fn sum(&self, key: usize, segment: &Segment<f32>, values: &[Frac]) -> (Scalar, u32);
-
-    /// Applies `decay` to every pixel of `segment`.
-    fn apply_decay(&self, key: usize, segment: &Segment<f32>, weights: &mut [Frac], decay: Decay);
-
-    /// Visits the index of every pixel of `segment`.
-    ///
-    /// Not for the search loop (see the module docs): it is meant for updating
-    /// the chosen line, once per step.
-    fn for_each_pixel(&self, key: usize, segment: &Segment<f32>, visit: impl FnMut(usize));
-}
-
-/// Walks segments on demand with the integer Bresenham line.
-///
-/// The bounding box of each segment is tested once; fully-inside segments skip
-/// the per-pixel bounds test.
-#[cfg(feature = "clip")]
-#[derive(Clone, Copy, Debug)]
-pub struct Clip {
-    rect: Rect<usize>,
-}
-
-#[cfg(feature = "clip")]
-impl Clip {
-    pub fn new(rect: Rect<usize>) -> Self {
-        Self { rect }
-    }
-
-    pub fn rect(&self) -> Rect<usize> {
-        self.rect
-    }
-}
-
-#[cfg(feature = "clip")]
-impl PixelWalk for Clip {
-    #[inline]
-    fn accumulate(&self, _key: usize, segment: &Segment<f32>, weights: &[Frac]) -> Scalar {
-        let mut total = Scalar::ZERO;
-        let mut count = 0u32;
-        self.rect.for_each_pixel_index_in_segment(segment, |index| {
-            total += scalar_from_frac(weights[index]);
-            count += 1;
-        });
-
-        if count > 0 {
-            total / Scalar::from_num(count)
-        } else {
-            Scalar::ZERO
-        }
-    }
-
-    #[inline]
-    fn sum(&self, _key: usize, segment: &Segment<f32>, values: &[Frac]) -> (Scalar, u32) {
-        let mut total = Scalar::ZERO;
-        let mut count = 0u32;
-        self.rect.for_each_pixel_index_in_segment(segment, |index| {
-            total += scalar_from_frac(values[index]);
-            count += 1;
-        });
-        (total, count)
-    }
-
-    #[inline]
-    fn apply_decay(&self, _key: usize, segment: &Segment<f32>, weights: &mut [Frac], decay: Decay) {
-        self.rect.for_each_pixel_index_in_segment(segment, |index| {
-            let weight = &mut weights[index];
-            *weight = decay.compute(*weight);
-        });
-    }
-
-    #[inline]
-    fn for_each_pixel(&self, _key: usize, segment: &Segment<f32>, visit: impl FnMut(usize)) {
-        self.rect.for_each_pixel_index_in_segment(segment, visit);
-    }
-}
-
 /// Precomputes the pixel list of every board segment.
-#[cfg(feature = "cached")]
 #[derive(Clone, Debug)]
 pub struct Cached {
     rect: Rect<usize>,
@@ -129,7 +13,6 @@ pub struct Cached {
 }
 
 /// The cache does not fit in the caller's memory budget.
-#[cfg(feature = "cached")]
 #[derive(Debug, Error)]
 #[error("the line cache needs {needed} bytes but the budget is {limit}")]
 pub struct CacheTooLarge {
@@ -137,7 +20,6 @@ pub struct CacheTooLarge {
     pub limit: usize,
 }
 
-#[cfg(feature = "cached")]
 impl Cached {
     /// Builds the cache from every segment of `board`.
     ///
@@ -244,8 +126,7 @@ impl Cached {
     }
 }
 
-#[cfg(feature = "cached")]
-impl PixelWalk for Cached {
+impl Walk for Cached {
     #[inline]
     fn accumulate(&self, key: usize, _segment: &Segment<f32>, weights: &[Frac]) -> Scalar {
         let start = self.offsets[key] as usize;
@@ -299,7 +180,6 @@ impl PixelWalk for Cached {
 
 /// Number of pixels the Bresenham line would yield, before dropping the ones
 /// outside the image. It is an upper bound, used to reserve capacity.
-#[cfg(feature = "cached")]
 fn line_len(segment: &Segment<f32>) -> u32 {
     let x0 = segment.start.x.floor() as i64;
     let y0 = segment.start.y.floor() as i64;

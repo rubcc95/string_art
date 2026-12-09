@@ -1,11 +1,10 @@
 mod internal;
 
-use crate::*;
-use board::*;
-use geometry::Rect;
-use nails::*;
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
+use string_art_core::board::{self, Segment};
+use string_art_core::geometry::{self, Rect};
+use string_art_core::nails::{self, Anchor, Handle as _};
 
 /// How often the cancellation flag is checked while the segments are built.
 const CANCEL_CHECK_INTERVAL: usize = 1024;
@@ -265,8 +264,10 @@ fn try_reserve<T, E>(vec: &mut Vec<T>, additional: usize) -> Result<(), Error<E>
 
 #[cfg(test)]
 mod test {
-    use crate::board::SegmentRef;
-    use crate::nails::Handle;
+    use string_art_core::board::{Board, IntoBoard, SegmentRef};
+    use string_art_core::nails::Handle;
+    use string_art_nail_circular::Circular;
+    use string_art_nail_point::Point;
 
     use super::*;
     use internal::EllipseBoard;

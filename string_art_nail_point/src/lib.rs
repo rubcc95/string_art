@@ -1,5 +1,4 @@
-use crate::geometry;
-use crate::nails;
+use string_art_core::{geometry, nails};
 
 #[derive(Clone, Copy)]
 pub struct Point;
@@ -53,14 +52,17 @@ impl nails::Handle for Point {
     type Nail = geometry::Point<f32>;
     type Link = Link;
 
+    #[inline]
     fn next_anchor(&self, anchor: nails::Anchor<Link>) -> nails::Anchor<Link> {
         anchor
     }
 
+    #[inline]
     fn index_of(&self, _: &Self::Link) -> usize {
         0
     }
 
+    #[inline]
     fn reversed(&self, anchor: nails::Anchor<Self::Link>) -> nails::Anchor<Self::Link> {
         anchor
     }

@@ -21,9 +21,8 @@ use std::fmt::Display;
 use std::marker::PhantomData;
 
 use string_art::{
-    Board, Decay, Monocolor, PixelWalk,
+    Board, Criterion, Decay, Monocolor, Walk,
     computation::{ComputationExecutor, StepError},
-    criterion::Criterion,
     geometry::{Rect, Segment},
     nails::{self, Anchor},
 };
@@ -156,12 +155,12 @@ pub(crate) trait Computation: Send {
     fn set_threads(&mut self, threads: u32);
 }
 
-impl<B, L, X, W, C> Computation for string_art::Computation<B, Pipe<L>, X, W, C>
+impl<B, L, X, C, W> Computation for string_art::Computation<B, Pipe<L>, X, C, W>
 where
     L: Clone + Default + Into<usize>,
     B: Board<Anchor = Anchor<L>>,
-    X: ComputationExecutor<B, Pipe<L>, W, C> + Poison,
-    W: PixelWalk,
+    X: ComputationExecutor<B, Pipe<L>, C, W> + Poison,
+    W: Walk,
     C: Criterion,
     Self: Send,
 {

@@ -1,10 +1,9 @@
 use super::Ellipse;
 use super::SegmentRef;
-use crate::board::{Board, IntoBoard, Segment, SegmentRef as SegmentRefTrait};
-use crate::nails;
-use crate::nails::Handle;
 use derive_more::{Deref, DerefMut};
 use std::fmt::{Display, Formatter};
+use string_art_core::board::{Board, IntoBoard, Segment, SegmentRef as SegmentRefTrait};
+use string_art_core::nails::{self, Handle};
 
 impl<N: nails::Builder> IntoBoard for Ellipse<N> {
     type Board = EllipseBoard<N>;

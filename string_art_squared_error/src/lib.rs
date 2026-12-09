@@ -1,113 +1,12 @@
-//! How the computation scores each candidate line.
-//!
-//! The criterion is a type parameter of [`Computation`](crate::Computation),
-//! monomorphized like the walker, so choosing one costs nothing at run time.
-//! Three ship with the crate:
-//!
-//! * [`Mean`] — mean remaining energy of the line. The original criterion and
-//!   the default. It keeps no state and its search loop is the walker's
-//!   [`accumulate`](PixelWalk::accumulate), unchanged.
-//! * [`SquaredError`] — the greedy step that most reduces the squared error.
-//! * [`SquaredErrorAlpha`] — the same, divided by `L^α` (`L` = pixels of the
-//!   line), to trade coverage for local detail.
-//!
-//! # Squared error without per-pixel arithmetic in the search
+//! Squared-error criteria for string_art: [`SquaredError`] and its length-weighted
+//! variant [`SquaredErrorAlpha`].
 //!
 //! If a thread crosses a pixel with remaining energy `r`, the squared residual
-//! drops by `Δ = r² − f(r)²`, where `f` is the [`Decay`]. `Δ` depends only on
-//! `r` and the decay, so the squared-error criteria keep one `Δ` per pixel
-//! (their [`Criterion::Scores`]). It is updated only for the pixels of the
-//! chosen line, and the search just sums it with [`PixelWalk::sum`]: the same
-//! loop as the mean, over a buffer of the same size.
-//!
-//! `Δ` lives in `[0, 1)`, so the squares are done in [`Frac`] (32×32→64 bits)
-//! and only the sum is a [`Scalar`].
-//!
-//! # Contract
-//!
-//! The scores are built from the weights and the decay, and kept in sync by
-//! [`Criterion::apply`]. Changing the weights of a color map from outside the
-//! computation leaves them stale.
+//! drops by `Δ = r² − f(r)²`. `Δ` depends only on `r` and the decay, so the
+//! criterion keeps one `Δ` per pixel and the search just sums it.
 
-use crate::decay::Decay;
-use crate::geometry::{Rect, Segment};
-use crate::num::{Frac, Scalar};
-use crate::walk::PixelWalk;
-
-/// Scores candidate lines and applies the chosen one.
-pub trait Criterion {
-    /// State kept per color map.
-    type Scores;
-
-    /// Score of a candidate. The highest wins; ties go to the highest segment
-    /// index.
-    type Score: Copy + Ord + Default;
-
-    /// Builds the state of a color map. Called at construction and whenever
-    /// the decay changes.
-    fn init(&self, rect: Rect<usize>, weights: &[Frac], decay: Decay) -> Self::Scores;
-
-    /// Scores one candidate. This is the search loop.
-    fn score<W: PixelWalk>(
-        &self,
-        walk: &W,
-        key: usize,
-        segment: &Segment<f32>,
-        weights: &[Frac],
-        scores: &Self::Scores,
-    ) -> Self::Score;
-
-    /// Applies `decay` to the chosen line and updates the state.
-    fn apply<W: PixelWalk>(
-        &self,
-        walk: &W,
-        key: usize,
-        segment: &Segment<f32>,
-        weights: &mut [Frac],
-        scores: &mut Self::Scores,
-        decay: Decay,
-    );
-}
-
-/// Mean remaining energy of the line.
-///
-/// Indifferent to the line's length, so it tends to pick short lines through
-/// dark areas.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Mean;
-
-impl Criterion for Mean {
-    type Scores = ();
-    type Score = Scalar;
-
-    #[inline]
-    fn init(&self, _rect: Rect<usize>, _weights: &[Frac], _decay: Decay) {}
-
-    #[inline]
-    fn score<W: PixelWalk>(
-        &self,
-        walk: &W,
-        key: usize,
-        segment: &Segment<f32>,
-        weights: &[Frac],
-        _scores: &(),
-    ) -> Scalar {
-        walk.accumulate(key, segment, weights)
-    }
-
-    #[inline]
-    fn apply<W: PixelWalk>(
-        &self,
-        walk: &W,
-        key: usize,
-        segment: &Segment<f32>,
-        weights: &mut [Frac],
-        _scores: &mut (),
-        decay: Decay,
-    ) {
-        walk.apply_decay(key, segment, weights, decay);
-    }
-}
+use string_art_core::geometry::{Rect, Segment};
+use string_art_core::{Criterion, Decay, Frac, Scalar, Walk};
 
 /// Reduction of the squared error: `Σ r² − f(r)²` along the line.
 ///
@@ -124,7 +23,7 @@ impl Criterion for SquaredError {
     }
 
     #[inline]
-    fn score<W: PixelWalk>(
+    fn score<W: Walk>(
         &self,
         walk: &W,
         key: usize,
@@ -136,7 +35,7 @@ impl Criterion for SquaredError {
     }
 
     #[inline]
-    fn apply<W: PixelWalk>(
+    fn apply<W: Walk>(
         &self,
         walk: &W,
         key: usize,
@@ -152,11 +51,11 @@ impl Criterion for SquaredError {
 /// Reduction of the squared error divided by `L^α`, where `L` is the number of
 /// pixels of the line.
 ///
-/// * `α = 0`: same choices as [`SquaredError`] (coverage).
-/// * `α = 1`: mean reduction per pixel, close to [`Mean`] (local detail).
+/// * `α = 0`: same choices as `SquaredError` (coverage).
+/// * `α = 1`: mean reduction per pixel, close to `Mean` (local detail).
 ///
 /// It costs one table lookup and one multiplication per candidate, not per
-/// pixel. For `α = 0` use [`SquaredError`], which skips them.
+/// pixel. For `α = 0` use `SquaredError`, which skips them.
 #[derive(Clone, Copy, Debug)]
 pub struct SquaredErrorAlpha {
     alpha: f64,
@@ -209,7 +108,7 @@ impl Criterion for SquaredErrorAlpha {
     }
 
     #[inline]
-    fn score<W: PixelWalk>(
+    fn score<W: Walk>(
         &self,
         walk: &W,
         key: usize,
@@ -228,7 +127,7 @@ impl Criterion for SquaredErrorAlpha {
     }
 
     #[inline]
-    fn apply<W: PixelWalk>(
+    fn apply<W: Walk>(
         &self,
         walk: &W,
         key: usize,
@@ -257,7 +156,7 @@ fn reductions(weights: &[Frac], decay: Decay) -> Vec<Frac> {
 }
 
 #[inline]
-fn apply_tracked<W: PixelWalk>(
+fn apply_tracked<W: Walk>(
     walk: &W,
     key: usize,
     segment: &Segment<f32>,

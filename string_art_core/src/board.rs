@@ -38,15 +38,14 @@ pub struct Segment {
 }
 
 impl From<Seg> for Segment {
+    #[inline]
     fn from(segment: Seg) -> Self {
-        Self {
-            segment,
-            is_used: false,
-        }
+        Self::new(segment)
     }
 }
 
 impl Segment {
+    #[inline]
     pub fn new(segment: Seg) -> Self {
         Self {
             segment,
@@ -54,15 +53,18 @@ impl Segment {
         }
     }
 
+    #[inline]
     pub fn get_segment(&self) -> &Seg {
         &self.segment
     }
+    #[inline]
     pub fn is_used(&self) -> bool {
         self.is_used
     }
 
+    #[inline]
     pub fn set_used(&mut self) {
-        debug_assert_eq!(self.is_used, false);
+        debug_assert!(!self.is_used);
         self.is_used = true;
     }
 }

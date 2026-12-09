@@ -1,10 +1,8 @@
+//! Traits a nail shape implements, and the [`Anchor`] shared by all of them.
+
 mod anchor;
-pub mod circular;
-mod point;
 
 pub use anchor::Anchor;
-pub use circular::Circular;
-pub use point::Point;
 
 use crate::geometry;
 

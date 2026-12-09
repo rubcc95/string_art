@@ -1,6 +1,6 @@
-use crate::geometry::*;
-use crate::nails;
 use derive_more::*;
+use string_art_core::geometry::*;
+use string_art_core::nails;
 
 #[derive(Clone, Copy, Debug, Deref, DerefMut, From)]
 pub struct Circular(pub f32);
@@ -78,6 +78,7 @@ impl Direction {
         Self(circle::Direction::CounterClockWise),
     ];
 
+    #[inline]
     pub fn reversed(self) -> Self {
         match self.0 {
             circle::Direction::ClockWise => Self::COUNTER_CLOCK_WISE,
@@ -96,10 +97,12 @@ impl nails::Handle for Circular {
     type Nail = Point<f32>;
     type Link = Direction;
 
+    #[inline]
     fn next_anchor(&self, anchor: nails::Anchor<Direction>) -> nails::Anchor<Direction> {
         anchor
     }
 
+    #[inline]
     fn index_of(&self, link: &Self::Link) -> usize {
         match link.0 {
             circle::Direction::ClockWise => 0,
@@ -107,6 +110,7 @@ impl nails::Handle for Circular {
         }
     }
 
+    #[inline]
     fn reversed(&self, mut anchor: nails::Anchor<Self::Link>) -> nails::Anchor<Self::Link> {
         anchor.link = anchor.link.reversed();
         anchor
@@ -124,7 +128,7 @@ use error::Error;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{geometry::Point, nails::Builder};
+    use string_art_core::{geometry::Point, nails::Builder};
 
     #[test]
     fn test_circular_tangents_are_correct() {

@@ -1,5 +1,5 @@
 [package]
-name = "string_art_gpui"
+name = "string_art_app"
 description = "GPUI frontend for string_art."
 version.workspace = true
 edition.workspace = true
@@ -28,7 +28,7 @@ multithreaded = [
 ]
 
 [dependencies]
-string_art = { workspace = true }
+string_art = { workspace = true, features = ["cached", "squared-error", "serial"] }
 string_art_serial = { workspace = true }
 image = { workspace = true, features = [
     "bmp",

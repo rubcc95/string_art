@@ -10,6 +10,7 @@ pub enum Decay {
 }
 
 impl Decay {
+    #[inline]
     pub fn compute(&self, weight: Frac) -> Frac {
         match *self {
             Self::Flat(amount) => {

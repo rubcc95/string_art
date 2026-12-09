@@ -1,5 +1,5 @@
 use string_art::{
-    Clip, Computation, Decay, Ellipse, Frac, Monocolor,
+    Clip, Computation, Decay, Ellipse, Frac, Mean, Monocolor,
     board::IntoBoard,
     computation::ComputationExecutor,
     geometry::Rect,
@@ -25,7 +25,7 @@ fn test_image(size: u32) -> image::RgbImage {
 
 /// Same as [`run`], but returns the time of the computation phase (the
 /// [`STEPS`] steps), not counting image, map, and board preparation.
-pub fn run_timed<X: ComputationExecutor<BenchBoard, Monocolor<Anchor<Direction>>, Clip>>(
+pub fn run_timed<X: ComputationExecutor<BenchBoard, Monocolor<Anchor<Direction>>, Mean, Clip>>(
     par: X,
 ) -> f64 {
     let image = test_image(SIZE);
@@ -45,6 +45,8 @@ pub fn run_timed<X: ComputationExecutor<BenchBoard, Monocolor<Anchor<Direction>>
         board,
         rect,
         Decay::Flat(Frac::from_num(0.2)),
+        Mean,
+        |_| Ok::<_, std::convert::Infallible>(Clip::new(rect)),
     )
     .expect("the color map does not match the area");
 
@@ -55,7 +57,7 @@ pub fn run_timed<X: ComputationExecutor<BenchBoard, Monocolor<Anchor<Direction>>
     start.elapsed().as_secs_f64() * 1000.0
 }
 
-pub fn run<X: ComputationExecutor<BenchBoard, Monocolor<Anchor<Direction>>, Clip>>(par: X) {
+pub fn run<X: ComputationExecutor<BenchBoard, Monocolor<Anchor<Direction>>, Mean, Clip>>(par: X) {
     let _ = run_timed(par);
 }
 

@@ -1,3 +1,4 @@
+/// A nail position together with the link it leaves through.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Anchor<L> {
     pub idx: usize,
