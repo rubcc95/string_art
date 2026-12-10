@@ -37,6 +37,8 @@ string_art_threads = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 
 [features]
+cached = ["dep:string_art_cached"]
+clip = ["dep:string_art_clip"]
 default = [
     "image",
     "ellipse",
@@ -47,19 +49,33 @@ default = [
     "monochrome",
     "threads",
 ]
-cached = ["dep:string_art_cached"]
-clip = ["dep:string_art_clip"]
 ellipse = ["dep:string_art_ellipse"]
 image = ["dep:image", "string_art_color/image", "string_art_monochrome?/image"]
 monochrome = ["dep:string_art_monochrome"]
-multicolor = ["dep:string_art_multicolor"]
 mean = ["dep:string_art_mean"]
+multicolor = ["dep:string_art_multicolor"]
 nail-circular = ["dep:string_art_nail_circular"]
 nail-point = ["dep:string_art_nail_point"]
 serde = ["string_art_core/serde"]
 serial = ["dep:string_art_serial"]
 squared-error = ["dep:string_art_squared_error"]
 threads = ["dep:string_art_threads"]
+
+[[example]]
+name = "multicolor_rings"
+required-features = ["image", "multicolor", "serial", "ellipse", "mean", "clip", "nail-circular"]
+
+[[example]]
+name = "multicolor_image"
+required-features = ["image", "multicolor", "serial", "ellipse", "mean", "clip", "nail-circular"]
+
+[[example]]
+name = "multicolor_image_debug"
+required-features = ["image", "multicolor", "serial", "ellipse", "mean", "clip", "nail-circular"]
+
+[[example]]
+name = "multicolor_dither"
+required-features = ["image", "multicolor"]
 
 [[example]]
 name = "parallel_check"
@@ -69,3 +85,6 @@ required-features = ["image", "serial", "threads"]
 name = "walk"
 harness = false
 required-features = ["clip", "cached", "squared-error"]
+
+[dev-dependencies]
+image = { workspace = true, features = ["jpeg", "png"] }

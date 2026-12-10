@@ -1,5 +1,5 @@
 use string_art_core::geometry::{Rect, Segment};
-use string_art_core::{Decay, Frac, Walk, Scalar, scalar_from_frac};
+use string_art_core::{Decay, Frac, Scalar, Walk, scalar_from_frac};
 
 /// Walks segments on demand with the integer Bresenham line.
 ///

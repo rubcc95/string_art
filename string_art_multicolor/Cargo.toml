@@ -16,8 +16,9 @@ publish.workspace = true
 [dependencies]
 string_art_core = { workspace = true }
 string_art_color = { workspace = true }
+string_art_grid = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 string_art_geometry = { workspace = true }
-string_art_grid = { workspace = true }
+image = { workspace = true, features = ["png"] }

@@ -12,6 +12,8 @@ const CANCEL_CHECK_INTERVAL: usize = 1024;
 #[derive(Debug, Clone)]
 pub struct Ellipse<N: nails::Builder> {
     segments: Vec<Segment>,
+    /// Rectangle the ellipse is inscribed in.
+    rect: Rect<f32>,
     handle: N::Handle,
     min_nail_distance: usize,
     nail_count: usize,
@@ -97,6 +99,7 @@ impl<N: nails::Builder> Ellipse<N> {
 
         let this = Self {
             segments,
+            rect,
             handle: nail_builder.anchor_builder(),
             min_nail_distance,
             nail_count,
@@ -105,6 +108,16 @@ impl<N: nails::Builder> Ellipse<N> {
         #[cfg(debug_assertions)]
         Self::debug_assert_links(&this.handle);
         Ok(this)
+    }
+
+    /// Whether `point` is inside the ellipse inscribed in the rectangle.
+    pub fn is_inside(&self, point: geometry::Point<f32>) -> bool {
+        let (rx, ry) = (0.5 * self.rect.width, 0.5 * self.rect.height);
+        if rx <= 0. || ry <= 0. {
+            return false;
+        }
+        let (dx, dy) = ((point.x - rx) / rx, (point.y - ry) / ry);
+        dx * dx + dy * dy <= 1.
     }
 
     /// Verifies once, and only in debug, the `Links` contract: that the

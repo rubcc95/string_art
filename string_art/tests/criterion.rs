@@ -3,12 +3,12 @@
 #![cfg(all(feature = "clip", feature = "cached"))]
 
 use std::convert::Infallible;
+use string_art::Walk;
 use string_art::board::{Board, IntoBoard, SegmentRef};
 use string_art::computation::Pipeline;
 use string_art::criterion::reduction;
 use string_art::geometry::Rect;
 use string_art::nails::{Anchor, Circular, circular::Direction};
-use string_art::Walk;
 use string_art::walk::{CacheTooLarge, Cached, Clip};
 use string_art::*;
 

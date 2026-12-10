@@ -39,6 +39,35 @@ pub trait Pipeline: Iterator<Item = Self::Index> {
     }
 }
 
+/// Something that becomes a [`Pipeline`] once the board is known, like
+/// [`IntoBoard`] does for the board. It is what [`Computation::new`] takes, so
+/// a pipeline that depends on the shape of the board is built with it instead
+/// of being half-built until the computation tells it.
+///
+/// Every [`Pipeline`] is an `IntoPipeline` of itself.
+pub trait IntoPipeline<B: Board> {
+    type Pipeline: Pipeline<Anchor = B::Anchor>;
+    /// Why the pipeline could not be built; [`Infallible`] if it cannot fail.
+    type Error;
+
+    /// Builds the pipeline for `board`, whose weight maps cover `rect`.
+    fn into_pipeline(self, board: &B, rect: Rect<usize>) -> Result<Self::Pipeline, Self::Error>;
+}
+
+impl<B, P> IntoPipeline<B> for P
+where
+    B: Board,
+    P: Pipeline<Anchor = B::Anchor>,
+{
+    type Pipeline = P;
+    type Error = Infallible;
+
+    #[inline]
+    fn into_pipeline(self, _: &B, _: Rect<usize>) -> Result<P, Infallible> {
+        Ok(self)
+    }
+}
+
 pub trait ComputationExecutor<B, P, C, W>:
     for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, C, W>>
 where
@@ -169,16 +198,19 @@ pub struct RectAreaError;
 
 /// Why a computation could not be built.
 ///
-/// `E` is the error of the walker factory; it is [`Infallible`] for walkers
-/// that cannot fail.
+/// `E` is the error of the walker factory and `F` the one of the pipeline
+/// ([`IntoPipeline::Error`]); each is [`Infallible`] for those that cannot
+/// fail.
 #[derive(Debug, thiserror::Error)]
-pub enum ComputationError<E = Infallible> {
+pub enum ComputationError<E = Infallible, F = Infallible> {
     #[error(transparent)]
     Area(#[from] RectAreaError),
     #[error("The computation was cancelled.")]
     Cancelled,
     #[error("{0}")]
     Walk(E),
+    #[error("{0}")]
+    Pipeline(F),
 }
 
 impl<B, P: Pipeline, X, C: Criterion, W: Walk> Computation<B, P, X, C, W> {
@@ -235,20 +267,22 @@ where
     X: for<'a> Executor<WorkBuffer<P, C>, ComputationWork<'a, B, P, C, W>>,
 {
     /// Builds the board from `into_board` (sized from `par.workers()`), then
-    /// the walker from the board with `make_walk`, and starts the computation.
+    /// the walker from the board with `make_walk` and the pipeline from the
+    /// board with `into_pipeline`, and starts the computation.
     ///
     /// Never returns [`ComputationError::Cancelled`].
-    pub fn new<T, E>(
+    pub fn new<T, I, E>(
         par: X,
-        pipeline: P,
+        pipeline: I,
         into_board: T,
         rect: Rect<usize>,
         decay: Decay,
         criterion: C,
         make_walk: impl FnOnce(&B) -> Result<W, E>,
-    ) -> Result<Self, ComputationError<E>>
+    ) -> Result<Self, ComputationError<E, I::Error>>
     where
         T: IntoBoard<Board = B>,
+        I: IntoPipeline<B, Pipeline = P>,
     {
         static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
         Self::new_with_cancel(
@@ -266,22 +300,26 @@ where
     /// Same as [`Self::new`], but checks `cancel` while the first best line of
     /// every color map is resolved.
     #[allow(clippy::too_many_arguments)]
-    pub fn new_with_cancel<T, E>(
+    pub fn new_with_cancel<T, I, E>(
         par: X,
-        pipeline: P,
+        pipeline: I,
         into_board: T,
         rect: Rect<usize>,
         decay: Decay,
         criterion: C,
         make_walk: impl FnOnce(&B) -> Result<W, E>,
         cancel: &AtomicBool,
-    ) -> Result<Self, ComputationError<E>>
+    ) -> Result<Self, ComputationError<E, I::Error>>
     where
         T: IntoBoard<Board = B>,
+        I: IntoPipeline<B, Pipeline = P>,
     {
         let workers = par.workers();
         let board = into_board.into_board(workers);
         let walk = make_walk(&board).map_err(ComputationError::Walk)?;
+        let pipeline = pipeline
+            .into_pipeline(&board, rect)
+            .map_err(ComputationError::Pipeline)?;
         let mut this = Self {
             pipeline,
             inner: Inner {

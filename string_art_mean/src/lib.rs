@@ -1,5 +1,5 @@
 use string_art_core::geometry::{Rect, Segment};
-use string_art_core::{Criterion, Decay, Frac, Walk, Scalar};
+use string_art_core::{Criterion, Decay, Frac, Scalar, Walk};
 
 /// Mean remaining energy of the line.
 ///

@@ -1,15 +1,14 @@
 use derive_more::*;
 use string_art_grid::Grid;
 
-
 #[derive(Clone, Debug, Deref, DerefMut, From)]
 pub struct Image<C = (f32, f32, f32)>(pub Grid<C>);
 
 #[cfg(feature = "image")]
 mod from_image {
-    use super::*;    
-    use string_art_geometry::Rect;
+    use super::*;
     use image::*;
+    use string_art_geometry::Rect;
 
     impl From<DynamicImage> for Image {
         fn from(value: DynamicImage) -> Self {

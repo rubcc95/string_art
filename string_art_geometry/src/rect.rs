@@ -2,7 +2,7 @@ use crate::{Point, Segment};
 use num_traits::*;
 use std::ops::*;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq,)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rect<T> {
     pub height: T,
@@ -35,8 +35,7 @@ impl<T> From<Rect<T>> for Point<T> {
 
 impl<S: NumCast> Rect<S> {
     pub fn cast<I: NumCast>(self) -> Option<Rect<I>> {
-        cast(self.width)
-            .and_then(|width| cast(self.height).map(|height| Rect { width, height }))
+        cast(self.width).and_then(|width| cast(self.height).map(|height| Rect { width, height }))
     }
 }
 

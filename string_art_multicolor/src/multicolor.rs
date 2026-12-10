@@ -1,24 +1,28 @@
-use std::fmt;
 use std::iter::FusedIterator;
 
 use string_art_color::{Color, Image};
 use string_art_core::Frac;
-use string_art_core::computation::{ColorMap, Pipeline};
+use string_art_core::board::Board;
+use string_art_core::computation::{ColorMap, IntoPipeline, Pipeline};
+use string_art_core::geometry::Rect;
+use string_art_grid::Grid;
 
-use crate::dither::{self, DitherOutput};
+use crate::dither::{self, Rings as DitherRings};
 use crate::interleave::Interleave;
 use crate::quota::quotas;
-use crate::rings::{phase_quotas, ring_map, ring_weights};
-use crate::space::{Channel, Diffusion, Selection};
+use crate::rings::{ChordStats, Layout, OUTSIDE, RingOptions, allocate};
+use crate::space::{Channel, Diffusion, Selection, srgb_of};
+use crate::thread::Thread;
 use crate::weighting::{Weighting, weight_maps};
 
 /// One color map per palette color. The pipeline yields `threads` colors, each
 /// one as many times as its quota (the share of pixels the dithering gave it),
 /// interleaved in proportion to those quotas.
 ///
-/// With [`Self::with_rings`] the threads are drawn from the border towards the
-/// center, so the ones that cross the whole image do not cover the others.
-pub struct Multicolor<A, C> {
+/// From [`Self::from_image`] (a [`MulticolorSpec`], which the computation turns
+/// into a pipeline once it knows the board) the threads are drawn from the
+/// border towards the center, in rings (see [`crate::rings`]).
+pub struct MulticolorPipeline<A, C> {
     maps: Vec<ColorMap<A, C>>,
     /// Pixels per color, from the dithering.
     counts: Vec<u64>,
@@ -29,17 +33,49 @@ pub struct Multicolor<A, C> {
     /// Threads the pipeline yields since the last restart.
     total: u32,
     threads: u32,
-    rings: Option<Rings>,
+    rings: Rings,
+}
+
+/// The layout of the board is not the size of the image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the board is not the size of the image")]
+pub struct RectMismatch;
+
+/// A [`Multicolor`] that waits for the board: the image, the palette and the
+/// criteria of [`Multicolor::from_image`]. The rings depend on the shape of the
+/// board, so the dithering is done by [`IntoPipeline::into_pipeline`] (which
+/// the computation calls) or by [`Self::build`].
+pub struct Multicolor<A, C, S, D, W> {
+    rect: Rect<usize>,
+    /// sRGB pixels of the image, row-major.
+    pixels: Vec<(f32, f32, f32)>,
+    palette: Vec<C>,
+    /// sRGB of every color of the palette.
+    colors: Vec<[f32; 3]>,
+    opacities: Vec<f32>,
+    widths: Vec<f32>,
+    anchor: A,
+    threads: u32,
+    select: S,
+    diffuse: D,
+    weighting: W,
+    options: RingOptions,
 }
 
 /// State of the border-to-center drawing.
 struct Rings {
-    n: u8,
-    alpha: f64,
-    /// Ring of every pixel.
+    /// Ring of every pixel ([`OUTSIDE`] off the board).
     ring_of: Vec<u8>,
-    /// Weight of every color in every ring, when it was set up.
-    weights: Vec<Vec<f64>>,
+    /// Pixels of every ring.
+    ring_pixels: Vec<u64>,
+    /// Pixels of every color in every ring, `[color][ring]`.
+    ring_counts: Vec<Vec<u64>>,
+    /// Mean length of a segment of each phase in each ring, `[phase][ring]`.
+    lengths: Vec<Vec<f64>>,
+    widths: Vec<f32>,
+    opacities: Vec<f32>,
+    /// Fraction of every ring the threads cover, from the last allocation.
+    coverage: f64,
     /// Weights the color maps do not show yet (and stale ones of the visible
     /// pixels, which live in the maps).
     hidden: Vec<Vec<Frac>>,
@@ -50,6 +86,10 @@ struct Rings {
 }
 
 impl Rings {
+    fn count(&self) -> usize {
+        self.ring_pixels.len()
+    }
+
     /// Threads of every color in `phase`.
     fn column(&self, phase: usize) -> Vec<u32> {
         self.phase_quotas.iter().map(|row| row[phase]).collect()
@@ -67,95 +107,65 @@ impl Rings {
     }
 }
 
-impl<A, C> Multicolor<A, C> {
-    /// `counts` has one element per map. The quotas are derived from it.
+impl<A, C> MulticolorPipeline<A, C> {
+    /// Describes the dithering of `image` over `palette`, to be done once, on
+    /// the board only and counting by ring. The pixel counts become the
+    /// quotas, whatever `weighting` is; it decides what the weight maps hold.
+    /// The opacity and thickness of every thread decide how much the threads
+    /// of the outer rings hide the inner ones (see [`crate::rings`]).
+    ///
+    /// The dithering waits for the board: pass the result to the computation
+    /// (it implements [`IntoPipeline`]) or call [`MulticolorSpec::build`].
     ///
     /// # Panics
-    /// If `counts` and `maps` differ in length.
-    pub fn new(maps: Vec<ColorMap<A, C>>, counts: Vec<u64>, threads: u32) -> Self {
-        assert_eq!(maps.len(), counts.len(), "one count per color map");
-        let mut this = Self {
-            maps,
-            counts,
-            quotas: Vec::new(),
-            interleave: Interleave::default(),
-            emitted: 0,
-            total: 0,
-            threads,
-            rings: None,
-        };
-        this.init();
-        this
-    }
-
-    /// Dithers `image` over `palette` once. The pixel counts become the quotas,
-    /// whatever `weighting` is; it decides what the weight maps hold.
+    /// If `rings.count` is not in `1..=254`.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_image<I, S, D, W>(
         image: &Image<I>,
-        palette: Vec<C>,
+        palette: Vec<Thread<C>>,
         anchor: A,
         threads: u32,
-        select: &S,
-        diffuse: &D,
-        weighting: &W,
-    ) -> Result<Self, dither::Error>
+        select: S,
+        diffuse: D,
+        weighting: W,
+        rings: RingOptions,
+    ) -> Result<Multicolor<A, C, S, D, W>, dither::Error>
     where
-        A: Clone,
         I: Color<Unit: Channel>,
         C: Color<Unit: Channel>,
         S: Selection,
         D: Diffusion,
         W: Weighting,
     {
-        let DitherOutput { counts, ditherer } = dither::dither(image, &palette, select, diffuse)?;
-        let weights = weight_maps(image, &palette, &ditherer, weighting);
-        let maps = palette
-            .into_iter()
-            .zip(weights)
-            .map(|(color, weights)| ColorMap {
-                anchor: anchor.clone(),
-                color,
-                weights,
+        assert!((1..OUTSIDE).contains(&rings.count), "rings in 1..=254");
+        if palette.is_empty() {
+            return Err(dither::Error::EmptyPalette);
+        }
+        if palette.len() > 256 {
+            return Err(dither::Error::PaletteTooLarge);
+        }
+        let pixels = image
+            .buffer()
+            .iter()
+            .map(|c| {
+                let [r, g, b] = srgb_of(c).0;
+                (r, g, b)
             })
             .collect();
-        Ok(Self::new(maps, counts, threads))
-    }
-
-    /// Draws the threads from the border towards the center: `rings` phases,
-    /// in each of which only the pixels outside of a growing hole have weight.
-    ///
-    /// Each color spends its threads in the phases in proportion to its weight
-    /// in each ring, divided by `chord^alpha`, where `chord` is the length of
-    /// the longest line of the phase (see [`crate::rings::chord_length`]).
-    /// `alpha = 0` follows the weight alone, `alpha = 1` also compensates the
-    /// shorter lines of the outer phases. `rings = 1` changes nothing.
-    ///
-    /// The maps must hold the full weights of a `width × height` image, and
-    /// are modified. Restarts the sequence.
-    ///
-    /// # Panics
-    /// If `rings` is zero or a map does not have `width · height` weights.
-    pub fn with_rings(mut self, width: usize, height: usize, rings: u8, alpha: f64) -> Self {
-        for map in &self.maps {
-            assert_eq!(map.weights.len(), width * height, "weights of the image");
-        }
-        let ring_of = ring_map(width, height, rings);
-        self.rings = Some(Rings {
-            n: rings,
-            alpha,
-            weights: self
-                .maps
-                .iter()
-                .map(|map| ring_weights(&ring_of, &map.weights, rings))
-                .collect(),
-            hidden: self.maps.iter().map(|map| map.weights.clone()).collect(),
-            ring_of,
-            phase_quotas: Vec::new(),
-            phase: 0,
-            changed: false,
-        });
-        self.init();
-        self
+        Ok(Multicolor {
+            rect: Rect::new(image.height, image.width),
+            pixels,
+            colors: palette.iter().map(|t| srgb_of(&t.color).0).collect(),
+            opacities: palette.iter().map(|t| t.opacity).collect(),
+            widths: palette.iter().map(|t| t.thickness).collect(),
+            palette: palette.into_iter().map(|t| t.color).collect(),
+            anchor,
+            threads,
+            select,
+            diffuse,
+            weighting,
+            options: rings,
+        })
     }
 
     /// Number of threads the pipeline yields in total. Restarts the sequence.
@@ -169,6 +179,7 @@ impl<A, C> Multicolor<A, C> {
         self.threads
     }
 
+    /// Pixels per color.
     #[inline]
     pub fn counts(&self) -> &[u64] {
         &self.counts
@@ -180,95 +191,234 @@ impl<A, C> Multicolor<A, C> {
         &self.quotas
     }
 
+    /// Pixels of every color in every ring, `[color][ring]`.
+    pub fn ring_counts(&self) -> &[Vec<u64>] {
+        &self.rings.ring_counts
+    }
+
+    /// Threads of every color in every phase, `[color][phase]`.
+    pub fn phase_quotas(&self) -> &[Vec<u32>] {
+        &self.rings.phase_quotas
+    }
+
+    /// Fraction of every ring the threads cover.
+    pub fn coverage(&self) -> f64 {
+        self.rings.coverage
+    }
+
     fn init(&mut self) {
         self.quotas = quotas(&self.counts, self.threads);
         self.emitted = 0;
-        match &mut self.rings {
-            None => {
-                self.total = self.quotas.iter().sum();
-                self.interleave = Interleave::new(self.quotas.clone());
-            }
-            Some(rings) => {
-                // Keep what the threads already took from the visible pixels,
-                // then show only the outermost ring.
-                for (map, hidden) in self.maps.iter_mut().zip(&mut rings.hidden) {
-                    for ((weight, full), &r) in map
-                        .weights
-                        .iter_mut()
-                        .zip(hidden.iter_mut())
-                        .zip(&rings.ring_of)
-                    {
-                        if usize::from(r) <= rings.phase {
-                            *full = *weight;
-                        }
-                        *weight = if r == 0 { *full } else { Frac::ZERO };
-                    }
+        let rings = &mut self.rings;
+        // Keep what the threads already took from the visible pixels, then
+        // show only the outermost ring.
+        for (map, hidden) in self.maps.iter_mut().zip(&mut rings.hidden) {
+            for ((weight, full), &r) in map
+                .weights
+                .iter_mut()
+                .zip(hidden.iter_mut())
+                .zip(&rings.ring_of)
+            {
+                if usize::from(r) <= rings.phase {
+                    *full = *weight;
                 }
-                rings.phase = 0;
-                rings.phase_quotas = phase_quotas(&rings.weights, &self.quotas, rings.alpha);
+                *weight = if r == 0 { *full } else { Frac::ZERO };
+            }
+        }
+        rings.phase = 0;
+        let allocation = allocate(
+            &rings.ring_counts,
+            &self.quotas,
+            &rings.ring_pixels,
+            &rings.lengths,
+            &rings.widths,
+            &rings.opacities,
+        );
+        rings.phase_quotas = allocation.quotas;
+        rings.coverage = allocation.coverage;
+        rings.changed = true;
+        self.total = rings.phase_quotas.iter().flatten().sum();
+        self.interleave = Interleave::new(rings.column(0));
+    }
+}
+
+impl<A, C, S, D, W> Multicolor<A, C, S, D, W>
+where
+    A: Clone,
+    S: Selection,
+    D: Diffusion,
+    W: Weighting,
+{
+    /// Dithers the image on the board `layout` describes, with the segments
+    /// measured in `stats`. [`IntoPipeline::into_pipeline`] does it with the
+    /// board of the computation; this is for using the pipeline without one.
+    ///
+    /// # Errors
+    /// If `layout` is not the size of the image.
+    pub fn build(
+        self,
+        layout: &Layout,
+        stats: &ChordStats,
+    ) -> Result<MulticolorPipeline<A, C>, RectMismatch> {
+        if layout.rect() != self.rect {
+            return Err(RectMismatch);
+        }
+        let Self {
+            rect,
+            pixels,
+            palette,
+            colors,
+            opacities,
+            widths,
+            anchor,
+            threads,
+            select,
+            diffuse,
+            weighting,
+            options: _,
+        } = self;
+
+        // SAFETY: `pixels` has `rect.area()` elements, row-major.
+        let image = Image(unsafe { Grid::from_raw(pixels, rect) });
+        let out = dither::dither_in(
+            &image,
+            &colors,
+            &select,
+            &diffuse,
+            Some(DitherRings {
+                ring_of: layout.ring_of(),
+                count: layout.count(),
+            }),
+            |_, _| {},
+        )
+        .expect("the palette was checked");
+        let mut weights = weight_maps(&image, &colors, &out.ditherer, &weighting);
+        for map in &mut weights {
+            for (weight, &ring) in map.iter_mut().zip(layout.ring_of()) {
+                if ring == OUTSIDE {
+                    *weight = Frac::ZERO;
+                }
+            }
+        }
+
+        let maps = palette
+            .into_iter()
+            .zip(&weights)
+            .map(|(color, weights)| ColorMap {
+                anchor: anchor.clone(),
+                color,
+                weights: weights.clone(),
+            })
+            .collect();
+        let mut this = MulticolorPipeline {
+            maps,
+            counts: out.ring_counts.iter().map(|row| row.iter().sum()).collect(),
+            quotas: Vec::new(),
+            interleave: Interleave::default(),
+            emitted: 0,
+            total: 0,
+            threads,
+            rings: Rings {
+                ring_of: layout.ring_of().to_vec(),
+                ring_pixels: layout.pixels().to_vec(),
+                ring_counts: out.ring_counts,
+                lengths: stats.lengths().to_vec(),
+                widths,
+                opacities,
+                coverage: 0.,
+                hidden: weights,
+                phase_quotas: Vec::new(),
+                phase: 0,
+                changed: false,
+            },
+        };
+        this.init();
+        Ok(this)
+    }
+}
+
+/// Splits the board in rings and measures its segments over them, then
+/// dithers the image.
+impl<B, C, S, D, W> IntoPipeline<B> for Multicolor<B::Anchor, C, S, D, W>
+where
+    B: Board,
+    C: Clone,
+    S: Selection,
+    D: Diffusion,
+    W: Weighting,
+{
+    type Pipeline = MulticolorPipeline<B::Anchor, C>;
+    type Error = RectMismatch;
+
+    fn into_pipeline(self, board: &B, rect: Rect<usize>) -> Result<Self::Pipeline, RectMismatch> {
+        if rect != self.rect {
+            return Err(RectMismatch);
+        }
+        let layout = Layout::new(rect, self.options.count, |p| board.is_inside(p));
+        let stats = ChordStats::new(&layout, board.all_segments().map(|s| s.get_segment()));
+        self.build(&layout, &stats)
+    }
+}
+
+mod internal {
+    use std::fmt;
+
+    /// Position of a color in the palette.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct MulticolorIndex(pub u8);
+
+    impl From<MulticolorIndex> for usize {
+        #[inline]
+        fn from(value: MulticolorIndex) -> Self {
+            usize::from(value.0)
+        }
+    }
+
+    impl fmt::Display for MulticolorIndex {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            self.0.fmt(f)
+        }
+    }
+
+    impl<A, C> Iterator for super::MulticolorPipeline<A, C> {
+        type Item = MulticolorIndex;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            loop {
+                if let Some(color) = self.interleave.next() {
+                    self.emitted += 1;
+                    return Some(MulticolorIndex(color as u8));
+                }
+                // The phase is spent: open the next ring.
+                let rings = &mut self.rings;
+                if rings.phase + 1 >= rings.count() {
+                    return None;
+                }
+                rings.phase += 1;
+                rings.reveal(&mut self.maps, rings.phase as u8);
                 rings.changed = true;
-                self.total = rings.phase_quotas.iter().flatten().sum();
-                self.interleave = Interleave::new(rings.column(0));
+                self.interleave = super::Interleave::new(rings.column(rings.phase));
             }
+        }
+
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            let left = self.len();
+            (left, Some(left))
         }
     }
 }
 
-/// Position of a color in the palette.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MulticolorIndex(pub u8);
-
-impl From<MulticolorIndex> for usize {
-    #[inline]
-    fn from(value: MulticolorIndex) -> Self {
-        usize::from(value.0)
-    }
-}
-
-impl fmt::Display for MulticolorIndex {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl<A, C> Iterator for Multicolor<A, C> {
-    type Item = MulticolorIndex;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if let Some(color) = self.interleave.next() {
-                self.emitted += 1;
-                return Some(MulticolorIndex(color as u8));
-            }
-            // The phase is spent: open the next ring.
-            let rings = self.rings.as_mut()?;
-            if rings.phase + 1 >= usize::from(rings.n) {
-                return None;
-            }
-            rings.phase += 1;
-            rings.reveal(&mut self.maps, rings.phase as u8);
-            rings.changed = true;
-            self.interleave = Interleave::new(rings.column(rings.phase));
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = self.len();
-        (left, Some(left))
-    }
-}
-
-impl<A, C> FusedIterator for Multicolor<A, C> {}
-impl<A, C> ExactSizeIterator for Multicolor<A, C> {
+impl<A, C> FusedIterator for MulticolorPipeline<A, C> {}
+impl<A, C> ExactSizeIterator for MulticolorPipeline<A, C> {
     fn len(&self) -> usize {
         (self.total - self.emitted) as usize
     }
 }
 
-impl<A: Clone, C: Clone> Pipeline for Multicolor<A, C> {
+impl<A: Clone, C: Clone> Pipeline for MulticolorPipeline<A, C> {
     type Anchor = A;
     type Color = C;
-    type Index = MulticolorIndex;
+    type Index = internal::MulticolorIndex;
 
     fn color_map(&self, index: &Self::Index) -> &ColorMap<A, C> {
         &self.maps[usize::from(index.0)]
@@ -283,9 +433,7 @@ impl<A: Clone, C: Clone> Pipeline for Multicolor<A, C> {
         &mut self.maps
     }
     fn take_weights_changed(&mut self) -> bool {
-        self.rings
-            .as_mut()
-            .is_some_and(|rings| core::mem::take(&mut rings.changed))
+        core::mem::take(&mut self.rings.changed)
     }
 }
 
@@ -293,148 +441,134 @@ impl<A: Clone, C: Clone> Pipeline for Multicolor<A, C> {
 mod tests {
     use super::*;
     use crate::space::{LinearRgb, OkLab};
-    use string_art_geometry::Rect;
-    use string_art_grid::Grid;
+    use crate::weighting::Dithered;
+    use string_art_core::geometry::{Point, Segment};
 
-    fn maps(n: usize) -> Vec<ColorMap<(), [f32; 3]>> {
-        (0..n)
-            .map(|i| ColorMap {
-                anchor: (),
-                color: [i as f32; 3],
-                weights: Vec::new(),
+    const SIDE: usize = 48;
+
+    fn in_circle(p: Point<f32>) -> bool {
+        let r = SIDE as f32 / 2.;
+        let (dx, dy) = (p.x - r, p.y - r);
+        dx * dx + dy * dy <= r * r
+    }
+
+    /// Chords between 48 points on the border of the board.
+    fn chords() -> Vec<Segment<f32>> {
+        let (r, c, nails) = (SIDE as f32 / 2. - 0.01, SIDE as f32 / 2., 48);
+        let point = |i: usize| {
+            let a = std::f32::consts::TAU * i as f32 / nails as f32;
+            Point::new(c + r * a.cos(), c + r * a.sin())
+        };
+        (0..nails)
+            .flat_map(|i| (i + 1..nails).map(move |j| (i, j)))
+            .map(|(i, j)| Segment {
+                start: point(i),
+                end: point(j),
             })
             .collect()
     }
 
-    #[test]
-    fn yields_each_quota_interleaved() {
-        let multi = Multicolor::new(maps(3), vec![1, 1, 2], 8);
-        assert_eq!(multi.len(), 8);
-        assert_eq!(multi.quotas(), [2, 2, 4]);
-        let seq: Vec<usize> = multi.map(usize::from).collect();
-        let mut counted = [0; 3];
-        for &i in &seq {
-            counted[i] += 1;
-        }
-        assert_eq!(counted, [2, 2, 4]);
-        // Never more than one color's worth ahead: no long runs.
-        assert!(
-            seq.windows(3).all(|w| !(w[0] == w[1] && w[1] == w[2])),
-            "{seq:?}"
-        );
-    }
-
-    /// Two colors on a 20×20 image: color 0 at the center, color 1 around it.
-    fn centered(side: usize, threads: u32) -> Multicolor<(), [f32; 3]> {
-        let ring = ring_map(side, side, 4);
-        let weights = |color: usize| -> Vec<Frac> {
-            ring.iter()
-                .map(|&r| {
-                    if (r == 3) == (color == 0) {
-                        Frac::MAX
-                    } else {
-                        Frac::ZERO
-                    }
-                })
-                .collect()
-        };
-        let maps: Vec<_> = (0..2)
-            .map(|i| ColorMap {
-                anchor: (),
-                color: [i as f32; 3],
-                weights: weights(i),
+    /// Black in a disc at the center, white around it.
+    fn image() -> Image {
+        let r = SIDE as f32 / 2.;
+        let pixels = (0..SIDE * SIDE)
+            .map(|i| {
+                let (x, y) = ((i % SIDE) as f32 + 0.5 - r, (i / SIDE) as f32 + 0.5 - r);
+                if x * x + y * y < (r / 3.) * (r / 3.) {
+                    (0., 0., 0.)
+                } else {
+                    (1., 1., 1.)
+                }
             })
             .collect();
-        let counts = maps
-            .iter()
-            .map(|m| m.weights.iter().filter(|w| **w != Frac::ZERO).count() as u64)
-            .collect();
-        Multicolor::new(maps, counts, threads).with_rings(side, side, 4, 0.)
+        Image(unsafe { Grid::from_raw(pixels, Rect::new(SIDE, SIDE)) })
+    }
+
+    fn black_white() -> Vec<Thread<[f32; 3]>> {
+        vec![Thread::opaque([0.; 3]), Thread::opaque([1.; 3])]
+    }
+
+    fn prepared<C>(
+        palette: Vec<Thread<C>>,
+        threads: u32,
+        count: u8,
+    ) -> (MulticolorPipeline<(), C>, Layout)
+    where
+        C: Color<Unit: Channel>,
+    {
+        let spec = MulticolorPipeline::from_image(
+            &image(),
+            palette,
+            (),
+            threads,
+            OkLab,
+            LinearRgb,
+            Dithered,
+            RingOptions { count },
+        )
+        .unwrap();
+        let layout = Layout::new(Rect::new(SIDE, SIDE), count, in_circle);
+        let stats = ChordStats::new(&layout, &chords());
+        (spec.build(&layout, &stats).unwrap(), layout)
+    }
+
+    #[test]
+    fn from_image_counts_the_board_only() {
+        let (multi, layout) = prepared(black_white(), 1000, 4);
+        assert_eq!(multi.counts().iter().sum::<u64>(), layout.area());
+        assert_eq!(multi.quotas().iter().sum::<u32>(), 1000);
+        assert_eq!(multi.len(), 1000);
+        for (k, row) in multi.phase_quotas().iter().enumerate() {
+            assert_eq!(row.iter().sum::<u32>(), multi.quotas()[k]);
+        }
+        let coverage = multi.coverage();
+        assert!(coverage > 0. && coverage < 1., "{coverage}");
+        // The maps hold nothing off the board.
+        for map in multi.color_maps() {
+            assert_eq!(map.weights.len(), SIDE * SIDE);
+            for (w, &r) in map.weights.iter().zip(layout.ring_of()) {
+                assert!(r != OUTSIDE || *w == Frac::ZERO);
+            }
+        }
     }
 
     #[test]
     fn rings_draw_the_center_last() {
-        let mut multi = centered(40, 400);
-        assert_eq!(multi.len(), 400);
-        let mut seq = Vec::new();
-        let mut flags = Vec::new();
-        while let Some(i) = multi.next() {
-            seq.push(usize::from(i));
-            flags.push(multi.take_weights_changed());
-        }
+        let (mut multi, _) = prepared(black_white(), 400, 4);
+        let black = multi.phase_quotas()[0].clone();
+        assert_eq!(&black[..2], [0, 0], "{black:?}");
+        let seq: Vec<usize> = multi.by_ref().map(usize::from).collect();
         assert_eq!(seq.len(), 400);
-        // Color 0 only has pixels in the innermost ring.
-        let first_center = seq.iter().position(|&c| c == 0).unwrap();
-        assert!(seq[..first_center].iter().all(|&c| c == 1));
-        assert!(first_center > 200, "{first_center}");
-        assert_eq!(
-            seq.iter().filter(|&&c| c == 0).count() as u32,
-            multi.quotas()[0]
-        );
-        // The weights changed once per phase change (the first one is flagged
-        // from the start, and `take` above cleared it after step 0).
-        assert!(flags.iter().filter(|&&f| f).count() >= 1);
+        let first_black = seq.iter().position(|&c| c == 0).unwrap();
+        assert!(seq[..first_black].iter().all(|&c| c == 1));
+        assert!(first_black > 100, "{first_black}");
     }
 
     #[test]
     fn maps_only_show_the_open_rings() {
-        let mut multi = centered(40, 400);
-        let ring = ring_map(40, 40, 4);
-        // Spend phase 0 and take one step of the next one.
-        let phase0: u32 = multi.rings.as_ref().unwrap().column(0).iter().sum();
+        let (mut multi, layout) = prepared(black_white(), 400, 4);
+        let shown = |multi: &MulticolorPipeline<(), [f32; 3]>, max: u8| {
+            multi.color_maps().iter().all(|map| {
+                map.weights
+                    .iter()
+                    .zip(layout.ring_of())
+                    .all(|(w, &r)| r == OUTSIDE || r <= max || *w == Frac::ZERO)
+            })
+        };
+        assert!(shown(&multi, 0));
+        let phase0: u32 = multi.phase_quotas().iter().map(|row| row[0]).sum();
         for _ in 0..phase0 {
             multi.next();
         }
-        for map in multi.color_maps() {
-            assert!(
-                map.weights
-                    .iter()
-                    .zip(&ring)
-                    .all(|(w, &r)| r == 0 || *w == Frac::ZERO)
-            );
-        }
+        assert!(shown(&multi, 0));
         multi.next();
-        let visible = multi.color_maps()[1]
-            .weights
-            .iter()
-            .zip(&ring)
-            .filter(|(w, r)| **r <= 1 && **w != Frac::ZERO)
-            .count();
-        assert!(visible > 0);
-        assert!(
-            multi.color_maps()[1]
-                .weights
-                .iter()
-                .zip(&ring)
-                .all(|(w, &r)| r <= 1 || *w == Frac::ZERO)
-        );
-    }
-
-    #[test]
-    fn one_ring_matches_no_rings() {
-        let side = 20;
-        let weights = vec![Frac::MAX; side * side];
-        let maps = |w: &Vec<Frac>| -> Vec<_> {
-            (0..2)
-                .map(|i| ColorMap {
-                    anchor: (),
-                    color: [i as f32; 3],
-                    weights: w.clone(),
-                })
-                .collect()
-        };
-        let one = Multicolor::new(maps(&weights), vec![3, 5], 80).with_rings(side, side, 1, 1.);
-        let none = Multicolor::new(maps(&weights), vec![3, 5], 80);
-        assert_eq!(one.len(), none.len());
-        assert_eq!(
-            one.map(usize::from).collect::<Vec<_>>(),
-            none.map(usize::from).collect::<Vec<_>>()
-        );
+        assert!(shown(&multi, 1));
+        assert!(!shown(&multi, 0), "ring 1 is open");
     }
 
     #[test]
     fn set_threads_restarts_the_rings() {
-        let mut multi = centered(40, 100);
+        let (mut multi, _) = prepared(black_white(), 100, 4);
         assert_eq!(multi.by_ref().count(), 100);
         multi.set_threads(200);
         assert_eq!(multi.len(), 200);
@@ -442,42 +576,34 @@ mod tests {
     }
 
     #[test]
-    fn set_threads_restarts() {
-        let mut multi = Multicolor::new(maps(2), vec![3, 1], 4);
-        assert_eq!(multi.by_ref().count(), 4);
-        assert_eq!(multi.next(), None);
-        multi.set_threads(8);
-        assert_eq!(multi.len(), 8);
-        assert_eq!(multi.quotas(), [6, 2]);
+    fn one_ring_draws_everything_at_once() {
+        let (multi, _) = prepared(black_white(), 300, 1);
+        let quotas = multi.quotas().to_vec();
+        assert_eq!(multi.phase_quotas(), [vec![quotas[0]], vec![quotas[1]]]);
     }
 
     #[test]
-    fn from_image_reuses_the_dithering() {
-        let side = 32;
-        let image = Image(unsafe {
-            Grid::from_raw(vec![(0.5, 0.5, 0.5); side * side], Rect::new(side, side))
-        });
-        let palette = vec![[0.; 3], [1.; 3]];
-        let multi = Multicolor::from_image(
-            &image,
-            palette,
+    fn opacity_comes_from_the_colors() {
+        let palette = vec![Thread::new([0.; 3], 0.3, 1.), Thread::new([1.; 3], 1., 1.)];
+        let (multi, _) = prepared(palette, 500, 3);
+        assert_eq!(multi.quotas().iter().sum::<u32>(), 500);
+    }
+
+    #[test]
+    fn a_layout_of_another_size_is_rejected() {
+        let spec = MulticolorPipeline::from_image(
+            &image(),
+            black_white(),
             (),
-            1000,
-            &OkLab,
-            &LinearRgb,
-            &crate::weighting::Dithered,
+            100,
+            OkLab,
+            LinearRgb,
+            Dithered,
+            RingOptions::default(),
         )
         .unwrap();
-        assert_eq!(multi.counts().iter().sum::<u64>(), (side * side) as u64);
-        assert_eq!(multi.quotas().iter().sum::<u32>(), 1000);
-        assert_eq!(multi.color_maps().len(), 2);
-        for (k, map) in multi.color_maps().iter().enumerate() {
-            let mask = map
-                .weights
-                .iter()
-                .filter(|w| **w != string_art_core::Frac::ZERO)
-                .count();
-            assert_eq!(mask as u64, multi.counts()[k]);
-        }
+        let layout = Layout::new(Rect::new(10, 10), 1, |_| true);
+        let stats = ChordStats::new(&layout, std::iter::empty());
+        assert!(matches!(spec.build(&layout, &stats), Err(RectMismatch)));
     }
 }

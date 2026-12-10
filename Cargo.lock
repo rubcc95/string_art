@@ -5211,6 +5211,7 @@ dependencies = [
 name = "string_art_multicolor"
 version = "0.2.0-alpha.1"
 dependencies = [
+ "image",
  "string_art_color",
  "string_art_core",
  "string_art_geometry",

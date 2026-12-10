@@ -44,6 +44,14 @@ impl<B: nails::Builder> Board for EllipseBoard<B> {
         self.ellipse.segments.get_mut(idx)
     }
 
+    fn all_segments(&self) -> impl Iterator<Item = &Segment> {
+        self.ellipse.segments.iter()
+    }
+
+    fn is_inside(&self, point: string_art_core::geometry::Point<f32>) -> bool {
+        self.ellipse.is_inside(point)
+    }
+
     fn batch<'a>(
         &'a self,
         from: &'a Self::Anchor,

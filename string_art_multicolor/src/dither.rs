@@ -10,6 +10,7 @@
 
 use string_art_color::{Color, Image};
 
+use crate::rings::OUTSIDE;
 use crate::space::{Channel, Coords, Diffusion, Selection, srgb_of, srgb_to_linear};
 
 /// Neighbours receiving the error, as `(dx, dy, weight)` when travelling to
@@ -32,8 +33,12 @@ pub enum Error {
 /// What a dithering leaves behind.
 #[derive(Clone, Debug)]
 pub struct DitherOutput {
-    /// Pixels per palette color, counted while dithering. Sums to the area.
+    /// Pixels per palette color, counted while dithering. Sums to the pixels
+    /// on the board (the whole area without rings).
     pub counts: Vec<u64>,
+    /// Pixels per palette color in every ring, as `[color][ring]`. A single
+    /// ring (equal to `counts`) without rings.
+    pub ring_counts: Vec<Vec<u64>>,
     /// The assignment of every pixel, as a source of weight maps.
     pub ditherer: Ditherer,
 }
@@ -85,12 +90,43 @@ where
     dither_with_progress(image, palette, select, diffuse, |_, _| {})
 }
 
+/// Rings for [`dither_in`]: the ring of every pixel, row-major, and how many
+/// there are. Pixels in [`OUTSIDE`] are off the board.
+#[derive(Clone, Copy, Debug)]
+pub struct Rings<'a> {
+    pub ring_of: &'a [u8],
+    pub count: u8,
+}
+
 /// Same as [`dither`], calling `progress(row, rows)` before each row.
 pub fn dither_with_progress<I, C, S, D>(
     image: &Image<I>,
     palette: &[C],
     select: &S,
     diffuse: &D,
+    progress: impl FnMut(usize, usize),
+) -> Result<DitherOutput, Error>
+where
+    I: Color<Unit: Channel>,
+    C: Color<Unit: Channel>,
+    S: Selection,
+    D: Diffusion,
+{
+    dither_in(image, palette, select, diffuse, None, progress)
+}
+
+/// Same as [`dither_with_progress`], counting by ring. Pixels off the board
+/// are neither counted nor dithered (they keep index 0), and the error is not
+/// spread into them: the board is all there is.
+///
+/// # Panics
+/// If `rings` does not have one ring per pixel.
+pub fn dither_in<I, C, S, D>(
+    image: &Image<I>,
+    palette: &[C],
+    select: &S,
+    diffuse: &D,
+    rings: Option<Rings<'_>>,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<DitherOutput, Error>
 where
@@ -106,6 +142,11 @@ where
         return Err(Error::PaletteTooLarge);
     }
     let (width, height) = (image.width, image.height);
+    if let Some(rings) = rings {
+        assert_eq!(rings.ring_of.len(), width * height, "one ring per pixel");
+    }
+    let ring_count = rings.map_or(1, |r| usize::from(r.count));
+    let ring_at = |at: usize| rings.map_or(0, |r| r.ring_of[at]);
     let diffused: Vec<Coords> = palette
         .iter()
         .map(|c| diffuse.from_srgb(srgb_of(c)))
@@ -120,7 +161,7 @@ where
         .map(|c| diffuse.from_srgb(srgb_of(c)))
         .collect();
     let mut indices = vec![0u8; width * height];
-    let mut counts = vec![0u64; palette.len()];
+    let mut ring_counts = vec![vec![0u64; ring_count]; palette.len()];
 
     for y in 0..height {
         progress(y, height);
@@ -128,6 +169,10 @@ where
         for step in 0..width {
             let x = if reverse { width - 1 - step } else { step };
             let at = y * width + x;
+            let ring = ring_at(at);
+            if ring == OUTSIDE {
+                continue;
+            }
             let value = work[at];
 
             let target = select.from_linear(diffuse.to_linear(value));
@@ -141,7 +186,7 @@ where
                 }
             }
             indices[at] = best as u8;
-            counts[best] += 1;
+            ring_counts[best][usize::from(ring)] += 1;
 
             let error = value - diffused[best];
             for (dx, dy, weight) in FLOYD_STEINBERG {
@@ -150,14 +195,19 @@ where
                 if nx < 0 || ny < 0 || nx >= width as i64 || ny >= height as i64 {
                     continue;
                 }
-                let neighbour = &mut work[ny as usize * width + nx as usize];
+                let next = ny as usize * width + nx as usize;
+                if ring_at(next) == OUTSIDE {
+                    continue;
+                }
+                let neighbour = &mut work[next];
                 *neighbour = diffuse.clamp(*neighbour + error * weight);
             }
         }
     }
     progress(height, height);
     Ok(DitherOutput {
-        counts,
+        counts: ring_counts.iter().map(|row| row.iter().sum()).collect(),
+        ring_counts,
         ditherer: Ditherer {
             width,
             height,
@@ -214,6 +264,44 @@ mod tests {
             counted[usize::from(i)] += 1;
         }
         assert_eq!(counted.as_slice(), out.counts.as_slice());
+    }
+
+    #[test]
+    fn rings_count_only_the_board() {
+        let side = 32;
+        // Left half off the board; the right half split in two rings.
+        let ring_of: Vec<u8> = (0..side * side)
+            .map(|i| match i % side {
+                x if x < side / 2 => OUTSIDE,
+                x if x < 3 * side / 4 => 0,
+                _ => 1,
+            })
+            .collect();
+        let rings = Rings {
+            ring_of: &ring_of,
+            count: 2,
+        };
+        let out = dither_in(
+            &flat(0.3, side),
+            &BW,
+            &LinearRgb,
+            &LinearRgb,
+            Some(rings),
+            |_, _| {},
+        )
+        .unwrap();
+        let area = (side * side / 2) as u64;
+        assert_eq!(out.counts.iter().sum::<u64>(), area);
+        for ring in 0..2 {
+            let in_ring: u64 = out.ring_counts.iter().map(|row| row[ring]).sum();
+            assert_eq!(in_ring, area / 2);
+        }
+        for (color, row) in out.ring_counts.iter().enumerate() {
+            assert_eq!(row.iter().sum::<u64>(), out.counts[color]);
+        }
+        // The board keeps the mean of the diffusion space.
+        let white = out.counts[1] as f64 / area as f64;
+        assert!((white - 0.073).abs() < 0.02, "{white}");
     }
 
     #[test]

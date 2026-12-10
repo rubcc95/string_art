@@ -2,10 +2,10 @@
 #![cfg(all(feature = "clip", feature = "cached"))]
 
 use std::convert::Infallible;
+use string_art::Walk;
 use string_art::board::{Board, IntoBoard};
 use string_art::geometry::Rect;
 use string_art::nails::{Anchor, Circular, circular::Direction};
-use string_art::Walk;
 use string_art::walk::{Cached, Clip};
 use string_art::{Computation, Decay, Ellipse, Executor, Frac, Mean, Monochrome, Work};
 
@@ -152,8 +152,9 @@ fn cached_computation_matches_clip() {
     let rect = Rect::new(SIZE, SIZE);
     let decay = Decay::Flat(Frac::from_num(0.2));
 
-    let pipeline =
-        || -> Monochrome<Anchor<Direction>> { Monochrome::new(Anchor::default(), weights(), STEPS) };
+    let pipeline = || -> Monochrome<Anchor<Direction>> {
+        Monochrome::new(Anchor::default(), weights(), STEPS)
+    };
     let trace = |steps: Vec<string_art::computation::Step<Monochrome<Anchor<Direction>>>>| {
         steps
             .into_iter()

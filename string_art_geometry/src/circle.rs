@@ -1,11 +1,11 @@
-use std::fmt::Debug;
 use num_traits::Float;
+use std::fmt::Debug;
 
 use super::{Point, Segment};
 
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Circle<T> { 
+pub struct Circle<T> {
     pub center: Point<T>,
     pub radius: T,
 }

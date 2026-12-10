@@ -20,6 +20,25 @@ pub trait Board {
     fn get_segment(&self, idx: usize) -> Option<&Segment>;
 
     fn get_segment_mut(&mut self, idx: usize) -> Option<&mut Segment>;
+
+    /// Every segment of the board, in index order: the `n`-th one is the one
+    /// [`Self::get_segment`] returns for `n`.
+    fn all_segments(&self) -> impl Iterator<Item = &Segment>;
+
+    /// Whether `point`, in the coordinates of the segments, is on the board.
+    fn is_inside(&self, point: crate::geometry::Point<f32>) -> bool;
+}
+
+impl<B> IntoBoard for B
+where
+    B: Board,
+{
+    type Board = Self;
+
+    #[inline]
+    fn into_board(self, _: usize) -> Self::Board {
+        self
+    }
 }
 
 pub trait SegmentRef {
