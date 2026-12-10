@@ -44,6 +44,14 @@ pub trait Pipeline: Iterator<Item = Self::Index> {
     fn take_weights_changed(&mut self) -> bool {
         false
     }
+
+    /// Weights of the color of `index` the pipeline keeps out of its map (for
+    /// the pixels it does not show yet), if any. The computation applies the
+    /// decay of every chosen segment to them too, so they arrive already
+    /// worn when shown. None is the default.
+    fn hidden_weights_mut(&mut self, _index: &Self::Index) -> Option<&mut [Frac]> {
+        None
+    }
 }
 
 /// Something that becomes a [`Pipeline`] once the board is known, like
@@ -388,7 +396,7 @@ where
             let width = self.pipeline.width(slot);
             let map = self.pipeline.color_map_mut(&index);
             let inner = &mut self.inner;
-            inner.get_best_line(map, slot, width, None).map(|line| {
+            let chosen = inner.get_best_line(map, slot, width, None).map(|line| {
                 let segment = match B::get_segment_mut(&mut inner.board, line.segment_idx) {
                     Some(segment) => segment,
                     None => return Err(StepError),
@@ -404,10 +412,25 @@ where
                     &mut inner.scores[slot],
                     inner.decay,
                 );
-                Ok(Step {
-                    color: index,
-                    anchor,
-                    segment: *segment.get_segment(),
+                Ok((
+                    line.segment_idx,
+                    Step {
+                        color: index.clone(),
+                        anchor,
+                        segment: *segment.get_segment(),
+                    },
+                ))
+            });
+            // The weights the pipeline keeps hidden wear out too.
+            chosen.map(|result| {
+                result.map(|(key, step)| {
+                    if let Some(hidden) = self.pipeline.hidden_weights_mut(&step.color) {
+                        let inner = &self.inner;
+                        inner
+                            .walk
+                            .apply_decay(key, &step.segment, width, hidden, inner.decay);
+                    }
+                    step
                 })
             })
         })

@@ -17,7 +17,16 @@
 //!
 //! The anti-aliased walkers (`Clip<Strip>`, `Cached<Strip>`) are benched too,
 //! for a few widths, to see what the coverage costs. Their `ns/px` is per
-//! pixel of the Bresenham line, so the extra cost shows directly.
+//! pixel of the Bresenham line, so the extra cost shows directly. Every width
+//! gets its own strip (`Strip::new(width)`), as a computation with a single
+//! thread width would build it, through the three operations of the search:
+//!
+//! * `acc` — `Walk::accumulate`, what [`Mean`](string_art::Mean) calls.
+//! * `sum` — `Walk::sum`.
+//! * `sq`  — [`SquaredError`], which calls `Walk::sum_by` with anti-aliasing.
+//!
+//! The `shared` rows read the cache of the widest strip with a thinner thread:
+//! what happens when several widths (one per color) share a single cache.
 //!
 //! Each walker is also driven through the squared-error criteria
 //! ([`SquaredError`] and [`SquaredErrorAlpha`] with `α = 0.5`), whose search
@@ -46,7 +55,7 @@
 //! * `WALK_REPS` — timed repetitions per variant (default `5`).
 //! * `WALK_STEPS` — steps used for the projection (default `3000`).
 //! * `WALK_AA` — widths of the anti-aliased rows (default `0.5,1`; `0` turns
-//!   them off). The strip supports up to the largest one.
+//!   them off).
 //!
 //! The cache of a strip is several times the size of the one of the line, so
 //! at 512 nails it is skipped within the default budget. Try
@@ -162,6 +171,19 @@ fn sum_walk<W: Walk>(walk: &W, width: f32, segments: &[Seg], weights: &[Frac]) -
     check
 }
 
+/// `Walk::sum` over every segment.
+fn plain_sum<W: Walk>(walk: &W, width: f32, segments: &[Seg], weights: &[Frac]) -> u64 {
+    let width = black_box(width);
+    let mut check = 0u64;
+    for (key, segment) in segments.iter().enumerate() {
+        let (total, count) = walk.sum(key, segment, width, weights);
+        check = check
+            .wrapping_add(total.to_bits())
+            .wrapping_add(u64::from(count));
+    }
+    check
+}
+
 /// Scores every segment through a criterion, as the computation does.
 fn score_walk<W: Walk, C: Criterion>(
     walk: &W,
@@ -256,6 +278,39 @@ impl LegacyCached {
     }
 }
 
+/// The cache of a strip as wide as `width`, or `None` (with a note) if it does
+/// not fit the budget.
+fn build_strip_cache(
+    width: f32,
+    board: &BenchBoard,
+    rect: Rect<usize>,
+    budget: usize,
+) -> Option<(Cached<Strip>, f64)> {
+    let strip = Strip::new(width);
+    let estimate = Cached::estimate_with(&strip, board);
+    let start = Instant::now();
+    match Cached::from_board_with(strip, board, rect, budget) {
+        Ok(cache) => {
+            let build = start.elapsed().as_secs_f64();
+            println!(
+                "  strip cache w{width}: {:.1} MiB built in {:.1} ms",
+                cache.bytes() as f64 / (1024.0 * 1024.0),
+                build * 1000.0
+            );
+            Some((cache, build))
+        }
+        Err(error) => {
+            println!(
+                "  strip cache w{width}: skipped, needs {:.1} MiB (estimate {:.1} MiB), budget {:.1} MiB",
+                error.needed as f64 / (1024.0 * 1024.0),
+                estimate as f64 / (1024.0 * 1024.0),
+                budget as f64 / (1024.0 * 1024.0),
+            );
+            None
+        }
+    }
+}
+
 fn count_pixels(segments: &[Seg], rect: &Rect<usize>) -> u64 {
     let mut count = 0u64;
     for segment in segments {
@@ -313,7 +368,6 @@ fn main() {
     let reps = env_usize("WALK_REPS", 5).max(1);
     let steps = env_usize("WALK_STEPS", 3000);
     let aa_widths = env_widths("WALK_AA", "0.5,1");
-    let aa_max = aa_widths.iter().copied().fold(0.0f32, f32::max);
 
     println!(
         "walk microbenchmark | nails={nails} min_distance={min_distance} reps={reps} steps={steps}\n\
@@ -394,62 +448,54 @@ fn main() {
             None
         };
 
-        // Anti-aliased walkers: the strip supports the widest thread asked for.
-        let clip_aa = (aa_max > 0.0).then(|| Clip::with_raster(rect, Strip::new(aa_max)));
-        let cached_aa = if aa_max > 0.0 && cache_sizes.contains(&size) {
-            let strip = Strip::new(aa_max);
-            let estimate = Cached::estimate_with(&strip, &board);
-            let start = Instant::now();
-            match Cached::from_board_with(strip, &board, rect, cache_budget) {
-                Ok(cache) => {
-                    let build = start.elapsed().as_secs_f64();
-                    let clip_aa = clip_aa.as_ref().expect("the strip clip exists");
-                    for &width in &aa_widths {
-                        assert_eq!(
-                            sum_walk(clip_aa, width, &segments, &weights),
-                            sum_walk(&cache, width, &segments, &weights),
-                            "Clip<Strip> and Cached<Strip> disagree at width {width}"
-                        );
-                        assert_eq!(
-                            score_walk(
-                                clip_aa,
-                                width,
-                                &squared,
-                                &segments,
-                                &weights,
-                                &squared_scores
-                            ),
-                            score_walk(
-                                &cache,
-                                width,
-                                &squared,
-                                &segments,
-                                &weights,
-                                &squared_scores
-                            ),
-                            "Clip<Strip> and Cached<Strip> disagree on SquaredError at width {width}"
-                        );
-                    }
-                    println!(
-                        "  strip cache: {:.1} MiB built in {:.1} ms",
-                        cache.bytes() as f64 / (1024.0 * 1024.0),
-                        build * 1000.0
+        // Anti-aliased walkers: one strip per width, as wide as the thread.
+        let strip_caches = cache_sizes.contains(&size);
+        let mut aa = Vec::new();
+        for &width in &aa_widths {
+            let clip = Clip::with_raster(rect, Strip::new(width));
+            let cache = if strip_caches {
+                build_strip_cache(width, &board, rect, cache_budget)
+            } else {
+                None
+            };
+            if let Some((cache, _)) = &cache {
+                assert_eq!(
+                    sum_walk(&clip, width, &segments, &weights),
+                    sum_walk(cache, width, &segments, &weights),
+                    "Clip<Strip> and Cached<Strip> disagree on accumulate at width {width}"
+                );
+                assert_eq!(
+                    plain_sum(&clip, width, &segments, &weights),
+                    plain_sum(cache, width, &segments, &weights),
+                    "Clip<Strip> and Cached<Strip> disagree on sum at width {width}"
+                );
+                assert_eq!(
+                    score_walk(&clip, width, &squared, &segments, &weights, &squared_scores),
+                    score_walk(cache, width, &squared, &segments, &weights, &squared_scores),
+                    "Clip<Strip> and Cached<Strip> disagree on SquaredError at width {width}"
+                );
+            }
+            aa.push((width, clip, cache));
+        }
+        // The widest cache, shared by the thinner threads.
+        let shared = aa
+            .iter()
+            .filter(|(_, _, cache)| cache.is_some())
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(width, _, cache)| (*width, cache.as_ref().expect("filtered")));
+        if let Some((max, cache)) = shared {
+            for (width, _, own) in &aa {
+                if *width < max
+                    && let Some((own, _)) = own
+                {
+                    assert_eq!(
+                        plain_sum(own, *width, &segments, &weights),
+                        plain_sum(&cache.0, *width, &segments, &weights),
+                        "a wider cache gives another sum at width {width}"
                     );
-                    Some((cache, build))
-                }
-                Err(error) => {
-                    println!(
-                        "  strip cache: skipped, needs {:.1} MiB (estimate {:.1} MiB), budget {:.1} MiB",
-                        error.needed as f64 / (1024.0 * 1024.0),
-                        estimate as f64 / (1024.0 * 1024.0),
-                        cache_budget as f64 / (1024.0 * 1024.0),
-                    );
-                    None
                 }
             }
-        } else {
-            None
-        };
+        }
 
         let legacy = cached
             .is_some()
@@ -515,43 +561,69 @@ fn main() {
             });
         }
 
-        if let Some(clip_aa) = &clip_aa {
+        {
             let (segments, weights) = (&segments, &weights);
-            for &width in &aa_widths {
+            let (squared, squared_scores) = (&squared, &squared_scores);
+            for (width, clip, cache) in &aa {
+                let width = *width;
                 trials.push(Trial {
-                    name: format!("clip aa w{width}"),
-                    body: Box::new(move || sum_walk(clip_aa, width, segments, weights)),
+                    name: format!("clip acc aa w{width}"),
+                    body: Box::new(move || sum_walk(clip, width, segments, weights)),
                     startup: 0.0,
                 });
                 trials.push(Trial {
                     name: format!("clip sq aa w{width}"),
-                    body: Box::new({
-                        let (squared, squared_scores) = (&squared, &squared_scores);
-                        move || {
-                            score_walk(clip_aa, width, squared, segments, weights, squared_scores)
-                        }
+                    body: Box::new(move || {
+                        score_walk(clip, width, squared, segments, weights, squared_scores)
                     }),
                     startup: 0.0,
                 });
+                if let Some((cache, build)) = cache {
+                    let build = *build;
+                    trials.push(Trial {
+                        name: format!("cached acc aa w{width}"),
+                        body: Box::new(move || sum_walk(cache, width, segments, weights)),
+                        startup: build,
+                    });
+                    trials.push(Trial {
+                        name: format!("cached sum aa w{width}"),
+                        body: Box::new(move || plain_sum(cache, width, segments, weights)),
+                        startup: build,
+                    });
+                    trials.push(Trial {
+                        name: format!("cached sq aa w{width}"),
+                        body: Box::new(move || {
+                            score_walk(cache, width, squared, segments, weights, squared_scores)
+                        }),
+                        startup: build,
+                    });
+                }
             }
-        }
-        if let Some((cache, build)) = &cached_aa {
-            let (segments, weights) = (&segments, &weights);
-            for &width in &aa_widths {
-                let build = *build;
-                trials.push(Trial {
-                    name: format!("cached aa w{width}"),
-                    body: Box::new(move || sum_walk(cache, width, segments, weights)),
-                    startup: build,
-                });
-                trials.push(Trial {
-                    name: format!("cached sq aa w{width}"),
-                    body: Box::new({
-                        let (squared, squared_scores) = (&squared, &squared_scores);
-                        move || score_walk(cache, width, squared, segments, weights, squared_scores)
-                    }),
-                    startup: build,
-                });
+            if let Some((max, (cache, build))) = shared {
+                for (width, _, _) in &aa {
+                    let width = *width;
+                    if width >= max {
+                        continue;
+                    }
+                    let build = *build;
+                    trials.push(Trial {
+                        name: format!("shared acc w{width}/{max}"),
+                        body: Box::new(move || sum_walk(cache, width, segments, weights)),
+                        startup: build,
+                    });
+                    trials.push(Trial {
+                        name: format!("shared sum w{width}/{max}"),
+                        body: Box::new(move || plain_sum(cache, width, segments, weights)),
+                        startup: build,
+                    });
+                    trials.push(Trial {
+                        name: format!("shared sq w{width}/{max}"),
+                        body: Box::new(move || {
+                            score_walk(cache, width, squared, segments, weights, squared_scores)
+                        }),
+                        startup: build,
+                    });
+                }
             }
         }
 
@@ -563,12 +635,12 @@ fn main() {
         let passes = (candidates_per_step * steps) as f64 / segments.len() as f64;
 
         println!(
-            "  {:<20} {:>10} {:>10} {:>8} {:>10}",
+            "  {:<22} {:>10} {:>10} {:>8} {:>10}",
             "variant", "median", "min", "ns/px", "proj. s"
         );
         for (trial, (median, min)) in trials.iter().zip(&results) {
             println!(
-                "  {:<20} {} {} {:>8.2} {:>9.2}",
+                "  {:<22} {} {} {:>8.2} {:>9.2}",
                 trial.name,
                 fmt_ms(*median),
                 fmt_ms(*min),

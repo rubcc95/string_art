@@ -76,8 +76,10 @@ struct Rings {
     opacities: Vec<f32>,
     /// Fraction of every ring the threads cover, from the last allocation.
     coverage: f64,
-    /// Weights the color maps do not show yet (and stale ones of the visible
-    /// pixels, which live in the maps).
+    /// Weights the color maps do not show yet, worn by the threads that
+    /// crossed them (the computation decays them, see
+    /// [`Pipeline::hidden_weights_mut`]). The ones of the visible pixels are
+    /// stale: those live in the maps.
     hidden: Vec<Vec<Frac>>,
     /// Threads of each color in each phase, `[color][phase]`.
     phase_quotas: Vec<Vec<u32>>,
@@ -434,6 +436,15 @@ impl<A: Clone, C: Clone> Pipeline for MulticolorPipeline<A, C> {
     }
     fn take_weights_changed(&mut self) -> bool {
         core::mem::take(&mut self.rings.changed)
+    }
+    /// The pixels of the closed rings: a thread that crosses them wears them
+    /// before they are shown. Once the last ring is open nothing is hidden.
+    fn hidden_weights_mut(&mut self, index: &Self::Index) -> Option<&mut [Frac]> {
+        let rings = &mut self.rings;
+        if rings.phase + 1 >= rings.count() {
+            return None;
+        }
+        rings.hidden.get_mut(usize::from(index.0)).map(Vec::as_mut_slice)
     }
 }
 
