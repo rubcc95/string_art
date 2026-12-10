@@ -1,7 +1,7 @@
 use string_art_core::geometry::{Rect, Segment};
-use string_art_core::{Criterion, Decay, Frac, Scalar, Walk};
+use string_art_core::{Criterion, Decay, Frac, Scalar, Walk, scalar_from_frac};
 
-/// Mean remaining energy of the line.
+/// Mean remaining energy of the line, weighed by coverage.
 ///
 /// Indifferent to the line's length, so it tends to pick short lines through
 /// dark areas.
@@ -25,7 +25,17 @@ impl Criterion for Mean {
         weights: &[Frac],
         _scores: &(),
     ) -> Scalar {
-        walk.accumulate(key, segment, width, weights)
+        let mut total = Scalar::ZERO;
+        let mut covered = Scalar::ZERO;
+        walk.for_each(key, segment, width, |index, coverage| {
+            total += scalar_from_frac(coverage.weigh(weights[index]));
+            covered += coverage.mass();
+        });
+        if covered > Scalar::ZERO {
+            total / covered
+        } else {
+            Scalar::ZERO
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -40,6 +50,8 @@ impl Criterion for Mean {
         _scores: &mut (),
         decay: Decay,
     ) {
-        walk.apply_decay(key, segment, width, weights, decay);
+        walk.for_each(key, segment, width, |index, coverage| {
+            weights[index] = decay.apply(weights[index], coverage);
+        });
     }
 }

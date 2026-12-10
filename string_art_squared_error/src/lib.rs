@@ -5,13 +5,14 @@
 //! drops by `Δ = r² − f(r)²`. `Δ` depends only on `r` and the decay, so the
 //! criterion keeps one `Δ` per pixel and the search just sums it.
 //!
-//! With an anti-aliasing walker (`Walk::ANTIALIASED`) `Δ` also depends on the
-//! coverage of the pixel, so there is no table to sum: the search computes it
-//! from the remaining energy and the coverage of every pixel. The walkers that
-//! do not anti-alias never take that path, and keep the table.
+//! A pixel the thread covers only in part (an anti-aliased walker) drops by
+//! less. With `q = f(r)` and `d` what the uncovered part keeps of `r − q`, the
+//! pixel ends at `q + d` and `Δ = (r² − q²) − d·(2q + d)`: the table, corrected
+//! by a term that is zero for a pixel covered whole. Without anti-aliasing the
+//! correction folds away and the search only reads the table.
 
 use string_art_core::geometry::{Rect, Segment};
-use string_art_core::{Criterion, Decay, Frac, Scalar, Walk};
+use string_art_core::{Coverage, Criterion, Decay, Frac, Scalar, Walk, scalar_from_frac};
 
 /// Reduction of the squared error: `Σ r² − f(r)²` along the line.
 ///
@@ -22,8 +23,7 @@ pub struct SquaredError;
 /// State of [`SquaredError`] for one color map.
 #[derive(Clone, Debug)]
 pub struct ReductionScores {
-    /// `r² − f(r)²` of every pixel, kept up to date for the walkers that do not
-    /// anti-alias.
+    /// `r² − f(r)²` of every pixel, kept up to date.
     reductions: Vec<Frac>,
     decay: Decay,
 }
@@ -49,15 +49,16 @@ impl Criterion for SquaredError {
         weights: &[Frac],
         scores: &ReductionScores,
     ) -> Scalar {
-        if W::ANTIALIASED {
-            let decay = scores.decay;
-            walk.sum_by(key, segment, width, weights, |weight, coverage| {
-                reduction_covered(decay, weight, coverage)
-            })
-            .0
-        } else {
-            walk.sum(key, segment, width, &scores.reductions).0
-        }
+        sum_reductions(
+            walk,
+            key,
+            segment,
+            width,
+            weights,
+            &scores.reductions,
+            scores.decay,
+        )
+        .0
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -155,14 +156,15 @@ impl Criterion for SquaredErrorAlpha {
         weights: &[Frac],
         scores: &AlphaScores,
     ) -> u64 {
-        let (total, len) = if W::ANTIALIASED {
-            let decay = scores.decay;
-            walk.sum_by(key, segment, width, weights, |weight, coverage| {
-                reduction_covered(decay, weight, coverage)
-            })
-        } else {
-            walk.sum(key, segment, width, &scores.reductions)
-        };
+        let (total, len) = sum_reductions(
+            walk,
+            key,
+            segment,
+            width,
+            weights,
+            &scores.reductions,
+            scores.decay,
+        );
         let factor = match scores.factors.get(len as usize) {
             Some(&factor) => factor,
             None => self.factor(len as usize),
@@ -206,9 +208,19 @@ pub fn reduction(decay: Decay, weight: Frac) -> Frac {
 
 /// [`reduction`] for a thread that covers only `coverage` of the pixel.
 #[inline]
-pub fn reduction_covered(decay: Decay, weight: Frac, coverage: Frac) -> Frac {
-    let after = decay.compute_covered(weight, coverage);
-    (weight * weight).saturating_sub(after * after)
+pub fn reduction_covered(decay: Decay, weight: Frac, coverage: Coverage) -> Frac {
+    correct(reduction(decay, weight), decay, weight, coverage)
+}
+
+/// `full`, the reduction of a pixel covered whole, corrected for `coverage`:
+/// `full − d·(2q + d)`, where `q = f(r)` and `d` is what the uncovered part
+/// keeps of `r − q`. It is `full` itself for [`Coverage::FULL`].
+#[inline(always)]
+fn correct(full: Frac, decay: Decay, weight: Frac, coverage: Coverage) -> Frac {
+    let after = decay.compute(weight);
+    let kept = coverage.left_out(weight - after);
+    let lost = scalar_from_frac(kept * after) * 2 + scalar_from_frac(kept * kept);
+    Frac::from_bits(scalar_from_frac(full).saturating_sub(lost).to_bits() as u32)
 }
 
 fn reductions(weights: &[Frac], decay: Decay) -> Vec<Frac> {
@@ -218,8 +230,30 @@ fn reductions(weights: &[Frac], decay: Decay) -> Vec<Frac> {
         .collect()
 }
 
-/// Applies the chosen line. Without anti-aliasing it also keeps the table of
-/// reductions in sync; with it the table is not used, so it is left alone.
+/// `Σ Δ` along `segment` and the number of pixels visited. A pixel covered
+/// whole reads its `Δ` from the table; one covered in part corrects it.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn sum_reductions<W: Walk>(
+    walk: &W,
+    key: usize,
+    segment: &Segment<f32>,
+    width: f32,
+    weights: &[Frac],
+    reductions: &[Frac],
+    decay: Decay,
+) -> (Scalar, u32) {
+    let mut total = Scalar::ZERO;
+    let mut len = 0u32;
+    walk.for_each(key, segment, width, |index, coverage| {
+        let delta = correct(reductions[index], decay, weights[index], coverage);
+        total += scalar_from_frac(delta);
+        len += 1;
+    });
+    (total, len)
+}
+
+/// Applies the chosen line and keeps the table of reductions in sync.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn apply_scores<W: Walk>(
@@ -231,13 +265,9 @@ fn apply_scores<W: Walk>(
     reductions: &mut [Frac],
     decay: Decay,
 ) {
-    if W::ANTIALIASED {
-        walk.apply_decay(key, segment, width, weights, decay);
-    } else {
-        walk.for_each_pixel(key, segment, width, |index, _| {
-            let weight = decay.compute(weights[index]);
-            weights[index] = weight;
-            reductions[index] = reduction(decay, weight);
-        });
-    }
+    walk.for_each(key, segment, width, |index, coverage| {
+        let weight = decay.apply(weights[index], coverage);
+        weights[index] = weight;
+        reductions[index] = reduction(decay, weight);
+    });
 }

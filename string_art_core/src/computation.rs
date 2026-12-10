@@ -363,7 +363,10 @@ where
             }
             let scores = this.inner.criterion.init(rect, &map.weights, decay);
             this.inner.scores.push(scores);
-            if let Some(line) = this.inner.get_best_line(map, slot, widths[slot], Some(cancel)) {
+            if let Some(line) = this
+                .inner
+                .get_best_line(map, slot, widths[slot], Some(cancel))
+            {
                 map.anchor = line.anchor;
             }
             if cancel.load(Ordering::Relaxed) {
@@ -425,10 +428,12 @@ where
             chosen.map(|result| {
                 result.map(|(key, step)| {
                     if let Some(hidden) = self.pipeline.hidden_weights_mut(&step.color) {
-                        let inner = &self.inner;
-                        inner
+                        let decay = self.inner.decay;
+                        self.inner
                             .walk
-                            .apply_decay(key, &step.segment, width, hidden, inner.decay);
+                            .for_each(key, &step.segment, width, |index, coverage| {
+                                hidden[index] = decay.apply(hidden[index], coverage);
+                            });
                     }
                     step
                 })

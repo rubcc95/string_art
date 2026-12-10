@@ -104,7 +104,7 @@ fn reduce_line(
     let clip = Clip::new(rect());
     let mut total = Scalar::ZERO;
     let mut len = 0u32;
-    clip.for_each_pixel(key, segment, 1.0, |index, _| {
+    clip.for_each(key, segment, 1.0, |index, _| {
         total += Scalar::from_bits(u64::from(reduction(decay, weights[index]).to_bits()));
         len += 1;
     });
@@ -122,7 +122,7 @@ fn reduce_strip(
     let clip = Clip::with_raster(rect(), Strip::new(3.0));
     let mut total = Scalar::ZERO;
     let mut len = 0u32;
-    clip.for_each_pixel(key, segment, 1.0, |index, coverage| {
+    clip.for_each(key, segment, 1.0, |index, coverage| {
         total += Scalar::from_bits(u64::from(
             reduction_covered(decay, weights[index], coverage).to_bits(),
         ));
@@ -437,16 +437,18 @@ fn covered_reduction_stays_in_range_and_grows_with_the_coverage() {
         for bits in [0, 1, 0x3333_3333, 0x8000_0000, u32::MAX] {
             let weight = Frac::from_bits(bits);
             let mut last = Frac::ZERO;
-            for coverage in [0, 0x4000_0000, 0x8000_0000, 0xc000_0000, u32::MAX] {
-                let delta = reduction_covered(decay, weight, Frac::from_bits(coverage));
+            // From almost nothing to the whole pixel: the uncovered part.
+            for uncovered in [u32::MAX, 0xc000_0000, 0x8000_0000, 0x4000_0000, 0] {
+                let coverage = Coverage::from_uncovered(Frac::from_bits(uncovered));
+                let delta = reduction_covered(decay, weight, coverage);
                 assert!(delta <= weight, "{decay:?} {weight}: {delta}");
                 assert!(delta >= last, "{decay:?} {weight}: not monotonic");
                 last = delta;
             }
             assert_eq!(
-                reduction_covered(decay, weight, Frac::ZERO),
-                Frac::ZERO,
-                "no coverage, no reduction"
+                reduction_covered(decay, weight, Coverage::FULL),
+                reduction(decay, weight),
+                "a whole coverage reduces like the line"
             );
         }
     }

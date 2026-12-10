@@ -23,7 +23,8 @@
 
 pub use string_art_color as color;
 pub use string_art_core::{
-    Criterion, Decay, Executor, Frac, Scalar, Walk, Work, board, computation, geometry,
+    Coverage, Criterion, Decay, Executor, Frac, Raster, Scalar, Walk, Work, board, computation,
+    coverage, geometry, raster, scalar_from_frac,
 };
 #[cfg(feature = "ellipse")]
 pub use string_art_ellipse as ellipse;
@@ -41,12 +42,12 @@ pub mod criterion {
 
 /// How the computation visits the pixels of a segment.
 ///
-/// Both walkers are generic over a [`Raster`](geometry::Raster): [`Line`]
+/// Both walkers are generic over a [`Raster`](raster::Raster): [`Line`]
 /// (Bresenham, the default) or [`Strip`] (anti-aliased, for threads of any
 /// width).
 #[cfg(any(feature = "cached", feature = "clip"))]
 pub mod walk {
-    pub use string_art_core::geometry::{Line, Raster, Strip};
+    pub use string_art_core::raster::{Line, Raster, Strip};
 
     #[cfg(feature = "cached")]
     pub use string_art_cached::{CacheTooLarge, Cached};

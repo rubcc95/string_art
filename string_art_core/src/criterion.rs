@@ -31,8 +31,11 @@ pub trait Criterion {
     /// Scores one candidate drawn with a thread `width` pixels wide. This is the
     /// search loop.
     ///
-    /// A criterion that wants to be free for the walkers that do not
-    /// anti-alias branches on [`Walk::ANTIALIASED`], a constant.
+    /// A criterion folds over [`Walk::for_each`]. What it does for a pixel the
+    /// thread does not cover whole is best written as a correction through
+    /// [`Coverage::left_out`](crate::Coverage::left_out): without
+    /// anti-aliasing the coverage is always [`Coverage::FULL`](crate::Coverage::FULL)
+    /// and the correction folds away.
     fn score<W: Walk>(
         &self,
         walk: &W,

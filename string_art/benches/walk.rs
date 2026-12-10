@@ -13,7 +13,17 @@
 //! The walkers take the width of the thread on every call. `Clip<Line>` and
 //! `Cached<Line>` ignore it, and must cost what they did before it existed:
 //! compare their rows (and their speedup against `ideal`, which does not go
-//! through the `Walk` trait) with a run of the commit before the width.
+//! through the `Walk` trait) with a run of the commit before the width, and
+//! with `legacy cached`, the loop of the cache before the width, run in the
+//! same process.
+//!
+//! Rows within ~7% of each other are not told apart by a plain run: where the
+//! linker places the hot loop changes its speed, and any change elsewhere in
+//! the crate moves it. To compare code, not placement, align every loop:
+//!
+//! ```sh
+//! RUSTFLAGS="-C llvm-args=-align-loops=64" cargo bench -p string_art --bench walk
+//! ```
 //!
 //! The anti-aliased walkers (`Clip<Strip>`, `Cached<Strip>`) are benched too,
 //! for a few widths, to see what the coverage costs. Their `ns/px` is per
@@ -21,9 +31,10 @@
 //! gets its own strip (`Strip::new(width)`), as a computation with a single
 //! thread width would build it, through the three operations of the search:
 //!
-//! * `acc` — `Walk::accumulate`, what [`Mean`](string_art::Mean) calls.
-//! * `sum` — `Walk::sum`.
-//! * `sq`  — [`SquaredError`], which calls `Walk::sum_by` with anti-aliasing.
+//! * `acc` — [`Mean`], the coverage-weighed mean.
+//! * `sum` — a plain `Σ coverage.weigh(value)` over `Walk::for_each`.
+//! * `sq`  — [`SquaredError`], which reads its table and corrects it by the
+//!   coverage.
 //!
 //! The `shared` rows read the cache of the widest strip with a thinner thread:
 //! what happens when several widths (one per color) share a single cache.
@@ -68,11 +79,13 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use string_art::board::{Board, IntoBoard};
-use string_art::criterion::reduction;
 use string_art::geometry::{Rect, Segment};
 use string_art::nails::Circular;
 use string_art::walk::Strip;
-use string_art::{Criterion, Decay, Ellipse, Frac, Scalar, SquaredError, SquaredErrorAlpha};
+use string_art::{
+    Criterion, Decay, Ellipse, Frac, Mean, Scalar, SquaredError, SquaredErrorAlpha,
+    scalar_from_frac,
+};
 use string_art::{
     Walk,
     walk::{Cached, Clip},
@@ -143,7 +156,7 @@ fn weights(len: usize) -> Vec<Frac> {
     out
 }
 
-/// Reference: the same arithmetic as `Clip::accumulate`, written inline.
+/// Reference: the same arithmetic as `Mean` over a `Clip`, written inline.
 fn sum_ideal(segments: &[Seg], rect: &Rect<usize>, weights: &[Frac]) -> u64 {
     let mut check = 0u64;
     for segment in segments {
@@ -167,17 +180,25 @@ fn sum_walk<W: Walk>(walk: &W, width: f32, segments: &[Seg], weights: &[Frac]) -
     let width = black_box(width);
     let mut check = 0u64;
     for (key, segment) in segments.iter().enumerate() {
-        check = check.wrapping_add(walk.accumulate(key, segment, width, weights).to_bits());
+        check = check.wrapping_add(
+            Mean.score(walk, key, segment, width, weights, &())
+                .to_bits(),
+        );
     }
     check
 }
 
-/// `Walk::sum` over every segment.
+/// `Σ coverage.weigh(value)` and the pixel count over every segment.
 fn plain_sum<W: Walk>(walk: &W, width: f32, segments: &[Seg], weights: &[Frac]) -> u64 {
     let width = black_box(width);
     let mut check = 0u64;
     for (key, segment) in segments.iter().enumerate() {
-        let (total, count) = walk.sum(key, segment, width, weights);
+        let mut total = Scalar::ZERO;
+        let mut count = 0u32;
+        walk.for_each(key, segment, width, |index, coverage| {
+            total += scalar_from_frac(coverage.weigh(weights[index]));
+            count += 1;
+        });
         check = check
             .wrapping_add(total.to_bits())
             .wrapping_add(u64::from(count));
@@ -223,105 +244,6 @@ impl Bits for Scalar {
 impl Bits for u64 {
     fn bits(self) -> u64 {
         self
-    }
-}
-
-/// `SquaredError` without the table of reductions: `r² − f(r)²` is computed on
-/// the fly for every pixel. It is what the criterion would cost if the table
-/// went away; run next to the real one to see what the table buys.
-struct NoTable;
-
-impl Criterion for NoTable {
-    type Scores = Decay;
-    type Score = Scalar;
-
-    fn init(&self, _: Rect<usize>, _: &[Frac], decay: Decay) -> Decay {
-        decay
-    }
-
-    #[inline]
-    fn score<W: Walk>(
-        &self,
-        walk: &W,
-        key: usize,
-        segment: &Seg,
-        width: f32,
-        weights: &[Frac],
-        decay: &Decay,
-    ) -> Scalar {
-        let decay = *decay;
-        walk.sum_by(key, segment, width, weights, |weight, _| {
-            reduction(decay, weight)
-        })
-        .0
-    }
-
-    fn apply<W: Walk>(
-        &self,
-        _: &W,
-        _: usize,
-        _: &Seg,
-        _: f32,
-        _: &mut [Frac],
-        _: &mut Decay,
-        _: Decay,
-    ) {
-        unreachable!("the bench only scores")
-    }
-}
-
-/// [`NoTable`] with the `L^-α` factor of `SquaredErrorAlpha`.
-struct NoTableAlpha {
-    alpha: f64,
-}
-
-impl Criterion for NoTableAlpha {
-    type Scores = (Decay, Vec<f64>);
-    type Score = u64;
-
-    fn init(&self, rect: Rect<usize>, _: &[Frac], decay: Decay) -> Self::Scores {
-        let max_len = rect.width.max(rect.height);
-        let factors = (0..=max_len)
-            .map(|len| {
-                if len == 0 {
-                    0.0
-                } else {
-                    (len as f64).powf(-self.alpha)
-                }
-            })
-            .collect();
-        (decay, factors)
-    }
-
-    #[inline]
-    fn score<W: Walk>(
-        &self,
-        walk: &W,
-        key: usize,
-        segment: &Seg,
-        width: f32,
-        weights: &[Frac],
-        (decay, factors): &Self::Scores,
-    ) -> u64 {
-        let decay = *decay;
-        let (total, len) = walk.sum_by(key, segment, width, weights, |weight, _| {
-            reduction(decay, weight)
-        });
-        let factor = factors.get(len as usize).copied().unwrap_or(0.0);
-        (total.to_bits() as f64 * factor).to_bits()
-    }
-
-    fn apply<W: Walk>(
-        &self,
-        _: &W,
-        _: usize,
-        _: &Seg,
-        _: f32,
-        _: &mut [Frac],
-        _: &mut Self::Scores,
-        _: Decay,
-    ) {
-        unreachable!("the bench only scores")
     }
 }
 
@@ -488,10 +410,6 @@ fn main() {
         let squared_scores = squared.init(rect, &weights, decay);
         let alpha = SquaredErrorAlpha::new(0.5);
         let alpha_scores = alpha.init(rect, &weights, decay);
-        let no_table = NoTable;
-        let no_table_scores = no_table.init(rect, &weights, decay);
-        let no_table_alpha = NoTableAlpha { alpha: 0.5 };
-        let no_table_alpha_scores = no_table_alpha.init(rect, &weights, decay);
 
         println!(
             "== {size}x{size} | {} segments | {} M valid pixels",
@@ -592,10 +510,15 @@ fn main() {
                 if *width < max
                     && let Some((own, _)) = own
                 {
-                    assert_eq!(
-                        plain_sum(own, *width, &segments, &weights),
-                        plain_sum(&cache.0, *width, &segments, &weights),
-                        "a wider cache gives another sum at width {width}"
+                    // The distance of a hit is quantized in steps of
+                    // `reach / 255`, and the reach grows with the strip: a
+                    // wider cache rounds a little coarser, so the sums are
+                    // close, not equal.
+                    let own = plain_sum(own, *width, &segments, &weights) as f64;
+                    let wide = plain_sum(&cache.0, *width, &segments, &weights) as f64;
+                    assert!(
+                        (own - wide).abs() <= 1e-3 * own.abs(),
+                        "a wider cache gives another sum at width {width}: {own} vs {wide}"
                     );
                 }
             }
@@ -605,62 +528,10 @@ fn main() {
             .is_some()
             .then(|| LegacyCached::new(&segments, &rect));
 
-        // Without the table the sums must agree with the table's up to the
-        // rounding of the squares; report it instead of asserting.
-        for (name, with, without) in [
-            (
-                "sq",
-                squared_expected,
-                score_walk(&clip, 1.0, &no_table, &segments, &weights, &no_table_scores),
-            ),
-            (
-                "sq α",
-                alpha_expected,
-                score_walk(
-                    &clip,
-                    1.0,
-                    &no_table_alpha,
-                    &segments,
-                    &weights,
-                    &no_table_alpha_scores,
-                ),
-            ),
-        ] {
-            println!(
-                "  no-table checksum {name}: {}",
-                if with == without {
-                    "identical"
-                } else {
-                    "differs"
-                }
-            );
-        }
-
         let mut trials = vec![
             Trial {
                 name: "ideal".into(),
                 body: Box::new(|| sum_ideal(&segments, &rect, &weights)),
-                startup: 0.0,
-            },
-            Trial {
-                name: "clip sq nt".into(),
-                body: Box::new(|| {
-                    score_walk(&clip, 1.0, &no_table, &segments, &weights, &no_table_scores)
-                }),
-                startup: 0.0,
-            },
-            Trial {
-                name: "clip sq α nt".into(),
-                body: Box::new(|| {
-                    score_walk(
-                        &clip,
-                        1.0,
-                        &no_table_alpha,
-                        &segments,
-                        &weights,
-                        &no_table_alpha_scores,
-                    )
-                }),
                 startup: 0.0,
             },
             Trial {
@@ -712,27 +583,6 @@ fn main() {
                 name: "cached sq α".into(),
                 body: Box::new(|| {
                     score_walk(cache, 1.0, &alpha, &segments, &weights, &alpha_scores)
-                }),
-                startup: *build,
-            });
-            trials.push(Trial {
-                name: "cached sq nt".into(),
-                body: Box::new(|| {
-                    score_walk(cache, 1.0, &no_table, &segments, &weights, &no_table_scores)
-                }),
-                startup: *build,
-            });
-            trials.push(Trial {
-                name: "cached sq α nt".into(),
-                body: Box::new(|| {
-                    score_walk(
-                        cache,
-                        1.0,
-                        &no_table_alpha,
-                        &segments,
-                        &weights,
-                        &no_table_alpha_scores,
-                    )
                 }),
                 startup: *build,
             });

@@ -8,7 +8,10 @@ use string_art::computation::{ColorMap, ComputationExecutor, Pipeline};
 use string_art::geometry::Rect;
 use string_art::nails::{Anchor, Circular, circular::Direction};
 use string_art::walk::{Cached, Clip, Strip};
-use string_art::{Computation, Decay, Ellipse, Executor, Frac, Mean, Monochrome, Scalar, Work};
+use string_art::{
+    Computation, Coverage, Criterion, Decay, Ellipse, Executor, Frac, Mean, Monochrome, Scalar,
+    Work, scalar_from_frac,
+};
 
 /// Minimal single-threaded backend, so the test does not need `string_art_serial`.
 #[derive(Clone, Copy)]
@@ -69,71 +72,59 @@ fn segments(
     out
 }
 
-#[test]
-fn clip_and_cached_accumulate_the_same() {
-    let board = board();
-    let rect = Rect::new(SIZE, SIZE);
-    let segments = segments(&board);
-    let weights = weights();
-
-    let clip = Clip::new(rect);
-    let cached = Cached::from_board(&board, rect, usize::MAX).expect("the cache should fit");
-
-    for (key, segment) in &segments {
-        assert_eq!(
-            clip.accumulate(*key, segment, 1.0, &weights),
-            cached.accumulate(*key, segment, 1.0, &weights),
-            "segment {key} differs"
-        );
-    }
+/// The index and the coverage of every pixel `walk` visits.
+fn pixels<W: Walk>(
+    walk: &W,
+    key: usize,
+    segment: &string_art::geometry::Segment<f32>,
+    width: f32,
+) -> Vec<(usize, Coverage)> {
+    let mut out = Vec::new();
+    walk.for_each(key, segment, width, |index, coverage| {
+        out.push((index, coverage))
+    });
+    out
 }
 
-#[test]
-fn clip_and_cached_sum_the_same() {
-    let board = board();
-    let rect = Rect::new(SIZE, SIZE);
-    let segments = segments(&board);
-    let weights = weights();
-
-    let clip = Clip::new(rect);
-    let cached = Cached::from_board(&board, rect, usize::MAX).expect("the cache should fit");
-
-    for (key, segment) in &segments {
-        let (total, len) = clip.sum(*key, segment, 1.0, &weights);
-        assert_eq!(
-            (total, len),
-            cached.sum(*key, segment, 1.0, &weights),
-            "segment {key} differs"
-        );
-
-        let mut visited = Vec::new();
-        clip.for_each_pixel(*key, segment, 1.0, |index, _| visited.push(index));
-        let mut from_cache = Vec::new();
-        cached.for_each_pixel(*key, segment, 1.0, |index, _| from_cache.push(index));
-        assert_eq!(visited, from_cache, "segment {key} visits other pixels");
-        assert_eq!(visited.len(), len as usize);
-    }
+/// `Σ coverage.weigh(value)` along `segment`.
+fn sum<W: Walk>(
+    walk: &W,
+    key: usize,
+    segment: &string_art::geometry::Segment<f32>,
+    width: f32,
+    values: &[Frac],
+) -> Scalar {
+    let mut total = Scalar::ZERO;
+    walk.for_each(key, segment, width, |index, coverage| {
+        total += scalar_from_frac(coverage.weigh(values[index]));
+    });
+    total
 }
 
+/// Every result is a fold over the pixels: if `Clip` and `Cached` visit the
+/// same ones with the same coverage, they agree on everything.
 #[test]
-fn clip_and_cached_decay_the_same() {
+fn clip_and_cached_visit_the_same_pixels() {
     let board = board();
     let rect = Rect::new(SIZE, SIZE);
     let segments = segments(&board);
-    let decay = Decay::Flat(Frac::from_num(0.17));
 
     let clip = Clip::new(rect);
     let cached = Cached::from_board(&board, rect, usize::MAX).expect("the cache should fit");
 
-    let mut from_clip = weights();
-    let mut from_cached = weights();
-
     for (key, segment) in &segments {
-        clip.apply_decay(*key, segment, 1.0, &mut from_clip, decay);
-        cached.apply_decay(*key, segment, 1.0, &mut from_cached, decay);
+        let visited = pixels(&clip, *key, segment, 1.0);
+        assert!(
+            visited
+                .iter()
+                .all(|&(_, coverage)| coverage == Coverage::FULL)
+        );
+        assert_eq!(
+            visited,
+            pixels(&cached, *key, segment, 1.0),
+            "segment {key} visits other pixels"
+        );
     }
-
-    assert_eq!(from_clip, from_cached);
 }
 
 #[test]
@@ -209,73 +200,44 @@ fn strip_walkers(board: &TestBoard, rect: Rect<usize>) -> (StripClip, StripCache
 type TestBoard = <Ellipse<Circular> as IntoBoard>::Board;
 
 #[test]
-fn only_the_strip_anti_aliases() {
-    const { assert!(!<Clip as Walk>::ANTIALIASED) };
-    const { assert!(!<Cached as Walk>::ANTIALIASED) };
-    const { assert!(<StripClip as Walk>::ANTIALIASED) };
-    const { assert!(<StripCached as Walk>::ANTIALIASED) };
-}
-
-#[test]
-fn strip_clip_and_cached_agree_on_everything() {
+fn only_the_strip_covers_in_part() {
     let board = board();
     let rect = Rect::new(SIZE, SIZE);
     let segments = segments(&board);
-    let weights = weights();
+    let (clip, _) = strip_walkers(&board, rect);
+    let line = Clip::new(rect);
+
+    let mut line_partial = false;
+    let mut strip_partial = false;
+    for (key, segment) in &segments {
+        line.for_each(*key, segment, 2.0, |_, c| line_partial |= c != Coverage::FULL);
+        clip.for_each(*key, segment, 2.0, |_, c| strip_partial |= c != Coverage::FULL);
+    }
+    assert!(!line_partial);
+    assert!(strip_partial);
+}
+
+#[test]
+fn strip_clip_and_cached_visit_the_same_pixels() {
+    let board = board();
+    let rect = Rect::new(SIZE, SIZE);
+    let segments = segments(&board);
     let (clip, cached) = strip_walkers(&board, rect);
 
     for width in WIDTHS {
         for (key, segment) in &segments {
-            assert_eq!(
-                clip.accumulate(*key, segment, width, &weights),
-                cached.accumulate(*key, segment, width, &weights),
-                "accumulate, segment {key}, width {width}"
+            let visited = pixels(&clip, *key, segment, width);
+            assert!(
+                visited
+                    .iter()
+                    .all(|&(_, coverage)| coverage.mass() > Scalar::ZERO)
             );
             assert_eq!(
-                clip.sum(*key, segment, width, &weights),
-                cached.sum(*key, segment, width, &weights),
-                "sum, segment {key}, width {width}"
+                visited,
+                pixels(&cached, *key, segment, width),
+                "segment {key}, width {width}"
             );
-            let by = |weight: Frac, coverage: Frac| weight * coverage;
-            assert_eq!(
-                clip.sum_by(*key, segment, width, &weights, by),
-                cached.sum_by(*key, segment, width, &weights, by),
-                "sum_by, segment {key}, width {width}"
-            );
-
-            let mut visited = Vec::new();
-            clip.for_each_pixel(*key, segment, width, |index, cov| {
-                visited.push((index, cov))
-            });
-            let mut from_cache = Vec::new();
-            cached.for_each_pixel(*key, segment, width, |index, cov| {
-                from_cache.push((index, cov))
-            });
-            assert_eq!(visited, from_cache, "pixels, segment {key}, width {width}");
         }
-    }
-}
-
-#[test]
-fn strip_clip_and_cached_decay_the_same() {
-    let board = board();
-    let rect = Rect::new(SIZE, SIZE);
-    let segments = segments(&board);
-    let (clip, cached) = strip_walkers(&board, rect);
-
-    for decay in [
-        Decay::Flat(Frac::from_num(0.17)),
-        Decay::Percentage(Frac::from_num(0.6)),
-    ] {
-        let mut from_clip = weights();
-        let mut from_cached = weights();
-        for (key, segment) in &segments {
-            let width = WIDTHS[key % WIDTHS.len()];
-            clip.apply_decay(*key, segment, width, &mut from_clip, decay);
-            cached.apply_decay(*key, segment, width, &mut from_cached, decay);
-        }
-        assert_eq!(from_clip, from_cached);
-        assert_ne!(from_clip, weights(), "the decay should change something");
     }
 }
 
@@ -290,8 +252,8 @@ fn a_decay_never_raises_the_energy_and_a_thinner_thread_takes_less() {
     let (key, segment) = &segments[segments.len() / 2];
     let mut thin = weights();
     let mut thick = weights();
-    clip.apply_decay(*key, segment, 0.4, &mut thin, decay);
-    clip.apply_decay(*key, segment, 3.0, &mut thick, decay);
+    Mean.apply(&clip, *key, segment, 0.4, &mut thin, &mut (), decay);
+    Mean.apply(&clip, *key, segment, 3.0, &mut thick, &mut (), decay);
 
     let before = weights();
     let drop = |after: &[Frac]| {
@@ -328,7 +290,7 @@ fn the_width_changes_the_result_without_rebuilding_the_cache() {
     let len = length(segment);
     let mut last = Scalar::ZERO;
     for width in [0.5f32, 1.0, 2.0, 3.0] {
-        let (total, _) = cached.sum(*key, segment, width, &ones);
+        let total = sum(&cached, *key, segment, width, &ones);
         let expected = 0.5 * f64::from(width) * f64::from(len);
         let got: f64 = total.to_num();
         assert!(total > last, "a wider thread should weigh more");
@@ -349,19 +311,18 @@ fn the_line_ignores_the_width() {
     let board = board();
     let rect = Rect::new(SIZE, SIZE);
     let segments = segments(&board);
-    let weights = weights();
     let clip = Clip::new(rect);
     let cached = Cached::from_board(&board, rect, usize::MAX).expect("the cache should fit");
 
     for (key, segment) in &segments {
         for width in [0.1f32, 3.0, 40.0] {
             assert_eq!(
-                clip.sum(*key, segment, width, &weights),
-                clip.sum(*key, segment, 1.0, &weights)
+                pixels(&clip, *key, segment, width),
+                pixels(&clip, *key, segment, 1.0)
             );
             assert_eq!(
-                cached.accumulate(*key, segment, width, &weights),
-                cached.accumulate(*key, segment, 1.0, &weights)
+                pixels(&cached, *key, segment, width),
+                pixels(&cached, *key, segment, 1.0)
             );
         }
     }
@@ -500,4 +461,31 @@ fn strip_cache_is_larger_and_budgeted() {
     assert!(estimate >= wide.bytes());
     let error = Cached::from_board_with(strip(), &board, rect, 16).expect_err("16 bytes");
     assert!(error.needed > 16);
+}
+
+#[test]
+fn a_strip_cache_serves_thinner_threads() {
+    // A cache built for 3 px read with a thinner thread gives what that thread
+    // covers: the pixels it stops before are not visited.
+    let board = board();
+    let rect = Rect::new(SIZE, SIZE);
+    let segments = segments(&board);
+    let cached = Cached::from_board_with(Strip::new(3.0), &board, rect, usize::MAX)
+        .expect("the cache should fit");
+    let clip = Clip::with_raster(rect, Strip::new(3.0));
+    for width in [0.2f32, 0.7, 1.5] {
+        for (key, segment) in &segments {
+            let visited = pixels(&cached, *key, segment, width);
+            assert!(
+                visited
+                    .iter()
+                    .all(|&(_, coverage)| coverage.mass() > Scalar::ZERO)
+            );
+            assert_eq!(
+                pixels(&clip, *key, segment, width),
+                visited,
+                "segment {key}, width {width}"
+            );
+        }
+    }
 }

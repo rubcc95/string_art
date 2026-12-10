@@ -1,6 +1,7 @@
 use string_art_core::board::Board;
-use string_art_core::geometry::{Line, Raster, Rect, Segment};
-use string_art_core::{Decay, Frac, Scalar, Walk, scalar_from_frac};
+use string_art_core::geometry::{Rect, Segment};
+use string_art_core::raster::{Line, Raster};
+use string_art_core::{Coverage, Walk};
 use thiserror::Error;
 
 /// Precomputes the pixels of every board segment.
@@ -162,144 +163,15 @@ impl<R: Raster> Cached<R> {
 }
 
 impl<R: Raster> Walk for Cached<R> {
-    const ANTIALIASED: bool = R::ANTIALIASED;
-
-    #[inline]
-    fn accumulate(
+    #[inline(always)]
+    fn for_each(
         &self,
         key: usize,
         segment: &Segment<f32>,
         width: f32,
-        weights: &[Frac],
-    ) -> Scalar {
-        let hits = self.hits_of(key);
-        let mut total = Scalar::ZERO;
-        if R::ANTIALIASED {
-            let shape = self.raster.shape(segment, width);
-            let mut mass = Scalar::ZERO;
-            for &hit in hits {
-                let coverage = Frac::from_bits(R::coverage(&shape, hit));
-                total += scalar_from_frac(weights[R::index(hit)] * coverage);
-                mass += scalar_from_frac(coverage);
-            }
-            if mass > Scalar::ZERO {
-                total / mass
-            } else {
-                Scalar::ZERO
-            }
-        } else {
-            for &hit in hits {
-                total += scalar_from_frac(weights[R::index(hit)]);
-            }
-
-            if !hits.is_empty() {
-                total / Scalar::from_num(hits.len() as u32)
-            } else {
-                Scalar::ZERO
-            }
-        }
-    }
-
-    #[inline]
-    fn sum(
-        &self,
-        key: usize,
-        segment: &Segment<f32>,
-        width: f32,
-        values: &[Frac],
-    ) -> (Scalar, u32) {
-        let hits = self.hits_of(key);
-        let mut total = Scalar::ZERO;
-        if R::ANTIALIASED {
-            let shape = self.raster.shape(segment, width);
-            let mut count = 0u32;
-            for &hit in hits {
-                let coverage = Frac::from_bits(R::coverage(&shape, hit));
-                if coverage > Frac::ZERO {
-                    total += scalar_from_frac(values[R::index(hit)] * coverage);
-                    count += 1;
-                }
-            }
-            (total, count)
-        } else {
-            for &hit in hits {
-                total += scalar_from_frac(values[R::index(hit)]);
-            }
-            (total, hits.len() as u32)
-        }
-    }
-
-    #[inline]
-    fn sum_by(
-        &self,
-        key: usize,
-        segment: &Segment<f32>,
-        width: f32,
-        values: &[Frac],
-        map: impl Fn(Frac, Frac) -> Frac,
-    ) -> (Scalar, u32) {
-        let shape = self.raster.shape(segment, width);
-        let mut total = Scalar::ZERO;
-        let mut count = 0u32;
-        for &hit in self.hits_of(key) {
-            let coverage = if R::ANTIALIASED {
-                Frac::from_bits(R::coverage(&shape, hit))
-            } else {
-                Frac::MAX
-            };
-            if !R::ANTIALIASED || coverage > Frac::ZERO {
-                total += scalar_from_frac(map(values[R::index(hit)], coverage));
-                count += 1;
-            }
-        }
-        (total, count)
-    }
-
-    #[inline]
-    fn apply_decay(
-        &self,
-        key: usize,
-        segment: &Segment<f32>,
-        width: f32,
-        weights: &mut [Frac],
-        decay: Decay,
+        visit: impl FnMut(usize, Coverage),
     ) {
-        let hits = self.hits_of(key);
-        if R::ANTIALIASED {
-            let shape = self.raster.shape(segment, width);
-            for &hit in hits {
-                let weight = &mut weights[R::index(hit)];
-                *weight = decay.compute_covered(*weight, Frac::from_bits(R::coverage(&shape, hit)));
-            }
-        } else {
-            for &hit in hits {
-                let weight = &mut weights[R::index(hit)];
-                *weight = decay.compute(*weight);
-            }
-        }
-    }
-
-    #[inline]
-    fn for_each_pixel(
-        &self,
-        key: usize,
-        segment: &Segment<f32>,
-        width: f32,
-        mut visit: impl FnMut(usize, Frac),
-    ) {
-        let hits = self.hits_of(key);
-        if R::ANTIALIASED {
-            let shape = self.raster.shape(segment, width);
-            for &hit in hits {
-                let coverage = Frac::from_bits(R::coverage(&shape, hit));
-                if coverage > Frac::ZERO {
-                    visit(R::index(hit), coverage);
-                }
-            }
-        } else {
-            for &hit in hits {
-                visit(R::index(hit), Frac::MAX);
-            }
-        }
+        self.raster
+            .for_each_hit(segment, width, self.hits_of(key), visit);
     }
 }
