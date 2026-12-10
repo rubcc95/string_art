@@ -1,5 +1,5 @@
 use string_art_core::geometry::{Line, Raster, Rect, Segment};
-use string_art_core::{Decay, Frac, Scalar, Walk, frac_from_f32, scalar_from_frac};
+use string_art_core::{Decay, Frac, Scalar, Walk, scalar_from_frac};
 
 /// Walks segments on demand.
 ///
@@ -51,9 +51,9 @@ impl<R: Raster> Walk for Clip<R> {
             let mut mass = Scalar::ZERO;
             self.raster
                 .for_each(&self.rect, segment, &shape, |index, coverage| {
-                    let coverage = scalar_from_frac(frac_from_f32(coverage));
-                    total += scalar_from_frac(weights[index]) * coverage;
-                    mass += coverage;
+                    let coverage = Frac::from_bits(coverage);
+                    total += scalar_from_frac(weights[index] * coverage);
+                    mass += scalar_from_frac(coverage);
                 });
             if mass > Scalar::ZERO {
                 total / mass
@@ -62,10 +62,11 @@ impl<R: Raster> Walk for Clip<R> {
             }
         } else {
             let mut count = 0u32;
-            self.raster.for_each(&self.rect, segment, &shape, |index, _| {
-                total += scalar_from_frac(weights[index]);
-                count += 1;
-            });
+            self.raster
+                .for_each(&self.rect, segment, &shape, |index, _| {
+                    total += scalar_from_frac(weights[index]);
+                    count += 1;
+                });
 
             if count > 0 {
                 total / Scalar::from_num(count)
@@ -89,17 +90,18 @@ impl<R: Raster> Walk for Clip<R> {
         if R::ANTIALIASED {
             self.raster
                 .for_each(&self.rect, segment, &shape, |index, coverage| {
-                    let coverage = frac_from_f32(coverage);
+                    let coverage = Frac::from_bits(coverage);
                     if coverage > Frac::ZERO {
-                        total += scalar_from_frac(values[index]) * scalar_from_frac(coverage);
+                        total += scalar_from_frac(values[index] * coverage);
                         count += 1;
                     }
                 });
         } else {
-            self.raster.for_each(&self.rect, segment, &shape, |index, _| {
-                total += scalar_from_frac(values[index]);
-                count += 1;
-            });
+            self.raster
+                .for_each(&self.rect, segment, &shape, |index, _| {
+                    total += scalar_from_frac(values[index]);
+                    count += 1;
+                });
         }
         (total, count)
     }
@@ -119,7 +121,7 @@ impl<R: Raster> Walk for Clip<R> {
         self.raster
             .for_each(&self.rect, segment, &shape, |index, coverage| {
                 let coverage = if R::ANTIALIASED {
-                    frac_from_f32(coverage)
+                    Frac::from_bits(coverage)
                 } else {
                     Frac::MAX
                 };
@@ -145,13 +147,14 @@ impl<R: Raster> Walk for Clip<R> {
             self.raster
                 .for_each(&self.rect, segment, &shape, |index, coverage| {
                     let weight = &mut weights[index];
-                    *weight = decay.compute_covered(*weight, frac_from_f32(coverage));
+                    *weight = decay.compute_covered(*weight, Frac::from_bits(coverage));
                 });
         } else {
-            self.raster.for_each(&self.rect, segment, &shape, |index, _| {
-                let weight = &mut weights[index];
-                *weight = decay.compute(*weight);
-            });
+            self.raster
+                .for_each(&self.rect, segment, &shape, |index, _| {
+                    let weight = &mut weights[index];
+                    *weight = decay.compute(*weight);
+                });
         }
     }
 
@@ -167,7 +170,7 @@ impl<R: Raster> Walk for Clip<R> {
         self.raster
             .for_each(&self.rect, segment, &shape, |index, coverage| {
                 if R::ANTIALIASED {
-                    let coverage = frac_from_f32(coverage);
+                    let coverage = Frac::from_bits(coverage);
                     if coverage > Frac::ZERO {
                         visit(index, coverage);
                     }

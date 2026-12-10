@@ -43,20 +43,22 @@ pub trait Raster: Copy {
     /// Flat index of the pixel of a hit.
     fn index(hit: Self::Hit) -> usize;
 
-    /// Coverage of a hit, in `[0, 1]`.
-    fn coverage(shape: &Self::Shape, hit: Self::Hit) -> f32;
+    /// Coverage of a hit, as the bits of a `U0F32` fixed-point fraction: zero
+    /// is nothing and `u32::MAX` is all of the pixel.
+    fn coverage(shape: &Self::Shape, hit: Self::Hit) -> u32;
 
     /// Upper bound of the hits of `segment`, to reserve memory.
     fn max_hits(&self, segment: &Segment<f32>) -> u32;
 
-    /// Visits the flat index and the coverage of every pixel of `segment`.
+    /// Visits the flat index and the coverage (see [`Raster::coverage`]) of
+    /// every pixel of `segment`.
     #[inline(always)]
     fn for_each(
         &self,
         rect: &Rect<usize>,
         segment: &Segment<f32>,
         shape: &Self::Shape,
-        mut visit: impl FnMut(usize, f32),
+        mut visit: impl FnMut(usize, u32),
     ) {
         self.hits(rect, segment, |hit| {
             visit(Self::index(hit), Self::coverage(shape, hit))
@@ -88,8 +90,8 @@ impl Raster for Line {
     }
 
     #[inline(always)]
-    fn coverage(_: &(), _: u32) -> f32 {
-        1.0
+    fn coverage(_: &(), _: u32) -> u32 {
+        u32::MAX
     }
 
     /// Number of pixels the Bresenham line would yield, before dropping the
@@ -110,9 +112,9 @@ impl Raster for Line {
         rect: &Rect<usize>,
         segment: &Segment<f32>,
         _: &(),
-        mut visit: impl FnMut(usize, f32),
+        mut visit: impl FnMut(usize, u32),
     ) {
-        rect.for_each_pixel_index_in_segment(segment, |index| visit(index, 1.0));
+        rect.for_each_pixel_index_in_segment(segment, |index| visit(index, u32::MAX));
     }
 }
 
@@ -201,16 +203,19 @@ impl std::fmt::Debug for StripHit {
 }
 
 /// What a [`Strip`] needs to turn a distance into a coverage.
+///
+/// The coverage is a trapezoid of the distance: it falls linearly from a
+/// plateau to zero. Seen from the quantized distance of a hit that is
+/// `clamp(a - b * dist, 0, max)`, in integers, with the three constants worked
+/// out once per candidate. The search loop does no float math per pixel.
 #[derive(Clone, Copy, Debug)]
 pub struct StripShape {
-    /// Half the width of the thread.
-    half: f32,
-    /// Half the extent of a pixel along the normal.
-    footprint: f32,
-    /// `1 / (2 * footprint)`.
-    inv: f32,
-    /// Distance of a unit of [`StripHit::dist`].
-    scale: f32,
+    /// Coverage at distance zero if there were no plateau, in `U0F32` bits.
+    a: i64,
+    /// Fall of the coverage per unit of [`StripHit::dist`], in `U0F32` bits.
+    b: i64,
+    /// The plateau: the largest coverage, in `U0F32` bits.
+    max: i64,
 }
 
 /// Frame of a segment where `u` is its major axis.
@@ -233,7 +238,7 @@ impl Frame {
         let (x0, y0) = (segment.start.x, segment.start.y);
         let (dx, dy) = (segment.end.x - x0, segment.end.y - y0);
         let len = dx.hypot(dy);
-        if !(len > 0.0) || !len.is_finite() {
+        if !len.is_finite() || len <= 0.0 {
             return None;
         }
         let x_major = dx.abs() >= dy.abs();
@@ -267,11 +272,14 @@ impl Raster for Strip {
         } else {
             width.clamp(0.0, self.max_width)
         };
+        let half = width * 0.5;
+        let inv = f64::from(0.5 / footprint);
+        let one = 4_294_967_296.0_f64;
+        let scale = f64::from(self.reach() / 255.0);
         StripShape {
-            half: width * 0.5,
-            footprint,
-            inv: 0.5 / footprint,
-            scale: self.reach() / 255.0,
+            a: (f64::from(half + footprint) * inv * one).round() as i64,
+            b: (scale * inv * one).round() as i64,
+            max: (f64::from(half / footprint).min(1.0) * (one - 1.0)).round() as i64,
         }
     }
 
@@ -281,7 +289,7 @@ impl Raster for Strip {
         };
         let width = rect.width as i64;
         let height = rect.height as i64;
-        let reach = self.reach();
+        let to_byte = 255.0 / self.reach();
         let reach_v = (self.max_width * 0.5 + frame.footprint) / frame.cos;
 
         let (u_min, u_max) = if frame.u0 <= frame.u1 {
@@ -305,7 +313,7 @@ impl Raster for Strip {
                     continue;
                 }
                 let d = (j as f32 + 0.5 - v).abs() * frame.cos;
-                let dist = ((d / reach) * 255.0 + 0.5).min(255.0) as u8;
+                let dist = (d * to_byte + 0.5).min(255.0) as u8;
                 visit(StripHit {
                     index: (y * width + x) as u32,
                     dist,
@@ -320,11 +328,8 @@ impl Raster for Strip {
     }
 
     #[inline(always)]
-    fn coverage(shape: &StripShape, hit: StripHit) -> f32 {
-        let d = f32::from(hit.dist()) * shape.scale;
-        let overlap = (shape.half.min(d + shape.footprint) - (d - shape.footprint).max(-shape.half))
-            .max(0.0);
-        (overlap * shape.inv).min(1.0)
+    fn coverage(shape: &StripShape, hit: StripHit) -> u32 {
+        (shape.a - shape.b * i64::from(hit.dist())).clamp(0, shape.max) as u32
     }
 
     fn max_hits(&self, segment: &Segment<f32>) -> u32 {
@@ -350,10 +355,14 @@ mod tests {
         }
     }
 
+    fn fraction(bits: u32) -> f32 {
+        bits as f32 / 4_294_967_296.0
+    }
+
     fn mass(strip: &Strip, rect: &Rect<usize>, segment: &Segment<f32>, width: f32) -> f32 {
         let shape = strip.shape(segment, width);
         let mut total = 0.0;
-        strip.for_each(rect, segment, &shape, |_, cov| total += cov);
+        strip.for_each(rect, segment, &shape, |_, cov| total += fraction(cov));
         total
     }
 
@@ -365,7 +374,7 @@ mod tests {
         rect.for_each_pixel_index_in_segment(&s, |i| expected.push(i));
         let mut got = Vec::new();
         Line.for_each(&rect, &s, &(), |i, cov| {
-            assert_eq!(cov, 1.0);
+            assert_eq!(cov, u32::MAX);
             got.push(i)
         });
         assert_eq!(expected, got);
@@ -406,6 +415,7 @@ mod tests {
         let s = segment(2.0, 10.5, 20.0, 10.5);
         let shape = strip.shape(&s, 1.0);
         strip.for_each(&rect, &s, &shape, |index, cov| {
+            let cov = fraction(cov);
             if index / 32 == 10 {
                 assert!((cov - 1.0).abs() < 0.02, "cov {cov}");
             } else {
@@ -421,7 +431,7 @@ mod tests {
         let s = segment(2.0, 10.5, 20.0, 10.5);
         let shape = strip.shape(&s, 0.25);
         let mut peak: f32 = 0.0;
-        strip.for_each(&rect, &s, &shape, |_, cov| peak = peak.max(cov));
+        strip.for_each(&rect, &s, &shape, |_, cov| peak = peak.max(fraction(cov)));
         assert!((peak - 0.25).abs() < 0.02, "peak {peak}");
     }
 
@@ -445,7 +455,11 @@ mod tests {
         ] {
             let mut count = 0u32;
             strip.hits(&rect, &s, |_| count += 1);
-            assert!(count <= strip.max_hits(&s), "{count} > {}", strip.max_hits(&s));
+            assert!(
+                count <= strip.max_hits(&s),
+                "{count} > {}",
+                strip.max_hits(&s)
+            );
         }
     }
 }

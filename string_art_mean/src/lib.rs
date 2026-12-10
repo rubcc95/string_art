@@ -28,6 +28,7 @@ impl Criterion for Mean {
         walk.accumulate(key, segment, width, weights)
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn apply<W: Walk>(
         &self,

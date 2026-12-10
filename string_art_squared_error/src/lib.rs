@@ -60,6 +60,7 @@ impl Criterion for SquaredError {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn apply<W: Walk>(
         &self,
@@ -171,6 +172,7 @@ impl Criterion for SquaredErrorAlpha {
         (total.to_bits() as f64 * factor).to_bits()
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn apply<W: Walk>(
         &self,
@@ -219,6 +221,7 @@ fn reductions(weights: &[Frac], decay: Decay) -> Vec<Frac> {
 /// Applies the chosen line. Without anti-aliasing it also keeps the table of
 /// reductions in sync; with it the table is not used, so it is left alone.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn apply_scores<W: Walk>(
     walk: &W,
     key: usize,

@@ -1,6 +1,6 @@
 use string_art_core::board::Board;
 use string_art_core::geometry::{Line, Raster, Rect, Segment};
-use string_art_core::{Decay, Frac, Scalar, Walk, frac_from_f32, scalar_from_frac};
+use string_art_core::{Decay, Frac, Scalar, Walk, scalar_from_frac};
 use thiserror::Error;
 
 /// Precomputes the pixels of every board segment.
@@ -178,9 +178,9 @@ impl<R: Raster> Walk for Cached<R> {
             let shape = self.raster.shape(segment, width);
             let mut mass = Scalar::ZERO;
             for &hit in hits {
-                let coverage = scalar_from_frac(frac_from_f32(R::coverage(&shape, hit)));
-                total += scalar_from_frac(weights[R::index(hit)]) * coverage;
-                mass += coverage;
+                let coverage = Frac::from_bits(R::coverage(&shape, hit));
+                total += scalar_from_frac(weights[R::index(hit)] * coverage);
+                mass += scalar_from_frac(coverage);
             }
             if mass > Scalar::ZERO {
                 total / mass
@@ -214,9 +214,9 @@ impl<R: Raster> Walk for Cached<R> {
             let shape = self.raster.shape(segment, width);
             let mut count = 0u32;
             for &hit in hits {
-                let coverage = frac_from_f32(R::coverage(&shape, hit));
+                let coverage = Frac::from_bits(R::coverage(&shape, hit));
                 if coverage > Frac::ZERO {
-                    total += scalar_from_frac(values[R::index(hit)]) * scalar_from_frac(coverage);
+                    total += scalar_from_frac(values[R::index(hit)] * coverage);
                     count += 1;
                 }
             }
@@ -243,7 +243,7 @@ impl<R: Raster> Walk for Cached<R> {
         let mut count = 0u32;
         for &hit in self.hits_of(key) {
             let coverage = if R::ANTIALIASED {
-                frac_from_f32(R::coverage(&shape, hit))
+                Frac::from_bits(R::coverage(&shape, hit))
             } else {
                 Frac::MAX
             };
@@ -269,8 +269,7 @@ impl<R: Raster> Walk for Cached<R> {
             let shape = self.raster.shape(segment, width);
             for &hit in hits {
                 let weight = &mut weights[R::index(hit)];
-                *weight =
-                    decay.compute_covered(*weight, frac_from_f32(R::coverage(&shape, hit)));
+                *weight = decay.compute_covered(*weight, Frac::from_bits(R::coverage(&shape, hit)));
             }
         } else {
             for &hit in hits {
@@ -292,7 +291,7 @@ impl<R: Raster> Walk for Cached<R> {
         if R::ANTIALIASED {
             let shape = self.raster.shape(segment, width);
             for &hit in hits {
-                let coverage = frac_from_f32(R::coverage(&shape, hit));
+                let coverage = Frac::from_bits(R::coverage(&shape, hit));
                 if coverage > Frac::ZERO {
                     visit(R::index(hit), coverage);
                 }

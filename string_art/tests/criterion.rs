@@ -195,7 +195,7 @@ fn check_against_naive<X, W, C>(
             alpha,
             reduce,
         )
-            .expect("there should be a candidate");
+        .expect("there should be a candidate");
         let got = computation
             .next()
             .expect("the pipeline should not be over")

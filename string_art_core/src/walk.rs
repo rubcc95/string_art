@@ -38,21 +38,21 @@ pub trait Walk {
     ///
     /// `key` is the board's segment index (`SegmentRef::index`). Walkers that do
     /// not cache may ignore it.
-    fn accumulate(&self, key: usize, segment: &Segment<f32>, width: f32, weights: &[Frac])
-    -> Scalar;
+    fn accumulate(
+        &self,
+        key: usize,
+        segment: &Segment<f32>,
+        width: f32,
+        weights: &[Frac],
+    ) -> Scalar;
 
     /// Sum of `values` along `segment`, weighed by coverage, and the number of
     /// pixels visited (those with some coverage).
     ///
     /// Part of the search loop, like [`Self::accumulate`]. Callers that ignore
     /// the count do not pay for it once inlined.
-    fn sum(
-        &self,
-        key: usize,
-        segment: &Segment<f32>,
-        width: f32,
-        values: &[Frac],
-    ) -> (Scalar, u32);
+    fn sum(&self, key: usize, segment: &Segment<f32>, width: f32, values: &[Frac])
+    -> (Scalar, u32);
 
     /// Sum of `map(value, coverage)` along `segment`, and the number of pixels
     /// visited. For what depends on the coverage in a way a plain

@@ -44,6 +44,7 @@ pub trait Criterion {
     ) -> Self::Score;
 
     /// Applies `decay` to the chosen line and updates the state.
+    #[allow(clippy::too_many_arguments)]
     fn apply<W: Walk>(
         &self,
         walk: &W,

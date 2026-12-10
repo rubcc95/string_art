@@ -177,8 +177,11 @@ where
     let width = black_box(width);
     let mut check = 0u64;
     for (key, segment) in segments.iter().enumerate() {
-        check = check
-            .wrapping_add(criterion.score(walk, key, segment, width, weights, scores).bits());
+        check = check.wrapping_add(
+            criterion
+                .score(walk, key, segment, width, weights, scores)
+                .bits(),
+        );
     }
     check
 }
@@ -197,6 +200,59 @@ impl Bits for Scalar {
 impl Bits for u64 {
     fn bits(self) -> u64 {
         self
+    }
+}
+
+/// The cache as it was before the width and the raster existed: a flat list of
+/// `u32` indices and the same loop, written inline. It is the reference that
+/// `Cached<Line>` must match, run next to it in the same process so that both
+/// share the memory layout and the clock.
+struct LegacyCached {
+    offsets: Vec<u32>,
+    lengths: Vec<u32>,
+    indices: Vec<u32>,
+}
+
+impl LegacyCached {
+    fn new(segments: &[Seg], rect: &Rect<usize>) -> Self {
+        let mut offsets = Vec::with_capacity(segments.len());
+        let mut lengths = Vec::with_capacity(segments.len());
+        let mut indices = Vec::new();
+        for segment in segments {
+            let start = indices.len();
+            rect.for_each_pixel_index_in_segment(segment, |pixel| indices.push(pixel as u32));
+            offsets.push(start as u32);
+            lengths.push((indices.len() - start) as u32);
+        }
+        Self {
+            offsets,
+            lengths,
+            indices,
+        }
+    }
+
+    fn accumulate(&self, key: usize, weights: &[Frac]) -> Scalar {
+        let start = self.offsets[key] as usize;
+        let len = self.lengths[key] as usize;
+
+        let mut total = Scalar::ZERO;
+        for &pixel in &self.indices[start..start + len] {
+            total += Scalar::from_bits(u64::from(weights[pixel as usize].to_bits()));
+        }
+
+        if len > 0 {
+            total / Scalar::from_num(len as u32)
+        } else {
+            Scalar::ZERO
+        }
+    }
+
+    fn sum_all(&self, segments: &[Seg], weights: &[Frac]) -> u64 {
+        let mut check = 0u64;
+        for key in 0..segments.len() {
+            check = check.wrapping_add(self.accumulate(key, weights).to_bits());
+        }
+        check
     }
 }
 
@@ -291,7 +347,8 @@ fn main() {
             sum_walk(&clip, 1.0, &segments, &weights),
             "Clip does not match the reference at {size}x{size}"
         );
-        let squared_expected = score_walk(&clip, 1.0, &squared, &segments, &weights, &squared_scores);
+        let squared_expected =
+            score_walk(&clip, 1.0, &squared, &segments, &weights, &squared_scores);
         let alpha_expected = score_walk(&clip, 1.0, &alpha, &segments, &weights, &alpha_scores);
 
         let cached = if cache_sizes.contains(&size) {
@@ -354,8 +411,22 @@ fn main() {
                             "Clip<Strip> and Cached<Strip> disagree at width {width}"
                         );
                         assert_eq!(
-                            score_walk(clip_aa, width, &squared, &segments, &weights, &squared_scores),
-                            score_walk(&cache, width, &squared, &segments, &weights, &squared_scores),
+                            score_walk(
+                                clip_aa,
+                                width,
+                                &squared,
+                                &segments,
+                                &weights,
+                                &squared_scores
+                            ),
+                            score_walk(
+                                &cache,
+                                width,
+                                &squared,
+                                &segments,
+                                &weights,
+                                &squared_scores
+                            ),
                             "Clip<Strip> and Cached<Strip> disagree on SquaredError at width {width}"
                         );
                     }
@@ -380,6 +451,10 @@ fn main() {
             None
         };
 
+        let legacy = cached
+            .is_some()
+            .then(|| LegacyCached::new(&segments, &rect));
+
         let mut trials = vec![
             Trial {
                 name: "ideal".into(),
@@ -400,10 +475,24 @@ fn main() {
             },
             Trial {
                 name: "clip sq α".into(),
-                body: Box::new(|| score_walk(&clip, 1.0, &alpha, &segments, &weights, &alpha_scores)),
+                body: Box::new(|| {
+                    score_walk(&clip, 1.0, &alpha, &segments, &weights, &alpha_scores)
+                }),
                 startup: 0.0,
             },
         ];
+        if let Some(legacy) = &legacy {
+            assert_eq!(
+                expected,
+                legacy.sum_all(&segments, &weights),
+                "the legacy cache does not match the reference at {size}x{size}"
+            );
+            trials.push(Trial {
+                name: "legacy cached".into(),
+                body: Box::new(|| legacy.sum_all(&segments, &weights)),
+                startup: 0.0,
+            });
+        }
         if let Some((cache, build)) = &cached {
             trials.push(Trial {
                 name: "cached".into(),
@@ -419,7 +508,9 @@ fn main() {
             });
             trials.push(Trial {
                 name: "cached sq α".into(),
-                body: Box::new(|| score_walk(cache, 1.0, &alpha, &segments, &weights, &alpha_scores)),
+                body: Box::new(|| {
+                    score_walk(cache, 1.0, &alpha, &segments, &weights, &alpha_scores)
+                }),
                 startup: *build,
             });
         }
@@ -457,9 +548,7 @@ fn main() {
                     name: format!("cached sq aa w{width}"),
                     body: Box::new({
                         let (squared, squared_scores) = (&squared, &squared_scores);
-                        move || {
-                            score_walk(cache, width, squared, segments, weights, squared_scores)
-                        }
+                        move || score_walk(cache, width, squared, segments, weights, squared_scores)
                     }),
                     startup: build,
                 });

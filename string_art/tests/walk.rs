@@ -4,13 +4,11 @@
 use std::convert::Infallible;
 use string_art::Walk;
 use string_art::board::{Board, IntoBoard};
+use string_art::computation::{ColorMap, ComputationExecutor, Pipeline};
 use string_art::geometry::Rect;
 use string_art::nails::{Anchor, Circular, circular::Direction};
-use string_art::computation::{ColorMap, ComputationExecutor, Pipeline};
 use string_art::walk::{Cached, Clip, Strip};
-use string_art::{
-    Computation, Decay, Ellipse, Executor, Frac, Mean, Monochrome, Scalar, Work,
-};
+use string_art::{Computation, Decay, Ellipse, Executor, Frac, Mean, Monochrome, Scalar, Work};
 
 /// Minimal single-threaded backend, so the test does not need `string_art_serial`.
 #[derive(Clone, Copy)]
@@ -212,10 +210,10 @@ type TestBoard = <Ellipse<Circular> as IntoBoard>::Board;
 
 #[test]
 fn only_the_strip_anti_aliases() {
-    assert!(!<Clip as Walk>::ANTIALIASED);
-    assert!(!<Cached as Walk>::ANTIALIASED);
-    assert!(<StripClip as Walk>::ANTIALIASED);
-    assert!(<StripCached as Walk>::ANTIALIASED);
+    const { assert!(!<Clip as Walk>::ANTIALIASED) };
+    const { assert!(!<Cached as Walk>::ANTIALIASED) };
+    const { assert!(<StripClip as Walk>::ANTIALIASED) };
+    const { assert!(<StripCached as Walk>::ANTIALIASED) };
 }
 
 #[test]
@@ -246,7 +244,9 @@ fn strip_clip_and_cached_agree_on_everything() {
             );
 
             let mut visited = Vec::new();
-            clip.for_each_pixel(*key, segment, width, |index, cov| visited.push((index, cov)));
+            clip.for_each_pixel(*key, segment, width, |index, cov| {
+                visited.push((index, cov))
+            });
             let mut from_cache = Vec::new();
             cached.for_each_pixel(*key, segment, width, |index, cov| {
                 from_cache.push((index, cov))
@@ -410,12 +410,15 @@ impl Pipeline for Wide {
     }
 }
 
+/// The end points of every step.
+type Trace = Vec<(f32, f32, f32, f32)>;
+
 /// The steps and the final weights of a run with a thread of `width`.
 fn run<W, E>(
     width: f32,
     decay: Decay,
     make_walk: impl FnOnce(&TestBoard) -> Result<W, E>,
-) -> (Vec<(f32, f32, f32, f32)>, Vec<Frac>)
+) -> (Trace, Vec<Frac>)
 where
     W: Walk,
     E: std::fmt::Debug,
