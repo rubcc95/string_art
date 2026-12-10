@@ -6,10 +6,10 @@ use std::convert::Infallible;
 use string_art::Walk;
 use string_art::board::{Board, IntoBoard, SegmentRef};
 use string_art::computation::Pipeline;
-use string_art::criterion::reduction;
+use string_art::criterion::{reduction, reduction_covered};
 use string_art::geometry::Rect;
 use string_art::nails::{Anchor, Circular, circular::Direction};
-use string_art::walk::{CacheTooLarge, Cached, Clip};
+use string_art::walk::{CacheTooLarge, Cached, Clip, Strip};
 use string_art::*;
 
 /// Minimal single-threaded backend: one batch holds every candidate.
@@ -90,6 +90,47 @@ fn trace(
         .collect()
 }
 
+/// Reduction of the squared residual of every pixel of `segment` and its length.
+type Reduce = fn(&TestBoard, &geometry::Segment<f32>, usize, &[Frac], Decay) -> (Scalar, u32);
+
+/// With the Bresenham line, every pixel fully covered.
+fn reduce_line(
+    _: &TestBoard,
+    segment: &geometry::Segment<f32>,
+    key: usize,
+    weights: &[Frac],
+    decay: Decay,
+) -> (Scalar, u32) {
+    let clip = Clip::new(rect());
+    let mut total = Scalar::ZERO;
+    let mut len = 0u32;
+    clip.for_each_pixel(key, segment, 1.0, |index, _| {
+        total += Scalar::from_bits(u64::from(reduction(decay, weights[index]).to_bits()));
+        len += 1;
+    });
+    (total, len)
+}
+
+/// With the anti-aliased strip: the reduction depends on the coverage.
+fn reduce_strip(
+    _: &TestBoard,
+    segment: &geometry::Segment<f32>,
+    key: usize,
+    weights: &[Frac],
+    decay: Decay,
+) -> (Scalar, u32) {
+    let clip = Clip::with_raster(rect(), Strip::new(3.0));
+    let mut total = Scalar::ZERO;
+    let mut len = 0u32;
+    clip.for_each_pixel(key, segment, 1.0, |index, coverage| {
+        total += Scalar::from_bits(u64::from(
+            reduction_covered(decay, weights[index], coverage).to_bits(),
+        ));
+        len += 1;
+    });
+    (total, len)
+}
+
 /// Best candidate from the current anchor, recomputing `Σ r² − f(r)²` from the
 /// weights for every candidate. Same tie rule as the computation.
 fn naive_best(
@@ -98,20 +139,15 @@ fn naive_best(
     weights: &[Frac],
     decay: Decay,
     alpha: Option<f64>,
+    reduce: Reduce,
 ) -> Option<geometry::Segment<f32>> {
-    let clip = Clip::new(rect());
     let mut best: Option<(u64, usize, geometry::Segment<f32>)> = None;
     for candidate in board.batch(anchor, 0) {
         if candidate.segment().is_used() {
             continue;
         }
         let segment = *candidate.segment().get_segment();
-        let mut total = Scalar::ZERO;
-        let mut len = 0u32;
-        clip.for_each_pixel(candidate.index(), &segment, |index| {
-            total += Scalar::from_bits(u64::from(reduction(decay, weights[index]).to_bits()));
-            len += 1;
-        });
+        let (total, len) = reduce(board, &segment, candidate.index(), weights, decay);
         let score = match alpha {
             None => total.to_bits(),
             Some(alpha) => {
@@ -139,6 +175,7 @@ fn check_against_naive<X, W, C>(
     mut computation: Computation<TestBoard, Pipe, X, C, W>,
     decays: [Decay; 2],
     alpha: Option<f64>,
+    reduce: Reduce,
 ) where
     W: Walk,
     C: Criterion,
@@ -150,7 +187,14 @@ fn check_against_naive<X, W, C>(
         }
         let decay = computation.decay();
         let map = &computation.pipeline().color_maps()[0];
-        let expected = naive_best(computation.board(), &map.anchor, &map.weights, decay, alpha)
+        let expected = naive_best(
+            computation.board(),
+            &map.anchor,
+            &map.weights,
+            decay,
+            alpha,
+            reduce,
+        )
             .expect("there should be a candidate");
         let got = computation
             .next()
@@ -187,7 +231,7 @@ fn squared_error_matches_naive_search_clip() {
         clip(),
     )
     .expect("invalid map");
-    check_against_naive(computation, DECAYS, None);
+    check_against_naive(computation, DECAYS, None, reduce_line);
 }
 
 #[test]
@@ -202,7 +246,7 @@ fn squared_error_matches_naive_search_cached() {
         cached(),
     )
     .expect("invalid map");
-    check_against_naive(computation, DECAYS, None);
+    check_against_naive(computation, DECAYS, None, reduce_line);
 }
 
 #[test]
@@ -218,7 +262,7 @@ fn squared_error_alpha_matches_naive_search() {
             cached(),
         )
         .expect("invalid map");
-        check_against_naive(computation, DECAYS, Some(alpha));
+        check_against_naive(computation, DECAYS, Some(alpha), reduce_line);
     }
 }
 
@@ -304,6 +348,106 @@ fn reduction_stays_in_range() {
             let weight = Frac::from_bits(bits);
             let delta = reduction(decay, weight);
             assert!(delta <= weight, "{decay:?} {weight}: {delta}");
+        }
+    }
+}
+
+fn strip_clip() -> impl FnOnce(&TestBoard) -> Result<Clip<Strip>, Infallible> {
+    |_| Ok(Clip::with_raster(rect(), Strip::new(3.0)))
+}
+
+fn strip_cached() -> impl FnOnce(&TestBoard) -> Result<Cached<Strip>, CacheTooLarge> {
+    |board| Cached::from_board_with(Strip::new(3.0), board, rect(), usize::MAX)
+}
+
+/// With anti-aliasing there is no table of reductions to keep: the criterion
+/// computes them from the weights, which the decay scales by the coverage.
+#[test]
+fn squared_error_matches_naive_search_with_a_strip() {
+    let clip = Computation::new(
+        Serial,
+        pipeline(),
+        ellipse(),
+        rect(),
+        DECAYS[0],
+        SquaredError,
+        strip_clip(),
+    )
+    .expect("invalid map");
+    check_against_naive(clip, DECAYS, None, reduce_strip);
+
+    let cached = Computation::new(
+        Serial,
+        pipeline(),
+        ellipse(),
+        rect(),
+        DECAYS[0],
+        SquaredError,
+        strip_cached(),
+    )
+    .expect("invalid map");
+    check_against_naive(cached, DECAYS, None, reduce_strip);
+}
+
+#[test]
+fn squared_error_alpha_matches_naive_search_with_a_strip() {
+    for alpha in [0.3, 1.0] {
+        let computation = Computation::new(
+            Serial,
+            pipeline(),
+            ellipse(),
+            rect(),
+            DECAYS[0],
+            SquaredErrorAlpha::new(alpha),
+            strip_cached(),
+        )
+        .expect("invalid map");
+        check_against_naive(computation, DECAYS, Some(alpha), reduce_strip);
+    }
+}
+
+#[test]
+fn anti_aliased_mean_and_squared_error_run_and_differ() {
+    let mean = Computation::new(
+        Serial,
+        pipeline(),
+        ellipse(),
+        rect(),
+        DECAYS[0],
+        Mean,
+        strip_clip(),
+    )
+    .expect("invalid map");
+    let squared = Computation::new(
+        Serial,
+        pipeline(),
+        ellipse(),
+        rect(),
+        DECAYS[0],
+        SquaredError,
+        strip_clip(),
+    )
+    .expect("invalid map");
+    assert_ne!(trace(mean), trace(squared));
+}
+
+#[test]
+fn covered_reduction_stays_in_range_and_grows_with_the_coverage() {
+    for decay in DECAYS {
+        for bits in [0, 1, 0x3333_3333, 0x8000_0000, u32::MAX] {
+            let weight = Frac::from_bits(bits);
+            let mut last = Frac::ZERO;
+            for coverage in [0, 0x4000_0000, 0x8000_0000, 0xc000_0000, u32::MAX] {
+                let delta = reduction_covered(decay, weight, Frac::from_bits(coverage));
+                assert!(delta <= weight, "{decay:?} {weight}: {delta}");
+                assert!(delta >= last, "{decay:?} {weight}: not monotonic");
+                last = delta;
+            }
+            assert_eq!(
+                reduction_covered(decay, weight, Frac::ZERO),
+                Frac::ZERO,
+                "no coverage, no reduction"
+            );
         }
     }
 }

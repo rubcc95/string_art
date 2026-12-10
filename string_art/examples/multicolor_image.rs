@@ -13,14 +13,14 @@ use string_art::nails;
 use string_art::*;
 use string_art_multicolor::MulticolorPipeline;
 use string_art_multicolor::space::{LinearRgb, OkLab, Srgb};
-use string_art_multicolor::weighting::{Dithered, Soft};
+use string_art_multicolor::weighting::{Dithered, Mix, Soft};
 
 const SIZE: u32 = 600;
 const NAILS: usize = 512;
 const MIN_DISTANCE: usize = 20;
 const THREADS: u32 = 12000;
 /// Thread width, in pixels of the board.
-const WIDTH: f32 = 0.4;
+const WIDTH: f32 = 0.2;
 
 fn main() {
     // The source image, resized to the board.
@@ -34,10 +34,10 @@ fn main() {
 
     // Thread::new(color, opacity, width)
     let palette = vec![
-        Thread::new([1., 0., 0.], 0.6, WIDTH),          // red
-        Thread::new([1., 140. / 255., 0.], 0.6, WIDTH), // orange
-        Thread::new([1., 1., 1.], 0.6, WIDTH),          // white
-        Thread::new([0., 0., 0.], 0.6, WIDTH),          // black
+        Thread::new([1., 0., 0.], 0.7, WIDTH),          // red
+        Thread::new([1., 140. / 255., 0.], 0.7, WIDTH), // orange
+        Thread::new([1., 1., 1.], 0.7, WIDTH),          // white
+        Thread::new([0., 0., 0.], 0.7, WIDTH),          // black
     ];
 
     let pipeline = MulticolorPipeline::from_image(
@@ -47,7 +47,7 @@ fn main() {
         THREADS,
         Srgb,
         Srgb,
-        Dithered,
+        Mix::new(Dithered, Soft::new(OkLab, 0.05), Frac::from_num(0.5)),
         RingOptions { count: 1 },
     )
     .expect("invalid palette");

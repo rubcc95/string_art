@@ -3,6 +3,26 @@
 ## [Unreleased]
 
 ### Added
+- Anti-aliased threads of any width. A new `Raster` trait (in
+  `string_art_geometry`, re-exported as `string_art::geometry::Raster`) decides
+  how a segment becomes pixels: `Line` is the Bresenham line used so far, and
+  `Strip` weighs every pixel by how much of it a thread of a given width covers.
+  The coverage preserves the mass of the thread, so it works for threads thinner
+  than a pixel (partial coverage) and thicker ones (a plateau with soft
+  borders). `Clip` and `Cached` are generic over it (`Clip<R = Line>`,
+  `Cached<R = Line>`), built with `Clip::with_raster` and
+  `Cached::from_board_with`. `Cached<Strip>` stores geometry, not coverage, so
+  the width can change between calls without rebuilding it.
+- `Walk::ANTIALIASED` and the `width` of the thread, now an argument of every
+  `Walk` method and of `Criterion::score` and `Criterion::apply`.
+  `Pipeline::width(slot)` (one pixel by default) sets it per color map.
+  Without anti-aliasing the width is ignored and the constant makes every
+  coverage branch disappear, so `Clip<Line>` and `Cached<Line>` cost what they
+  did (see `benches/walk.rs`).
+- `Walk::sum_by`, `Decay::compute_covered`, `frac_from_f32` and
+  `squared_error::reduction_covered`, the pieces a criterion needs to work with
+  coverage. `SquaredError` and `SquaredErrorAlpha` keep their table of
+  reductions without anti-aliasing and compute them from the coverage with it.
 - `string_art_threads`: dependency-free parallel backend on top of
   `std::thread`. It keeps a fixed pool alive, runs one batch on the caller and
   distributes the rest, and synchronizes each call lock-free: a per-call state
@@ -97,6 +117,12 @@
   and `PixelWalk::for_each_pixel` (for updating the chosen line).
 
 ### Changed
+- Breaking: `Walk::accumulate`, `sum`, `apply_decay` and `for_each_pixel` take
+  the `width` of the thread after the segment, and `for_each_pixel` visits the
+  coverage of each pixel along with its index. `Criterion::score` and `apply`
+  take it too. The scores of `SquaredError` are now a `ReductionScores`, and
+  `Cached::estimate` and `Cached::from_board` are the `Line` versions of
+  `estimate_with` and `from_board_with`.
 - `string_art`: `PixelWalk` no longer requires `Send + Sync`; the parallel
   executors require them on the work they receive.
 - `string_art`: the computation no longer recomputes Bresenham pairs through

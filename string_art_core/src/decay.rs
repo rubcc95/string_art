@@ -23,4 +23,19 @@ impl Decay {
             Self::Percentage(ratio) => ratio * weight,
         }
     }
+
+    /// Like [`Self::compute`] for a thread that covers only `coverage` of the
+    /// pixel: the decay is scaled by it. With full coverage it is the same
+    /// rule (up to the last bit of a `Frac`).
+    #[inline]
+    pub fn compute_covered(&self, weight: Frac, coverage: Frac) -> Frac {
+        match *self {
+            Self::Flat(amount) => weight.saturating_sub(amount * coverage),
+            Self::Percentage(ratio) => {
+                // weight * (1 - coverage * (1 - ratio))
+                let lost = (Frac::MAX - ratio) * coverage;
+                weight.saturating_sub(weight * lost)
+            }
+        }
+    }
 }

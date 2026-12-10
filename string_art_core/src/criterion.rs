@@ -28,12 +28,17 @@ pub trait Criterion {
     /// the decay changes.
     fn init(&self, rect: Rect<usize>, weights: &[Frac], decay: Decay) -> Self::Scores;
 
-    /// Scores one candidate. This is the search loop.
+    /// Scores one candidate drawn with a thread `width` pixels wide. This is the
+    /// search loop.
+    ///
+    /// A criterion that wants to be free for the walkers that do not
+    /// anti-alias branches on [`Walk::ANTIALIASED`], a constant.
     fn score<W: Walk>(
         &self,
         walk: &W,
         key: usize,
         segment: &Segment<f32>,
+        width: f32,
         weights: &[Frac],
         scores: &Self::Scores,
     ) -> Self::Score;
@@ -44,6 +49,7 @@ pub trait Criterion {
         walk: &W,
         key: usize,
         segment: &Segment<f32>,
+        width: f32,
         weights: &mut [Frac],
         scores: &mut Self::Scores,
         decay: Decay,

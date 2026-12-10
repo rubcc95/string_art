@@ -15,6 +15,9 @@
 //! | `monochrome`           | [`Monochrome`]                                 |
 //! | `multicolor`           | [`Multicolor`]                                 |
 //!
+//! Both walkers take a [`walk::Raster`]: [`walk::Line`] or, to anti-alias a
+//! thread of any width, [`walk::Strip`].
+//!
 //! `image` adds the conversions from images, and `serde` the serialization.
 #![forbid(unsafe_code)]
 
@@ -31,12 +34,20 @@ pub mod criterion {
     #[cfg(feature = "mean")]
     pub use string_art_mean::Mean;
     #[cfg(feature = "squared-error")]
-    pub use string_art_squared_error::{AlphaScores, SquaredError, SquaredErrorAlpha, reduction};
+    pub use string_art_squared_error::{
+        AlphaScores, ReductionScores, SquaredError, SquaredErrorAlpha, reduction, reduction_covered,
+    };
 }
 
 /// How the computation visits the pixels of a segment.
+///
+/// Both walkers are generic over a [`Raster`](geometry::Raster): [`Line`]
+/// (Bresenham, the default) or [`Strip`] (anti-aliased, for threads of any
+/// width).
 #[cfg(any(feature = "cached", feature = "clip"))]
 pub mod walk {
+    pub use string_art_core::geometry::{Line, Raster, Strip};
+
     #[cfg(feature = "cached")]
     pub use string_art_cached::{CacheTooLarge, Cached};
     #[cfg(feature = "clip")]

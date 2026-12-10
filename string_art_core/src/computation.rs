@@ -30,6 +30,13 @@ pub trait Pipeline: Iterator<Item = Self::Index> {
     fn color_maps(&self) -> &[ColorMap<Self::Anchor, Self::Color>];
     fn color_maps_mut(&mut self) -> &mut [ColorMap<Self::Anchor, Self::Color>];
 
+    /// Width, in pixels, of the thread of the color map at position `slot`.
+    /// It reaches the walker and the criterion, which ignore it unless they
+    /// anti-alias. One pixel is the default.
+    fn width(&self, _slot: usize) -> f32 {
+        1.0
+    }
+
     /// Whether the pipeline changed the weights of its color maps since the
     /// last call (clearing the flag). Checked by the computation right after
     /// each [`Iterator::next`] so it can rebuild the state of the criterion.
@@ -101,6 +108,7 @@ mod internal {
         pub board: &'a B,
         pub anchor: &'a P::Anchor,
         pub weights: &'a [Frac],
+        pub width: f32,
         pub walk: &'a W,
         pub criterion: &'a C,
         pub scores: &'a C::Scores,
@@ -132,6 +140,7 @@ mod internal {
                     self.walk,
                     segment.index(),
                     board_segment,
+                    self.width,
                     self.weights,
                     self.scores,
                 );
@@ -334,6 +343,9 @@ where
             },
         };
         let map_len = rect.area();
+        let widths: Vec<f32> = (0..this.pipeline.color_maps().len())
+            .map(|slot| this.pipeline.width(slot))
+            .collect();
         for (slot, map) in this.pipeline.color_maps_mut().iter_mut().enumerate() {
             if map.weights.len() != map_len {
                 return Err(ComputationError::Area(RectAreaError));
@@ -343,7 +355,7 @@ where
             }
             let scores = this.inner.criterion.init(rect, &map.weights, decay);
             this.inner.scores.push(scores);
-            if let Some(line) = this.inner.get_best_line(map, slot, Some(cancel)) {
+            if let Some(line) = this.inner.get_best_line(map, slot, widths[slot], Some(cancel)) {
                 map.anchor = line.anchor;
             }
             if cancel.load(Ordering::Relaxed) {
@@ -373,9 +385,10 @@ where
                 }
             }
             let slot: usize = index.clone().into();
+            let width = self.pipeline.width(slot);
             let map = self.pipeline.color_map_mut(&index);
             let inner = &mut self.inner;
-            inner.get_best_line(map, slot, None).map(|line| {
+            inner.get_best_line(map, slot, width, None).map(|line| {
                 let segment = match B::get_segment_mut(&mut inner.board, line.segment_idx) {
                     Some(segment) => segment,
                     None => return Err(StepError),
@@ -386,6 +399,7 @@ where
                     &inner.walk,
                     line.segment_idx,
                     segment.get_segment(),
+                    width,
                     &mut map.weights,
                     &mut inner.scores[slot],
                     inner.decay,
@@ -455,12 +469,14 @@ where
         &mut self,
         map: &ColorMap<P::Anchor, P::Color>,
         slot: usize,
+        width: f32,
         cancel: Option<&AtomicBool>,
     ) -> Option<NextLine<B::Anchor>> {
         let work = ComputationWork {
             board: &self.board,
             anchor: &map.anchor,
             weights: &map.weights,
+            width,
             walk: &self.walk,
             criterion: &self.criterion,
             scores: &self.scores[slot],

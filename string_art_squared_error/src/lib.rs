@@ -4,6 +4,11 @@
 //! If a thread crosses a pixel with remaining energy `r`, the squared residual
 //! drops by `Δ = r² − f(r)²`. `Δ` depends only on `r` and the decay, so the
 //! criterion keeps one `Δ` per pixel and the search just sums it.
+//!
+//! With an anti-aliasing walker (`Walk::ANTIALIASED`) `Δ` also depends on the
+//! coverage of the pixel, so there is no table to sum: the search computes it
+//! from the remaining energy and the coverage of every pixel. The walkers that
+//! do not anti-alias never take that path, and keep the table.
 
 use string_art_core::geometry::{Rect, Segment};
 use string_art_core::{Criterion, Decay, Frac, Scalar, Walk};
@@ -14,12 +19,24 @@ use string_art_core::{Criterion, Decay, Frac, Scalar, Walk};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SquaredError;
 
+/// State of [`SquaredError`] for one color map.
+#[derive(Clone, Debug)]
+pub struct ReductionScores {
+    /// `r² − f(r)²` of every pixel, kept up to date for the walkers that do not
+    /// anti-alias.
+    reductions: Vec<Frac>,
+    decay: Decay,
+}
+
 impl Criterion for SquaredError {
-    type Scores = Vec<Frac>;
+    type Scores = ReductionScores;
     type Score = Scalar;
 
-    fn init(&self, _rect: Rect<usize>, weights: &[Frac], decay: Decay) -> Vec<Frac> {
-        reductions(weights, decay)
+    fn init(&self, _rect: Rect<usize>, weights: &[Frac], decay: Decay) -> ReductionScores {
+        ReductionScores {
+            reductions: reductions(weights, decay),
+            decay,
+        }
     }
 
     #[inline]
@@ -28,10 +45,19 @@ impl Criterion for SquaredError {
         walk: &W,
         key: usize,
         segment: &Segment<f32>,
-        _weights: &[Frac],
-        scores: &Vec<Frac>,
+        width: f32,
+        weights: &[Frac],
+        scores: &ReductionScores,
     ) -> Scalar {
-        walk.sum(key, segment, scores).0
+        if W::ANTIALIASED {
+            let decay = scores.decay;
+            walk.sum_by(key, segment, width, weights, |weight, coverage| {
+                reduction_covered(decay, weight, coverage)
+            })
+            .0
+        } else {
+            walk.sum(key, segment, width, &scores.reductions).0
+        }
     }
 
     #[inline]
@@ -40,11 +66,20 @@ impl Criterion for SquaredError {
         walk: &W,
         key: usize,
         segment: &Segment<f32>,
+        width: f32,
         weights: &mut [Frac],
-        scores: &mut Vec<Frac>,
+        scores: &mut ReductionScores,
         decay: Decay,
     ) {
-        apply_tracked(walk, key, segment, weights, scores, decay);
+        apply_scores::<W>(
+            walk,
+            key,
+            segment,
+            width,
+            weights,
+            &mut scores.reductions,
+            decay,
+        );
     }
 }
 
@@ -89,6 +124,7 @@ impl SquaredErrorAlpha {
 #[derive(Clone, Debug)]
 pub struct AlphaScores {
     reductions: Vec<Frac>,
+    decay: Decay,
     /// `L^-α` for every length a line inside the rectangle can have.
     factors: Vec<f64>,
 }
@@ -103,6 +139,7 @@ impl Criterion for SquaredErrorAlpha {
         let max_len = rect.width.max(rect.height);
         AlphaScores {
             reductions: reductions(weights, decay),
+            decay,
             factors: (0..=max_len).map(|len| self.factor(len)).collect(),
         }
     }
@@ -113,10 +150,18 @@ impl Criterion for SquaredErrorAlpha {
         walk: &W,
         key: usize,
         segment: &Segment<f32>,
-        _weights: &[Frac],
+        width: f32,
+        weights: &[Frac],
         scores: &AlphaScores,
     ) -> u64 {
-        let (total, len) = walk.sum(key, segment, &scores.reductions);
+        let (total, len) = if W::ANTIALIASED {
+            let decay = scores.decay;
+            walk.sum_by(key, segment, width, weights, |weight, coverage| {
+                reduction_covered(decay, weight, coverage)
+            })
+        } else {
+            walk.sum(key, segment, width, &scores.reductions)
+        };
         let factor = match scores.factors.get(len as usize) {
             Some(&factor) => factor,
             None => self.factor(len as usize),
@@ -132,11 +177,20 @@ impl Criterion for SquaredErrorAlpha {
         walk: &W,
         key: usize,
         segment: &Segment<f32>,
+        width: f32,
         weights: &mut [Frac],
         scores: &mut AlphaScores,
         decay: Decay,
     ) {
-        apply_tracked(walk, key, segment, weights, &mut scores.reductions, decay);
+        apply_scores::<W>(
+            walk,
+            key,
+            segment,
+            width,
+            weights,
+            &mut scores.reductions,
+            decay,
+        );
     }
 }
 
@@ -148,6 +202,13 @@ pub fn reduction(decay: Decay, weight: Frac) -> Frac {
     (weight * weight).saturating_sub(after * after)
 }
 
+/// [`reduction`] for a thread that covers only `coverage` of the pixel.
+#[inline]
+pub fn reduction_covered(decay: Decay, weight: Frac, coverage: Frac) -> Frac {
+    let after = decay.compute_covered(weight, coverage);
+    (weight * weight).saturating_sub(after * after)
+}
+
 fn reductions(weights: &[Frac], decay: Decay) -> Vec<Frac> {
     weights
         .iter()
@@ -155,18 +216,25 @@ fn reductions(weights: &[Frac], decay: Decay) -> Vec<Frac> {
         .collect()
 }
 
+/// Applies the chosen line. Without anti-aliasing it also keeps the table of
+/// reductions in sync; with it the table is not used, so it is left alone.
 #[inline]
-fn apply_tracked<W: Walk>(
+fn apply_scores<W: Walk>(
     walk: &W,
     key: usize,
     segment: &Segment<f32>,
+    width: f32,
     weights: &mut [Frac],
     reductions: &mut [Frac],
     decay: Decay,
 ) {
-    walk.for_each_pixel(key, segment, |index| {
-        let weight = decay.compute(weights[index]);
-        weights[index] = weight;
-        reductions[index] = reduction(decay, weight);
-    });
+    if W::ANTIALIASED {
+        walk.apply_decay(key, segment, width, weights, decay);
+    } else {
+        walk.for_each_pixel(key, segment, width, |index, _| {
+            let weight = decay.compute(weights[index]);
+            weights[index] = weight;
+            reductions[index] = reduction(decay, weight);
+        });
+    }
 }

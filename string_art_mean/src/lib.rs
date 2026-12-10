@@ -21,10 +21,11 @@ impl Criterion for Mean {
         walk: &W,
         key: usize,
         segment: &Segment<f32>,
+        width: f32,
         weights: &[Frac],
         _scores: &(),
     ) -> Scalar {
-        walk.accumulate(key, segment, weights)
+        walk.accumulate(key, segment, width, weights)
     }
 
     #[inline]
@@ -33,10 +34,11 @@ impl Criterion for Mean {
         walk: &W,
         key: usize,
         segment: &Segment<f32>,
+        width: f32,
         weights: &mut [Frac],
         _scores: &mut (),
         decay: Decay,
     ) {
-        walk.apply_decay(key, segment, weights, decay);
+        walk.apply_decay(key, segment, width, weights, decay);
     }
 }
