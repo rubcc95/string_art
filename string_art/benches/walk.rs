@@ -68,6 +68,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use string_art::board::{Board, IntoBoard};
+use string_art::criterion::reduction;
 use string_art::geometry::{Rect, Segment};
 use string_art::nails::Circular;
 use string_art::walk::Strip;
@@ -222,6 +223,105 @@ impl Bits for Scalar {
 impl Bits for u64 {
     fn bits(self) -> u64 {
         self
+    }
+}
+
+/// `SquaredError` without the table of reductions: `r² − f(r)²` is computed on
+/// the fly for every pixel. It is what the criterion would cost if the table
+/// went away; run next to the real one to see what the table buys.
+struct NoTable;
+
+impl Criterion for NoTable {
+    type Scores = Decay;
+    type Score = Scalar;
+
+    fn init(&self, _: Rect<usize>, _: &[Frac], decay: Decay) -> Decay {
+        decay
+    }
+
+    #[inline]
+    fn score<W: Walk>(
+        &self,
+        walk: &W,
+        key: usize,
+        segment: &Seg,
+        width: f32,
+        weights: &[Frac],
+        decay: &Decay,
+    ) -> Scalar {
+        let decay = *decay;
+        walk.sum_by(key, segment, width, weights, |weight, _| {
+            reduction(decay, weight)
+        })
+        .0
+    }
+
+    fn apply<W: Walk>(
+        &self,
+        _: &W,
+        _: usize,
+        _: &Seg,
+        _: f32,
+        _: &mut [Frac],
+        _: &mut Decay,
+        _: Decay,
+    ) {
+        unreachable!("the bench only scores")
+    }
+}
+
+/// [`NoTable`] with the `L^-α` factor of `SquaredErrorAlpha`.
+struct NoTableAlpha {
+    alpha: f64,
+}
+
+impl Criterion for NoTableAlpha {
+    type Scores = (Decay, Vec<f64>);
+    type Score = u64;
+
+    fn init(&self, rect: Rect<usize>, _: &[Frac], decay: Decay) -> Self::Scores {
+        let max_len = rect.width.max(rect.height);
+        let factors = (0..=max_len)
+            .map(|len| {
+                if len == 0 {
+                    0.0
+                } else {
+                    (len as f64).powf(-self.alpha)
+                }
+            })
+            .collect();
+        (decay, factors)
+    }
+
+    #[inline]
+    fn score<W: Walk>(
+        &self,
+        walk: &W,
+        key: usize,
+        segment: &Seg,
+        width: f32,
+        weights: &[Frac],
+        (decay, factors): &Self::Scores,
+    ) -> u64 {
+        let decay = *decay;
+        let (total, len) = walk.sum_by(key, segment, width, weights, |weight, _| {
+            reduction(decay, weight)
+        });
+        let factor = factors.get(len as usize).copied().unwrap_or(0.0);
+        (total.to_bits() as f64 * factor).to_bits()
+    }
+
+    fn apply<W: Walk>(
+        &self,
+        _: &W,
+        _: usize,
+        _: &Seg,
+        _: f32,
+        _: &mut [Frac],
+        _: &mut Self::Scores,
+        _: Decay,
+    ) {
+        unreachable!("the bench only scores")
     }
 }
 
@@ -388,6 +488,10 @@ fn main() {
         let squared_scores = squared.init(rect, &weights, decay);
         let alpha = SquaredErrorAlpha::new(0.5);
         let alpha_scores = alpha.init(rect, &weights, decay);
+        let no_table = NoTable;
+        let no_table_scores = no_table.init(rect, &weights, decay);
+        let no_table_alpha = NoTableAlpha { alpha: 0.5 };
+        let no_table_alpha_scores = no_table_alpha.init(rect, &weights, decay);
 
         println!(
             "== {size}x{size} | {} segments | {} M valid pixels",
@@ -501,10 +605,62 @@ fn main() {
             .is_some()
             .then(|| LegacyCached::new(&segments, &rect));
 
+        // Without the table the sums must agree with the table's up to the
+        // rounding of the squares; report it instead of asserting.
+        for (name, with, without) in [
+            (
+                "sq",
+                squared_expected,
+                score_walk(&clip, 1.0, &no_table, &segments, &weights, &no_table_scores),
+            ),
+            (
+                "sq α",
+                alpha_expected,
+                score_walk(
+                    &clip,
+                    1.0,
+                    &no_table_alpha,
+                    &segments,
+                    &weights,
+                    &no_table_alpha_scores,
+                ),
+            ),
+        ] {
+            println!(
+                "  no-table checksum {name}: {}",
+                if with == without {
+                    "identical"
+                } else {
+                    "differs"
+                }
+            );
+        }
+
         let mut trials = vec![
             Trial {
                 name: "ideal".into(),
                 body: Box::new(|| sum_ideal(&segments, &rect, &weights)),
+                startup: 0.0,
+            },
+            Trial {
+                name: "clip sq nt".into(),
+                body: Box::new(|| {
+                    score_walk(&clip, 1.0, &no_table, &segments, &weights, &no_table_scores)
+                }),
+                startup: 0.0,
+            },
+            Trial {
+                name: "clip sq α nt".into(),
+                body: Box::new(|| {
+                    score_walk(
+                        &clip,
+                        1.0,
+                        &no_table_alpha,
+                        &segments,
+                        &weights,
+                        &no_table_alpha_scores,
+                    )
+                }),
                 startup: 0.0,
             },
             Trial {
@@ -556,6 +712,27 @@ fn main() {
                 name: "cached sq α".into(),
                 body: Box::new(|| {
                     score_walk(cache, 1.0, &alpha, &segments, &weights, &alpha_scores)
+                }),
+                startup: *build,
+            });
+            trials.push(Trial {
+                name: "cached sq nt".into(),
+                body: Box::new(|| {
+                    score_walk(cache, 1.0, &no_table, &segments, &weights, &no_table_scores)
+                }),
+                startup: *build,
+            });
+            trials.push(Trial {
+                name: "cached sq α nt".into(),
+                body: Box::new(|| {
+                    score_walk(
+                        cache,
+                        1.0,
+                        &no_table_alpha,
+                        &segments,
+                        &weights,
+                        &no_table_alpha_scores,
+                    )
                 }),
                 startup: *build,
             });
