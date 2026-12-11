@@ -1,9 +1,6 @@
 use string_art::{
-    Clip, Computation, Decay, Ellipse, Frac, Mean, Monochrome,
-    board::IntoBoard,
-    computation::ComputationExecutor,
-    geometry::Rect,
-    nails::{Anchor, Circular, circular::Direction},
+    Clip, Computation, Decay, Ellipse, Frac, Mean, Monochrome, computation::ComputationExecutor,
+    geometry::Rect, nails::Circular,
 };
 
 const SIZE: u32 = 1024;
@@ -11,7 +8,7 @@ const NAILS: usize = 512;
 const MIN_DISTANCE: usize = 20;
 const STEPS: u32 = 3000;
 
-type BenchBoard = <Ellipse<Circular> as IntoBoard>::Board;
+type BenchBoard = Ellipse<Circular>;
 
 fn test_image(size: u32) -> image::RgbImage {
     let center = size as f32 / 2.0;
@@ -25,11 +22,11 @@ fn test_image(size: u32) -> image::RgbImage {
 
 /// Same as [`run`], but returns the time of the computation phase (the
 /// [`STEPS`] steps), not counting image, map, and board preparation.
-pub fn run_timed<X: ComputationExecutor<BenchBoard, Monochrome<Anchor<Direction>>, Mean, Clip>>(
+pub fn run_timed<X: ComputationExecutor<BenchBoard, Clip, Mean>>(
     par: X,
 ) -> f64 {
     let image = test_image(SIZE);
-    let monochrome: Monochrome<Anchor<Direction>> = Monochrome::from_image(&image, STEPS);
+    let layers = Monochrome::layers_from_image(&image);
     let board = Ellipse::new(
         Rect::new(SIZE as f32, SIZE as f32),
         Circular(0.1),
@@ -41,14 +38,13 @@ pub fn run_timed<X: ComputationExecutor<BenchBoard, Monochrome<Anchor<Direction>
 
     let computation = Computation::new(
         par,
-        monochrome,
         board,
-        rect,
-        Decay::Flat(Frac::from_num(0.2)),
+        Clip::new(rect),
         Mean,
-        |_| Ok::<_, std::convert::Infallible>(Clip::new(rect)),
-    )
-    .expect("the color map does not match the area");
+        layers,
+        Monochrome::new(STEPS),
+        Decay::Flat(Frac::from_num(0.2)),
+    );
 
     let start = web_time::Instant::now();
     computation
@@ -57,7 +53,7 @@ pub fn run_timed<X: ComputationExecutor<BenchBoard, Monochrome<Anchor<Direction>
     start.elapsed().as_secs_f64() * 1000.0
 }
 
-pub fn run<X: ComputationExecutor<BenchBoard, Monochrome<Anchor<Direction>>, Mean, Clip>>(par: X) {
+pub fn run<X: ComputationExecutor<BenchBoard, Clip, Mean>>(par: X) {
     let _ = run_timed(par);
 }
 

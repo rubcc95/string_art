@@ -11,7 +11,6 @@ use string_art::color::Image;
 use string_art::geometry::{Rect, Segment};
 use string_art::nails;
 use string_art::*;
-use string_art_multicolor::MulticolorPipeline;
 use string_art_multicolor::space::{LinearRgb, OkLab, Srgb};
 use string_art_multicolor::weighting::{Dithered, Mix, Soft};
 
@@ -40,10 +39,9 @@ fn main() {
         Thread::new([0., 0., 0.], 0.7, WIDTH),          // black
     ];
 
-    let pipeline = MulticolorPipeline::from_image(
+    let pipeline = Multicolor::from_image(
         &Image::from(source),
         palette.clone(),
-        nails::Anchor::default(),
         THREADS,
         Srgb,
         Srgb,
@@ -61,16 +59,16 @@ fn main() {
     .expect("invalid board");
     let rect = Rect::new(SIZE as usize, SIZE as usize);
 
+    let (layers, schedule) = pipeline.for_board(|p| board.is_inside(p), board.segments());
     let computation = Computation::new(
         ThreadsExec::new(16),
-        pipeline,
         board,
-        rect,
-        Decay::Percentage(Frac::from_num(0.1)),
+        Clip::new(rect),
         Mean,
-        |_| Ok::<_, std::convert::Infallible>(Clip::new(rect)),
-    )
-    .expect("the color maps do not match the area");
+        layers,
+        schedule,
+        Decay::Percentage(Frac::from_num(0.1)),
+    );
 
     // One SVG line per thread. The first threads end on top, so they are
     // drawn last.
@@ -80,7 +78,7 @@ fn main() {
          <rect width='100%' height='100%' fill='white'/>\n"
     );
     for step in steps.iter().rev() {
-        let thread = palette[usize::from(step.color)];
+        let thread = palette[step.layer];
         let [r, g, b] = thread.color.map(|v| (v * 255.) as u8);
         let Segment { start, end } = step.segment;
         svg += &format!(

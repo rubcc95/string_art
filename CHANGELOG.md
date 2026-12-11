@@ -2,6 +2,46 @@
 
 ## [Unreleased]
 
+### Changed (trait redesign)
+- The traits of `string_art_core` no longer know about each other: each one
+  only speaks the shared vocabulary (`Frac`, `Coverage`, `Decay`, `SegmentId`,
+  the geometry), and `Computation` is the only place that puts them together.
+- `Board` is immutable and does not know the executor: `len`, `segment`,
+  `start`, `degree` and `neighbors(from, range)` (yielding `Candidate`s). The
+  computation splits `0..degree` among the workers and keeps which segments
+  are drawn. `IntoBoard`, the `SegmentRef` trait, `board::Segment` (and its
+  `is_used` flag), `get_segment_mut`, `all_segments` and `is_inside` are gone;
+  `Board::segments` lists the segments in id order.
+- `Criterion` folds pixels instead of walking: `init`, `add` (one pixel into an
+  `Acc`), `finish` and `update` (the new weight of a pixel after the decay).
+  The decay of a drawn line is applied by the computation. `Scores` is now
+  `State`.
+- `Pipeline`, `IntoPipeline` and `ColorMap` are replaced by data and one
+  trait: a `Layer` (color, thread width, weights), the `Layers` of a
+  computation, and a `Schedule` that only picks the next layer. A schedule
+  changes weights only through the `Canvas` it receives, which records the
+  change so the criterion state is always rebuilt (no more
+  `take_weights_changed`). `Canvas::hide`/`reveal`/`release` keep the energy
+  of hidden pixels wearing out (replacing `hidden_weights_mut`). The anchor of
+  every layer is kept by the computation; `Step` reports the `layer` position.
+- `Computation::new(exec, board, walk, criterion, layers, schedule, decay)`
+  takes everything already built; `new_with_cancel` only fails with
+  `Cancelled`, and the area of the weights is checked by `Layers::new`.
+  `ComputationExecutor<B, W, C>` lost the pipeline parameter.
+- `Raster` moved to the new `string_art_raster` crate and was split into
+  where (`hits`) and how much (`shape` + `resolve`); `for_each` and
+  `for_each_hit` are derived from them. `Cached::from_segments(_with)` and
+  `Cached::estimate(_with)` take the segments instead of a board.
+- Nails moved to the new `string_art_nails` crate: `Builder`, `Handle` and
+  `Links` are merged into `NailShape`. A `Link` is a position in
+  `0..NailShape::LINKS`, so there is no `index_of` contract to keep, and the
+  `Anchor` is not generic (`nail`, `link`). `Ellipse` implements `Board`
+  itself.
+- `Monochrome` is the schedule only (`Monochrome::new(threads)`), with
+  `Monochrome::layers` building its black layer. `Multicolor` is built with
+  `Multicolor::from_image` and becomes layers and a `MulticolorSchedule` with
+  `for_board(inside, segments)` or `build(layout, stats)`.
+
 ### Added
 - Anti-aliased threads of any width. A new `Raster` trait (in
   `string_art_core::raster`, re-exported as `string_art::raster`) decides how a

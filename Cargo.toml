@@ -9,6 +9,8 @@ members = [
     "string_art_nail_point",
     "string_art_nail_circular",
     "string_art_clip",
+    "string_art_raster",
+    "string_art_nails",
     "string_art_cached",
     "string_art_mean",
     "string_art_squared_error",
@@ -45,6 +47,8 @@ string_art = { version = "0.2.0-alpha.1", path = "string_art" }
 string_art_core = { version = "0.2.0-alpha.1", path = "string_art_core", default-features = false }
 string_art_nail_point = { version = "0.2.0-alpha.1", path = "string_art_nail_point" }
 string_art_nail_circular = { version = "0.2.0-alpha.1", path = "string_art_nail_circular" }
+string_art_raster = { version = "0.2.0-alpha.1", path = "string_art_raster" }
+string_art_nails = { version = "0.2.0-alpha.1", path = "string_art_nails" }
 string_art_clip = { version = "0.2.0-alpha.1", path = "string_art_clip" }
 string_art_cached = { version = "0.2.0-alpha.1", path = "string_art_cached" }
 string_art_mean = { version = "0.2.0-alpha.1", path = "string_art_mean" }

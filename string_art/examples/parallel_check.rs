@@ -10,10 +10,9 @@
 
 use std::time::Instant;
 
-use string_art::board::IntoBoard;
 use string_art::computation::ComputationExecutor;
 use string_art::geometry::Rect;
-use string_art::nails::{self, circular::Direction};
+use string_art::nails;
 use string_art::*;
 use string_art::{SerialExec, ThreadsExec};
 
@@ -22,7 +21,7 @@ const NAILS: usize = 64;
 const MIN_DISTANCE: usize = 8;
 const STEPS: u32 = 500;
 
-type BenchBoard = <Ellipse<nails::Circular> as IntoBoard>::Board;
+type BenchBoard = Ellipse<nails::Circular>;
 
 fn test_image(size: u32) -> image::RgbImage {
     let center = size as f32 / 2.0;
@@ -37,10 +36,10 @@ fn test_image(size: u32) -> image::RgbImage {
 /// Runs `steps` steps and returns the trace, so both backends can be compared.
 fn run<X>(par: X) -> Vec<(usize, u8, f32, f32)>
 where
-    X: ComputationExecutor<BenchBoard, Monochrome<nails::Anchor<Direction>>, Mean, Clip>,
+    X: ComputationExecutor<BenchBoard, Clip, Mean>,
 {
     let image = test_image(SIZE);
-    let monochrome: Monochrome<nails::Anchor<Direction>> = Monochrome::from_image(&image, STEPS);
+    let layers = Monochrome::layers_from_image(&image);
     let board = Ellipse::new(
         Rect::new(SIZE as f32, SIZE as f32),
         nails::Circular(0.1),
@@ -52,21 +51,20 @@ where
 
     let computation = Computation::new(
         par,
-        monochrome,
         board,
-        rect,
-        Decay::Flat(Frac::from_num(0.2)),
+        Clip::new(rect),
         Mean,
-        |_| Ok::<_, std::convert::Infallible>(Clip::new(rect)),
-    )
-    .expect("the color map does not match the area");
+        layers,
+        Monochrome::new(STEPS),
+        Decay::Flat(Frac::from_num(0.2)),
+    );
 
     computation
         .map(|step| {
             let step = step.expect("failed step");
             (
-                step.anchor.idx,
-                u8::try_from(usize::from(step.anchor.link)).unwrap_or(0),
+                step.anchor.nail,
+                step.anchor.link.0,
                 step.segment.start.x,
                 step.segment.start.y,
             )

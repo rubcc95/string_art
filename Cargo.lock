@@ -5084,6 +5084,8 @@ dependencies = [
  "string_art_multicolor",
  "string_art_nail_circular",
  "string_art_nail_point",
+ "string_art_nails",
+ "string_art_raster",
  "string_art_serial",
  "string_art_squared_error",
  "string_art_threads",
@@ -5128,6 +5130,7 @@ name = "string_art_cached"
 version = "0.2.0-alpha.1"
 dependencies = [
  "string_art_core",
+ "string_art_raster",
  "thiserror 2.0.21",
 ]
 
@@ -5136,6 +5139,7 @@ name = "string_art_clip"
 version = "0.2.0-alpha.1"
 dependencies = [
  "string_art_core",
+ "string_art_raster",
 ]
 
 [[package]]
@@ -5153,7 +5157,6 @@ dependencies = [
 name = "string_art_core"
 version = "0.2.0-alpha.1"
 dependencies = [
- "derive_more",
  "fixed",
  "serde",
  "string_art_executor",
@@ -5165,10 +5168,10 @@ dependencies = [
 name = "string_art_ellipse"
 version = "0.2.0-alpha.1"
 dependencies = [
- "derive_more",
  "string_art_core",
  "string_art_nail_circular",
  "string_art_nail_point",
+ "string_art_nails",
  "thiserror 2.0.21",
 ]
 
@@ -5224,12 +5227,28 @@ name = "string_art_nail_circular"
 version = "0.2.0-alpha.1"
 dependencies = [
  "derive_more",
- "string_art_core",
+ "string_art_geometry",
+ "string_art_nails",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "string_art_nail_point"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "string_art_geometry",
+ "string_art_nails",
+]
+
+[[package]]
+name = "string_art_nails"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "string_art_geometry",
+]
+
+[[package]]
+name = "string_art_raster"
 version = "0.2.0-alpha.1"
 dependencies = [
  "string_art_core",

@@ -15,7 +15,7 @@ publish.workspace = true
 
 [dependencies]
 string_art_core = { workspace = true }
-derive_more = { workspace = true }
+string_art_nails = { workspace = true }
 thiserror = { workspace = true }
 
 

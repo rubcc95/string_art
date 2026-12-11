@@ -78,7 +78,7 @@ compile_error!("the walk bench needs the `clip` and `cached` features");
 use std::hint::black_box;
 use std::time::Instant;
 
-use string_art::board::{Board, IntoBoard};
+use string_art::Board;
 use string_art::geometry::{Rect, Segment};
 use string_art::nails::Circular;
 use string_art::walk::Strip;
@@ -92,7 +92,7 @@ use string_art::{
 };
 
 type Seg = Segment<f32>;
-type BenchBoard = <Ellipse<Circular> as IntoBoard>::Board;
+type BenchBoard = Ellipse<Circular>;
 
 fn env_list(name: &str, default: &str) -> Vec<u32> {
     std::env::var(name)
@@ -126,18 +126,30 @@ fn build_board(size: usize, nails: usize, min_distance: usize) -> BenchBoard {
         min_distance,
     )
     .expect("invalid board")
-    .into_board(1)
 }
 
 /// Enumerates every segment through the public `Board` API.
 fn segments_of(board: &BenchBoard) -> Vec<Seg> {
-    let mut segments = Vec::new();
-    let mut index = 0;
-    while let Some(segment) = board.get_segment(index) {
-        segments.push(*segment.get_segment());
-        index += 1;
-    }
-    segments
+    board.segments().copied().collect()
+}
+
+/// The score of one candidate, folding its pixels as the computation does.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn score<W: Walk, C: Criterion>(
+    walk: &W,
+    criterion: &C,
+    state: &C::State,
+    key: usize,
+    segment: &Seg,
+    width: f32,
+    weights: &[Frac],
+) -> C::Score {
+    let mut acc = C::Acc::default();
+    walk.for_each(key, segment, width, |pixel, coverage| {
+        criterion.add(state, &mut acc, pixel, weights[pixel], coverage);
+    });
+    criterion.finish(state, acc)
 }
 
 /// Deterministic weights, so every variant reads the same values.
@@ -175,14 +187,13 @@ fn sum_ideal(segments: &[Seg], rect: &Rect<usize>, weights: &[Frac]) -> u64 {
 
 /// Drives a real walker over every segment, as the computation does.
 fn sum_walk<W: Walk>(walk: &W, width: f32, segments: &[Seg], weights: &[Frac]) -> u64 {
-    // The width comes from the pipeline at run time: do not let the compiler
+    // The width comes from the layer at run time: do not let the compiler
     // see a constant.
     let width = black_box(width);
     let mut check = 0u64;
     for (key, segment) in segments.iter().enumerate() {
         check = check.wrapping_add(
-            Mean.score(walk, key, segment, width, weights, &())
-                .to_bits(),
+            score(walk, &Mean, &(), key, segment, width, weights).to_bits(),
         );
     }
     check
@@ -213,7 +224,7 @@ fn score_walk<W: Walk, C: Criterion>(
     criterion: &C,
     segments: &[Seg],
     weights: &[Frac],
-    scores: &C::Scores,
+    scores: &C::State,
 ) -> u64
 where
     C::Score: Bits,
@@ -222,9 +233,7 @@ where
     let mut check = 0u64;
     for (key, segment) in segments.iter().enumerate() {
         check = check.wrapping_add(
-            criterion
-                .score(walk, key, segment, width, weights, scores)
-                .bits(),
+            score(walk, criterion, scores, key, segment, width, weights).bits(),
         );
     }
     check
@@ -309,9 +318,9 @@ fn build_strip_cache(
     budget: usize,
 ) -> Option<(Cached<Strip>, f64)> {
     let strip = Strip::new(width);
-    let estimate = Cached::estimate_with(&strip, board);
+    let estimate = Cached::estimate_with(&strip, board.segments());
     let start = Instant::now();
-    match Cached::from_board_with(strip, board, rect, budget) {
+    match Cached::from_segments_with(strip, board.segments(), rect, budget) {
         Ok(cache) => {
             let build = start.elapsed().as_secs_f64();
             println!(
@@ -428,9 +437,9 @@ fn main() {
         let alpha_expected = score_walk(&clip, 1.0, &alpha, &segments, &weights, &alpha_scores);
 
         let cached = if cache_sizes.contains(&size) {
-            let estimate = Cached::estimate(&board);
+            let estimate = Cached::estimate(board.segments());
             let start = Instant::now();
-            match Cached::from_board(&board, rect, cache_budget) {
+            match Cached::from_segments(board.segments(), rect, cache_budget) {
                 Ok(cache) => {
                     let build = start.elapsed().as_secs_f64();
                     assert_eq!(

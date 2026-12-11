@@ -1,10 +1,12 @@
-use string_art_core::board::Board;
 use string_art_core::geometry::{Rect, Segment};
-use string_art_core::raster::{Line, Raster};
-use string_art_core::{Coverage, Walk};
+use string_art_core::{Coverage, SegmentId, Walk};
+use string_art_raster::{Line, Raster};
 use thiserror::Error;
 
-/// Precomputes the pixels of every board segment.
+/// Precomputes the pixels of every segment of a board.
+///
+/// It is built from the segments in id order (`Board::segments`), and reads
+/// back the pixels of a segment by its id.
 ///
 /// What it stores of each pixel is decided by its [`Raster`]. The default,
 /// [`Line`], keeps the flat index (four bytes). An anti-aliasing raster such
@@ -29,39 +31,44 @@ pub struct CacheTooLarge {
 }
 
 impl Cached {
-    /// Builds the cache from every segment of `board`, with the Bresenham
-    /// line. See [`Cached::from_board_with`].
-    pub fn from_board<B: Board>(
-        board: &B,
+    /// Builds the cache of `segments` with the Bresenham line. See
+    /// [`Cached::from_segments_with`].
+    pub fn from_segments<'a, S>(
+        segments: S,
         rect: Rect<usize>,
         max_bytes: usize,
-    ) -> Result<Self, CacheTooLarge> {
-        Self::from_board_with(Line, board, rect, max_bytes)
+    ) -> Result<Self, CacheTooLarge>
+    where
+        S: IntoIterator<Item = &'a Segment<f32>, IntoIter: Clone>,
+    {
+        Self::from_segments_with(Line, segments, rect, max_bytes)
     }
 
-    /// Estimated size of the cache for `board`, without building it.
-    pub fn estimate<B: Board>(board: &B) -> usize {
-        Self::estimate_with(&Line, board)
+    /// Estimated size of the cache of `segments`, without building it.
+    pub fn estimate<'a>(segments: impl IntoIterator<Item = &'a Segment<f32>>) -> usize {
+        Self::estimate_with(&Line, segments)
     }
 }
 
 impl<R: Raster> Cached<R> {
-    /// Builds the cache from every segment of `board`.
+    /// Builds the cache of `segments`, in id order: the `n`-th one is the one
+    /// [`Walk::for_each`] reads back for id `n`.
     ///
     /// `max_bytes` is a hard budget checked before allocating anything. The
     /// array of hits is reserved at once (its size is the sum of the segment
     /// bounds), so it never grows by doubling. That keeps it under the 2 GiB
     /// per-allocation limit of wasm32.
-    pub fn from_board_with<B: Board>(
+    pub fn from_segments_with<'a, S>(
         raster: R,
-        board: &B,
+        segments: S,
         rect: Rect<usize>,
         max_bytes: usize,
-    ) -> Result<Self, CacheTooLarge> {
-        let mut segments = 0usize;
-        while board.get_segment(segments).is_some() {
-            segments += 1;
-        }
+    ) -> Result<Self, CacheTooLarge>
+    where
+        S: IntoIterator<Item = &'a Segment<f32>, IntoIter: Clone>,
+    {
+        let segments = segments.into_iter();
+        let count = segments.clone().count();
 
         // Every reservation is fallible: on wasm a failed allocation aborts
         // the thread, so an allocator refusal is reported as `CacheTooLarge`.
@@ -69,20 +76,17 @@ impl<R: Raster> Cached<R> {
             needed,
             limit: max_bytes,
         };
-        let table_bytes = segments.saturating_mul(2 * size_of::<u32>());
+        let table_bytes = count.saturating_mul(2 * size_of::<u32>());
         let mut offsets = Vec::new();
         let mut lengths = Vec::new();
         offsets
-            .try_reserve_exact(segments)
-            .and_then(|()| lengths.try_reserve_exact(segments))
+            .try_reserve_exact(count)
+            .and_then(|()| lengths.try_reserve_exact(count))
             .map_err(|_| too_large(table_bytes))?;
 
         let mut total = 0usize;
-        for key in 0..segments {
-            let segment = board
-                .get_segment(key)
-                .expect("a board's segments are contiguous");
-            let length = raster.max_hits(segment.get_segment());
+        for segment in segments.clone() {
+            let length = raster.max_hits(segment);
             offsets.push(u32::try_from(total).unwrap_or(u32::MAX));
             lengths.push(length);
             total = total.saturating_add(length as usize);
@@ -103,15 +107,11 @@ impl<R: Raster> Cached<R> {
         let mut hits = Vec::new();
         hits.try_reserve_exact(total)
             .map_err(|_| too_large(needed))?;
-        for key in 0..offsets.len() {
+        for (id, segment) in segments.enumerate() {
             let start = hits.len();
-            let segment = board
-                .get_segment(key)
-                .expect("a board's segments are contiguous")
-                .get_segment();
             raster.hits(&rect, segment, |hit| hits.push(hit));
-            offsets[key] = start as u32;
-            lengths[key] = (hits.len() - start) as u32;
+            offsets[id] = start as u32;
+            lengths[id] = (hits.len() - start) as u32;
         }
 
         Ok(Self {
@@ -123,20 +123,21 @@ impl<R: Raster> Cached<R> {
         })
     }
 
-    /// Estimated size of the cache for `board`, without building it.
-    pub fn estimate_with<B: Board>(raster: &R, board: &B) -> usize {
+    /// Estimated size of the cache of `segments`, without building it.
+    pub fn estimate_with<'a>(
+        raster: &R,
+        segments: impl IntoIterator<Item = &'a Segment<f32>>,
+    ) -> usize {
         let mut total = 0usize;
-        let mut segments = 0usize;
-        let mut key = 0;
-        while let Some(segment) = board.get_segment(key) {
-            total = total.saturating_add(raster.max_hits(segment.get_segment()) as usize);
-            segments += 1;
-            key += 1;
+        let mut count = 0usize;
+        for segment in segments {
+            total = total.saturating_add(raster.max_hits(segment) as usize);
+            count += 1;
         }
 
         total
             .saturating_mul(size_of::<R::Hit>())
-            .saturating_add(segments.saturating_mul(2 * size_of::<u32>()))
+            .saturating_add(count.saturating_mul(2 * size_of::<u32>()))
     }
 
     /// Bytes actually allocated.
@@ -155,9 +156,9 @@ impl<R: Raster> Cached<R> {
 
     /// The stored pixels of segment `key`.
     #[inline(always)]
-    fn hits_of(&self, key: usize) -> &[R::Hit] {
-        let start = self.offsets[key] as usize;
-        let len = self.lengths[key] as usize;
+    fn hits_of(&self, id: SegmentId) -> &[R::Hit] {
+        let start = self.offsets[id] as usize;
+        let len = self.lengths[id] as usize;
         &self.hits[start..start + len]
     }
 }
@@ -166,12 +167,12 @@ impl<R: Raster> Walk for Cached<R> {
     #[inline(always)]
     fn for_each(
         &self,
-        key: usize,
+        id: SegmentId,
         segment: &Segment<f32>,
         width: f32,
         visit: impl FnMut(usize, Coverage),
     ) {
         self.raster
-            .for_each_hit(segment, width, self.hits_of(key), visit);
+            .for_each_hit(segment, width, self.hits_of(id), visit);
     }
 }

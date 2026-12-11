@@ -1,43 +1,48 @@
-mod internal;
+//! An elliptic board: nails evenly spaced on the ellipse inscribed in a
+//! rectangle, and a segment between every two of them far enough apart.
 
 use std::f32::consts::PI;
+use std::fmt::{Display, Formatter};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
-use string_art_core::board::{self, Segment};
-use string_art_core::geometry::{self, Rect};
-use string_art_core::nails::{self, Anchor, Handle as _};
+
+use string_art_core::board::{Board, Candidate, SegmentId};
+use string_art_core::geometry::{self, Rect, Segment};
+use string_art_nails::{Anchor, Link, NailShape};
 
 /// How often the cancellation flag is checked while the segments are built.
 const CANCEL_CHECK_INTERVAL: usize = 1024;
 
 #[derive(Debug, Clone)]
-pub struct Ellipse<N: nails::Builder> {
-    segments: Vec<Segment>,
+pub struct Ellipse<N: NailShape> {
+    segments: Vec<Segment<f32>>,
     /// Rectangle the ellipse is inscribed in.
     rect: Rect<f32>,
-    handle: N::Handle,
+    shape: N,
     min_nail_distance: usize,
     nail_count: usize,
+    /// Nails a candidate can reach from any nail.
+    reach: usize,
     // Not read after construction, but kept as part of the board
     // state. If a consumer needs it, an accessor will be added.
     #[allow(dead_code)]
     nails: Vec<N::Nail>,
 }
 
-impl<N: nails::Builder> Ellipse<N> {
+impl<N: NailShape> Ellipse<N> {
+    /// Links per nail.
+    const LINKS: usize = N::LINKS as usize;
+    /// Segments per pair of nails.
+    const SQ_LINKS: usize = Self::LINKS * Self::LINKS;
+
     pub fn new(
         rect: Rect<f32>,
-        nail_builder: N,
+        shape: N,
         nail_count: usize,
         min_nail_distance: usize,
     ) -> Result<Self, Error<N::Error>> {
         static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
-        Self::new_with_cancel(
-            rect,
-            nail_builder,
-            nail_count,
-            min_nail_distance,
-            &NEVER_CANCEL,
-        )
+        Self::new_with_cancel(rect, shape, nail_count, min_nail_distance, &NEVER_CANCEL)
     }
 
     /// Builds the ellipse, periodically checking `cancel`. When the flag is
@@ -45,12 +50,12 @@ impl<N: nails::Builder> Ellipse<N> {
     /// returned.
     pub fn new_with_cancel(
         rect: Rect<f32>,
-        nail_builder: N,
+        shape: N,
         nail_count: usize,
         min_nail_distance: usize,
         cancel: &AtomicBool,
     ) -> Result<Self, Error<N::Error>> {
-        // The bound is not optional: `into_board` computes `nail_count - 2 * min - 1`
+        // The bound is not optional: `reach` is `nail_count - 2 * min - 1`
         // and `index_of` solves for `nail_count - (min + 1)`. With `min` too
         // large that overflows (in release, wrapping the segment index).
         let max_distance = nail_count.saturating_sub(1) / 2;
@@ -65,7 +70,7 @@ impl<N: nails::Builder> Ellipse<N> {
         try_reserve(&mut nails, nail_count)?;
         nails.extend((0..nail_count).map(|i| {
             let theta = 2.0 * PI * i as f32 / nail_count as f32;
-            nail_builder.create_nail(
+            shape.nail(
                 geometry::Point {
                     x: 0.5 * rect.width * (1.0 + theta.cos()),
                     y: 0.5 * rect.height * (1.0 + theta.sin()),
@@ -74,13 +79,9 @@ impl<N: nails::Builder> Ellipse<N> {
             )
         }));
 
-        let nails_view = nails.as_slice();
-        let builder = &nail_builder;
-
         // Exact number of segments the iterator below will produce. Reserving
         // once avoids repeated reallocations of a potentially huge vector.
-        let capacity = Self::pair_count(nail_count, min_nail_distance)
-            .saturating_mul(<N::Links as nails::Links>::SQ_LEN);
+        let capacity = Self::segment_count(nail_count, min_nail_distance);
         let mut segments = Vec::new();
         try_reserve(&mut segments, capacity)?;
         for (created, (big, small)) in Self::get_anchors(nail_count, min_nail_distance).enumerate()
@@ -88,26 +89,24 @@ impl<N: nails::Builder> Ellipse<N> {
             if created % CANCEL_CHECK_INTERVAL == 0 && cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            let segment = builder
-                .create_segment(
-                    (&nails_view[small.idx], small.link),
-                    (&nails_view[big.idx], big.link),
+            let segment = shape
+                .segment(
+                    (&nails[small.nail], small.link),
+                    (&nails[big.nail], big.link),
                 )
                 .map_err(Error::Nail)?;
-            segments.push(segment.into());
+            segments.push(segment);
         }
 
-        let this = Self {
+        Ok(Self {
             segments,
             rect,
-            handle: nail_builder.anchor_builder(),
+            shape,
             min_nail_distance,
             nail_count,
+            reach: nail_count - 2 * min_nail_distance - 1,
             nails,
-        };
-        #[cfg(debug_assertions)]
-        Self::debug_assert_links(&this.handle);
-        Ok(this)
+        })
     }
 
     /// Whether `point` is inside the ellipse inscribed in the rectangle.
@@ -120,28 +119,19 @@ impl<N: nails::Builder> Ellipse<N> {
         dx * dx + dy * dy <= 1.
     }
 
-    /// Verifies once, and only in debug, the `Links` contract: that the
-    /// iterator yields `LEN` links and that `Handle::index_of` numbers them from
-    /// `0` to `LEN - 1` without repeats. It is the check that replaces the old
-    /// `unsafe trait` promise.
-    #[cfg(debug_assertions)]
-    fn debug_assert_links(handle: &N::Handle) {
-        let links: Vec<_> = N::LINKS.into_iter().collect();
-        assert_eq!(
-            links.len(),
-            <N::Links as nails::Links>::LEN,
-            "The `Links` iterator yields a different number of links than `LEN`"
-        );
-        let mut seen = vec![false; links.len()];
-        for link in &links {
-            let idx = handle.index_of(link);
-            assert!(
-                idx < seen.len() && !seen[idx],
-                "`Handle::index_of` must number the links from 0 to LEN - 1 without repeats; returned {idx} with LEN = {}",
-                seen.len()
-            );
-            seen[idx] = true;
-        }
+    /// The nail shape.
+    pub fn shape(&self) -> &N {
+        &self.shape
+    }
+
+    pub fn nail_count(&self) -> usize {
+        self.nail_count
+    }
+
+    /// Number of segments of a board of `nail_count` nails separated by at
+    /// least `min_nail_distance` (which must be valid, see [`Self::new`]).
+    pub fn segment_count(nail_count: usize, min_nail_distance: usize) -> usize {
+        Self::pair_count(nail_count, min_nail_distance).saturating_mul(Self::SQ_LINKS)
     }
 
     /// Bytes the board allocates for `nail_count` nails separated by at least
@@ -155,13 +145,13 @@ impl<N: nails::Builder> Ellipse<N> {
             return None;
         }
         let segments = Self::pair_count(nail_count, min_nail_distance)
-            .checked_mul(<N::Links as nails::Links>::SQ_LEN)?
-            .checked_mul(size_of::<Segment>())?;
+            .checked_mul(Self::SQ_LINKS)?
+            .checked_mul(size_of::<Segment<f32>>())?;
         let nails = nail_count.checked_mul(size_of::<N::Nail>())?;
         segments.checked_add(nails)
     }
 
-    /// Number of nail pairs `get_anchors` visits; each pair yields `SQ_LEN`
+    /// Number of nail pairs `get_anchors` visits; each pair yields `SQ_LINKS`
     /// segments.
     fn pair_count(nail_count: usize, min_nail_distance: usize) -> usize {
         (0..nail_count)
@@ -174,83 +164,123 @@ impl<N: nails::Builder> Ellipse<N> {
             .fold(0usize, usize::saturating_add)
     }
 
+    /// Every segment as its two ends, `(big, small)`, in id order.
     fn get_anchors(
         nail_count: usize,
         min_nail_distance: usize,
-    ) -> impl Iterator<Item = (nails::Anchor<N::Link>, nails::Anchor<N::Link>)> {
-        (0..nail_count)
-            .into_iter()
-            .map(move |big| {
-                let dt_to_end = nail_count - big - 1; //1
-                let range = min_nail_distance.saturating_sub(dt_to_end) //0..499
-                    ..big.saturating_sub(min_nail_distance);
-                range.into_iter().flat_map(move |small| {
-                    N::LINKS.into_iter().flat_map(move |b_link| {
-                        N::LINKS.into_iter().map(move |s_link| {
-                            (
-                                Anchor {
-                                    idx: big,
-                                    link: b_link.clone(),
-                                },
-                                Anchor {
-                                    idx: small,
-                                    link: s_link,
-                                },
-                            )
-                        })
+    ) -> impl Iterator<Item = (Anchor, Anchor)> {
+        (0..nail_count).flat_map(move |big| {
+            let dt_to_end = nail_count - big - 1;
+            let range = min_nail_distance.saturating_sub(dt_to_end)
+                ..big.saturating_sub(min_nail_distance);
+            range.flat_map(move |small| {
+                N::links().flat_map(move |b_link| {
+                    N::links().map(move |s_link| {
+                        (
+                            Anchor {
+                                nail: big,
+                                link: b_link,
+                            },
+                            Anchor {
+                                nail: small,
+                                link: s_link,
+                            },
+                        )
                     })
                 })
             })
-            .flatten()
+        })
     }
 
-    fn index_of(&self, a: nails::Anchor<N::Link>, b: nails::Anchor<N::Link>) -> Option<usize> {
-        let (mut big, mut small) = match a.idx.cmp(&b.idx) {
-            std::cmp::Ordering::Less => (self.handle.reversed(b), self.handle.reversed(a)),
+    /// Id of the segment between `a` and `b`.
+    fn index_of(&self, a: Anchor, b: Anchor) -> Option<SegmentId> {
+        let reversed = |anchor: Anchor| Anchor {
+            nail: anchor.nail,
+            link: self.shape.reversed(anchor.link),
+        };
+        let (mut big, mut small) = match a.nail.cmp(&b.nail) {
+            std::cmp::Ordering::Less => (reversed(b), reversed(a)),
             std::cmp::Ordering::Equal => return None,
             std::cmp::Ordering::Greater => (a, b),
         };
 
-        let cap = self.nail_count - (self.min_nail_distance + 1); //479
-        let first = match big.idx.checked_sub(cap) {
-            // 1
+        let cap = self.nail_count - (self.min_nail_distance + 1);
+        let first = match big.nail.checked_sub(cap) {
             Some(diff) => {
-                big.idx = cap;
-                small.idx = small.idx.checked_sub(diff)?;
+                big.nail = cap;
+                small.nail = small.nail.checked_sub(diff)?;
                 diff * (cap - self.min_nail_distance)
             }
             None => 0,
         };
 
-        let diff = big.idx.checked_sub(self.min_nail_distance)?; // 1
-        let index = first + diff * (diff - 1) / 2 + small.idx;
-        Some(
-            <N::Links as nails::Links>::SQ_LEN * index
-                + <N::Links as nails::Links>::LEN * self.handle.index_of(&big.link)
-                + self.handle.index_of(&small.link),
-        )
+        let diff = big.nail.checked_sub(self.min_nail_distance)?;
+        let index = first + diff * (diff - 1) / 2 + small.nail;
+        Some(Self::SQ_LINKS * index + Self::LINKS * big.link.index() + small.link.index())
     }
 }
 
-struct SegmentRef<'a, N: nails::Builder> {
-    segment: &'a Segment,
-    next_anchor: nails::Anchor<N::Link>,
-    index: usize,
+impl<N: NailShape> Display for Ellipse<N> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Ellipse, nail count: {}", self.nail_count)
+    }
 }
 
-impl<'a, N: nails::Builder> board::SegmentRef for SegmentRef<'a, N> {
-    type Anchor = nails::Anchor<N::Link>;
+impl<N: NailShape> Board for Ellipse<N> {
+    type Anchor = Anchor;
 
-    fn segment(&self) -> &Segment {
-        self.segment
+    #[inline]
+    fn len(&self) -> usize {
+        self.segments.len()
     }
 
-    fn index(&self) -> usize {
-        self.index
+    #[inline]
+    fn segment(&self, id: SegmentId) -> &Segment<f32> {
+        &self.segments[id]
     }
 
-    fn anchor(&self) -> Self::Anchor {
-        self.next_anchor.clone()
+    #[inline]
+    fn start(&self) -> Anchor {
+        Anchor::default()
+    }
+
+    /// Every nail far enough, reached through any of its links.
+    #[inline]
+    fn degree(&self, _: &Anchor) -> usize {
+        self.reach * Self::LINKS
+    }
+
+    fn neighbors<'a>(
+        &'a self,
+        from: &'a Anchor,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = Candidate<'a, Anchor>> + 'a {
+        range.map(move |k| {
+            let mut nail = 1 + from.nail + self.min_nail_distance + k / Self::LINKS;
+            if let Some(wrapped) = nail.checked_sub(self.nail_count) {
+                nail = wrapped;
+            }
+            let to = Anchor {
+                nail,
+                link: Link((k % Self::LINKS) as u8),
+            };
+            let id = match self.index_of(*from, to) {
+                Some(id) => id,
+                None => panic!(
+                    "no segment between {} and {}",
+                    from, to
+                ),
+            };
+            Candidate {
+                id,
+                // If this blows up, the culprit is `index_of`, not the caller.
+                segment: &self.segments[id],
+                anchor: Anchor {
+                    nail,
+                    link: self.shape.exit(to.link),
+                },
+            }
+        })
     }
 }
 
@@ -277,97 +307,37 @@ fn try_reserve<T, E>(vec: &mut Vec<T>, additional: usize) -> Result<(), Error<E>
 
 #[cfg(test)]
 mod test {
-    use string_art_core::board::{Board, IntoBoard, SegmentRef};
-    use string_art_core::nails::Handle;
     use string_art_nail_circular::Circular;
     use string_art_nail_point::Point;
 
     use super::*;
-    use internal::EllipseBoard;
 
-    /// Debug helper just for these tests. It used to live in
-    /// `nails::anchor::Debugger`, but it is not part of the public API.
-    struct Debugger<'a, H, L> {
-        handle: &'a H,
-        anchor: &'a Anchor<L>,
-    }
-
-    impl<H: Handle> core::fmt::Debug for Debugger<'_, H, H::Link> {
-        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("Anchor")
-                .field("idx", &self.anchor.idx)
-                .field("link", &self.handle.index_of(&self.anchor.link))
-                .finish()
-        }
-    }
-
-    pub fn test_ellipse<N: nails::Builder>(
-        nails: N,
-        nail_count: usize,
-        nail_distance: usize,
-        batches: usize,
-    ) {
-        let ellipse =
+    pub fn test_ellipse<N: NailShape>(nails: N, nail_count: usize, nail_distance: usize) {
+        let board =
             Ellipse::new(Rect::new(1000.0, 1000.0), nails, nail_count, nail_distance).unwrap();
-        let board = ellipse.into_board(batches);
-        let mut i = 0;
-        for (a, b) in Ellipse::<N>::get_anchors(nail_count, nail_distance) {
-            match board.index_of(a.clone(), b.clone()) {
-                Some(index) => {
-                    assert_eq!(
-                        i,
-                        index,
-                        "Expected index {}, but got {} for anchors: {:?} and {:?}",
-                        i,
-                        index,
-                        Debugger {
-                            handle: &board.handle,
-                            anchor: &a
-                        },
-                        Debugger {
-                            handle: &board.handle,
-                            anchor: &b
-                        }
-                    );
-                    i += 1;
-                }
-                None => panic!(
-                    "Failed to get index for anchors: {:?} and {:?}",
-                    Debugger {
-                        handle: &board.handle,
-                        anchor: &a
-                    },
-                    Debugger {
-                        handle: &board.handle,
-                        anchor: &b
-                    }
-                ),
-            }
+        for (i, (a, b)) in Ellipse::<N>::get_anchors(nail_count, nail_distance).enumerate() {
+            assert_eq!(
+                board.index_of(a, b),
+                Some(i),
+                "wrong index for anchors {a} and {b}"
+            );
         }
-        let mut counter = vec![0; board.segments.len()];
 
-        for anchor_idx in 0..nail_count {
-            for link in N::LINKS.into_iter() {
-                for batch_idx in 0..batches {
-                    for item in EllipseBoard::batch(
-                        &board,
-                        &Anchor {
-                            idx: anchor_idx,
-                            link: link.clone(),
-                        },
-                        batch_idx,
-                    ) {
-                        let i = SegmentRef::index(&item);
-                        let anchor = SegmentRef::anchor(&item);
-                        assert!(
-                            board.segments.len() > i,
-                            "Overflow range from: ({}), to: ({}) -> {}. (Max value expected: {})",
-                            anchor_idx,
-                            anchor.idx,
-                            i,
-                            board.segments.len()
-                        );
-                        counter[i] += 1;
+        let mut counter = vec![0; board.len()];
+        for nail in 0..nail_count {
+            for link in N::links() {
+                let from = Anchor { nail, link };
+                let degree = board.degree(&from);
+                // Split in uneven ranges: every candidate is yielded once.
+                let cut = degree / 3;
+                for range in [0..cut, cut..degree] {
+                    for candidate in board.neighbors(&from, range) {
+                        assert!(candidate.id < board.len());
+                        assert!(std::ptr::eq(
+                            candidate.segment,
+                            board.segment(candidate.id)
+                        ));
+                        counter[candidate.id] += 1;
                     }
                 }
             }
@@ -377,12 +347,12 @@ mod test {
 
     #[test]
     pub fn test() {
-        test_ellipse(Circular(0.5), 10, 1, 4);
-        test_ellipse(Point, 123, 1, 10);
+        test_ellipse(Circular(0.5), 10, 1);
+        test_ellipse(Point, 123, 1);
     }
 
-    /// These bounds used to overflow `into_board` instead of returning the error
-    /// that the API already declared: `Distancer` was a dead variant.
+    /// These bounds used to overflow instead of returning the error that the
+    /// API already declared: `Distancer` was a dead variant.
     #[test]
     fn rejects_min_distance_too_large() {
         let result = Ellipse::new(Rect::new(10.0, 10.0), Point, 10, 5);
@@ -391,11 +361,15 @@ mod test {
 
     /// The estimate must match what `new` actually reserves, so callers can
     /// trust it to reject a configuration before building it.
-    fn assert_estimate_matches<N: nails::Builder>(nails: N, nail_count: usize, min: usize) {
+    fn assert_estimate_matches<N: NailShape>(nails: N, nail_count: usize, min: usize) {
         let ellipse = Ellipse::new(Rect::new(100.0, 100.0), nails, nail_count, min).unwrap();
-        let actual = ellipse.segments.capacity() * size_of::<Segment>()
+        let actual = ellipse.segments.capacity() * size_of::<Segment<f32>>()
             + ellipse.nails.capacity() * size_of::<N::Nail>();
         assert_eq!(ellipse.segments.len(), ellipse.segments.capacity());
+        assert_eq!(
+            ellipse.segments.len(),
+            Ellipse::<N>::segment_count(nail_count, min)
+        );
         assert_eq!(
             Ellipse::<N>::estimated_bytes(nail_count, min),
             Some(actual),

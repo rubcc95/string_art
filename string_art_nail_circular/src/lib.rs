@@ -1,49 +1,53 @@
 use derive_more::*;
-use string_art_core::geometry::*;
-use string_art_core::nails;
+use string_art_geometry::*;
+use string_art_nails::{Link, NailShape};
 
 #[derive(Clone, Copy, Debug, Deref, DerefMut, From)]
 pub struct Circular(pub f32);
 
-impl nails::Builder for Circular {
+impl NailShape for Circular {
     type Nail = Point<f32>;
-
-    type Links = [Direction; 2];
-
-    type Handle = Self;
-
-    type Link = Direction;
-
     type Error = Error;
 
-    const LINKS: Self::Links = Direction::ALL;
+    const LINKS: u8 = 2;
 
-    fn create_nail(&self, position: Point<f32>, _: f32) -> Self::Nail {
-        position
+    #[inline]
+    fn nail(&self, center: Point<f32>, _: f32) -> Self::Nail {
+        center
     }
 
-    fn create_segment(
+    fn segment(
         &self,
-        start: (&Self::Nail, Self::Link),
-        end: (&Self::Nail, Self::Link),
+        from: (&Self::Nail, Link),
+        to: (&Self::Nail, Link),
     ) -> Result<Segment<f32>, Self::Error> {
         Circle {
-            center: *start.0,
+            center: *from.0,
             radius: self.0,
         }
         .tangent(
-            start.1.0,
+            Direction::from(from.1).0,
             Circle {
-                center: *end.0,
+                center: *to.0,
                 radius: self.0,
             },
-            end.1.0,
+            Direction::from(to.1).0,
         )
         .ok_or(Error)
     }
 
-    fn anchor_builder(self) -> Self::Handle {
-        self
+    #[inline]
+    fn reversed(&self, link: Link) -> Link {
+        Direction::from(link).reversed().into()
+    }
+
+    fn link_name(link: Link) -> &'static str {
+        // Since instructions are reversed to the build process, the names are
+        // swapped.
+        match Direction::from(link).0 {
+            circle::Direction::ClockWise => "CounterClockWise",
+            circle::Direction::CounterClockWise => "ClockWise",
+        }
     }
 }
 
@@ -73,11 +77,6 @@ impl Default for Direction {
 }
 
 impl Direction {
-    const ALL: [Self; 2] = [
-        Self(circle::Direction::ClockWise),
-        Self(circle::Direction::CounterClockWise),
-    ];
-
     #[inline]
     pub fn reversed(self) -> Self {
         match self.0 {
@@ -93,27 +92,24 @@ impl From<Direction> for usize {
     }
 }
 
-impl nails::Handle for Circular {
-    type Nail = Point<f32>;
-    type Link = Direction;
-
+/// Link `0` is clockwise and link `1` counterclockwise.
+impl From<Link> for Direction {
     #[inline]
-    fn next_anchor(&self, anchor: nails::Anchor<Direction>) -> nails::Anchor<Direction> {
-        anchor
-    }
-
-    #[inline]
-    fn index_of(&self, link: &Self::Link) -> usize {
+    fn from(link: Link) -> Self {
         match link.0 {
-            circle::Direction::ClockWise => 0,
-            circle::Direction::CounterClockWise => 1,
+            0 => Self::CLOCK_WISE,
+            _ => Self::COUNTER_CLOCK_WISE,
         }
     }
+}
 
+impl From<Direction> for Link {
     #[inline]
-    fn reversed(&self, mut anchor: nails::Anchor<Self::Link>) -> nails::Anchor<Self::Link> {
-        anchor.link = anchor.link.reversed();
-        anchor
+    fn from(direction: Direction) -> Self {
+        match direction.0 {
+            circle::Direction::ClockWise => Link(0),
+            circle::Direction::CounterClockWise => Link(1),
+        }
     }
 }
 
@@ -128,7 +124,7 @@ use error::Error;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use string_art_core::{geometry::Point, nails::Builder};
+    
 
     #[test]
     fn test_circular_tangents_are_correct() {
@@ -139,16 +135,16 @@ mod tests {
         let p2 = Point::new(4.0, 0.0);
 
         let clock_to_clock = circular
-            .create_segment((&p1, Direction::CLOCK_WISE), (&p2, Direction::CLOCK_WISE))
+            .segment((&p1, Direction::CLOCK_WISE.into()), (&p2, Direction::CLOCK_WISE.into()))
             .expect("Should create CW tangent");
 
         assert!(clock_to_clock.start.y > 0.0);
         assert!(clock_to_clock.end.y > 0.0);
 
         let counter_to_counter = circular
-            .create_segment(
-                (&p1, Direction::COUNTER_CLOCK_WISE),
-                (&p2, Direction::COUNTER_CLOCK_WISE),
+            .segment(
+                (&p1, Direction::COUNTER_CLOCK_WISE.into()),
+                (&p2, Direction::COUNTER_CLOCK_WISE.into()),
             )
             .expect("Should create CCW tangent");
 
@@ -156,9 +152,9 @@ mod tests {
         assert!(counter_to_counter.end.y < 0.0);
 
         let clock_to_counter = circular
-            .create_segment(
-                (&p1, Direction::CLOCK_WISE),
-                (&p2, Direction::COUNTER_CLOCK_WISE),
+            .segment(
+                (&p1, Direction::CLOCK_WISE.into()),
+                (&p2, Direction::COUNTER_CLOCK_WISE.into()),
             )
             .expect("Should create CW tangent");
 
@@ -166,9 +162,9 @@ mod tests {
         assert!(clock_to_counter.end.y < 0.0);
 
         let counter_to_clock = circular
-            .create_segment(
-                (&p1, Direction::COUNTER_CLOCK_WISE),
-                (&p2, Direction::CLOCK_WISE),
+            .segment(
+                (&p1, Direction::COUNTER_CLOCK_WISE.into()),
+                (&p2, Direction::CLOCK_WISE.into()),
             )
             .expect("Should create CCW tangent");
 
@@ -176,16 +172,16 @@ mod tests {
         assert!(counter_to_clock.end.y > 0.0);
 
         let clock_to_clock = circular
-            .create_segment((&p2, Direction::CLOCK_WISE), (&p1, Direction::CLOCK_WISE))
+            .segment((&p2, Direction::CLOCK_WISE.into()), (&p1, Direction::CLOCK_WISE.into()))
             .expect("Should create CW tangent");
 
         assert!(clock_to_clock.start.y < 0.0);
         assert!(clock_to_clock.end.y < 0.0);
 
         let counter_to_counter = circular
-            .create_segment(
-                (&p2, Direction::COUNTER_CLOCK_WISE),
-                (&p1, Direction::COUNTER_CLOCK_WISE),
+            .segment(
+                (&p2, Direction::COUNTER_CLOCK_WISE.into()),
+                (&p1, Direction::COUNTER_CLOCK_WISE.into()),
             )
             .expect("Should create CCW tangent");
 
@@ -193,9 +189,9 @@ mod tests {
         assert!(counter_to_counter.end.y > 0.0);
 
         let clock_to_counter = circular
-            .create_segment(
-                (&p2, Direction::COUNTER_CLOCK_WISE),
-                (&p1, Direction::CLOCK_WISE),
+            .segment(
+                (&p2, Direction::COUNTER_CLOCK_WISE.into()),
+                (&p1, Direction::CLOCK_WISE.into()),
             )
             .expect("Should create CW tangent");
 
@@ -203,9 +199,9 @@ mod tests {
         assert!(clock_to_counter.end.y < 0.0);
 
         let counter_to_clock = circular
-            .create_segment(
-                (&p2, Direction::CLOCK_WISE),
-                (&p1, Direction::COUNTER_CLOCK_WISE),
+            .segment(
+                (&p2, Direction::CLOCK_WISE.into()),
+                (&p1, Direction::COUNTER_CLOCK_WISE.into()),
             )
             .expect("Should create CCW tangent");
 

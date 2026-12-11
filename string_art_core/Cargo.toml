@@ -16,7 +16,6 @@ publish.workspace = true
 [dependencies]
 string_art_executor = { workspace = true }
 string_art_geometry = { workspace = true }
-derive_more = { workspace = true }
 thiserror = { workspace = true }
 fixed = "^1.29"
 

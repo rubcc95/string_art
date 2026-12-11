@@ -4,58 +4,56 @@
 //! monomorphized like the walker, so choosing one costs nothing at run time.
 //! This crate only defines the trait; implementations live in their own crates.
 //!
-//! # Contract
+//! A criterion does not walk anything: it folds pixels. For every candidate
+//! the computation starts an [`Criterion::Acc`], hands it every pixel the
+//! thread covers ([`Criterion::add`]) and turns it into a score
+//! ([`Criterion::finish`]). When a line is drawn the computation applies the
+//! decay to the weights and tells the criterion the new weight of every pixel
+//! ([`Criterion::update`]), so it can keep its state in sync.
 //!
-//! The scores are built from the weights and the decay, and kept in sync by
-//! [`Criterion::apply`]. Changing the weights of a color map from outside the
-//! computation leaves them stale.
+//! What it does for a pixel the thread does not cover whole is best written as
+//! a correction through [`Coverage::left_out`](crate::Coverage::left_out):
+//! without anti-aliasing the coverage is always
+//! [`Coverage::FULL`](crate::Coverage::FULL) and the correction folds away.
 
+use crate::coverage::Coverage;
 use crate::decay::Decay;
-use crate::geometry::{Rect, Segment};
+use crate::geometry::Rect;
 use crate::num::Frac;
-use crate::walk::Walk;
 
-/// Scores candidate lines and applies the chosen one.
+/// Scores candidate lines from their pixels.
 pub trait Criterion {
-    /// State kept per color map.
-    type Scores;
+    /// State kept per layer, built from its weights.
+    type State;
+
+    /// What is accumulated over the pixels of one candidate.
+    type Acc: Default;
 
     /// Score of a candidate. The highest wins; ties go to the highest segment
-    /// index.
+    /// id.
     type Score: Copy + Ord + Default;
 
-    /// Builds the state of a color map. Called at construction and whenever
-    /// the decay changes.
-    fn init(&self, rect: Rect<usize>, weights: &[Frac], decay: Decay) -> Self::Scores;
+    /// Builds the state of a layer whose weights cover `rect`. Called at the
+    /// start, whenever the decay changes and whenever the weights change from
+    /// outside the computation.
+    fn init(&self, rect: Rect<usize>, weights: &[Frac], decay: Decay) -> Self::State;
 
-    /// Scores one candidate drawn with a thread `width` pixels wide. This is the
-    /// search loop.
-    ///
-    /// A criterion folds over [`Walk::for_each`]. What it does for a pixel the
-    /// thread does not cover whole is best written as a correction through
-    /// [`Coverage::left_out`](crate::Coverage::left_out): without
-    /// anti-aliasing the coverage is always [`Coverage::FULL`](crate::Coverage::FULL)
-    /// and the correction folds away.
-    fn score<W: Walk>(
+    /// Adds a pixel of the candidate: its index, its weight and how much of it
+    /// the thread covers.
+    fn add(
         &self,
-        walk: &W,
-        key: usize,
-        segment: &Segment<f32>,
-        width: f32,
-        weights: &[Frac],
-        scores: &Self::Scores,
-    ) -> Self::Score;
-
-    /// Applies `decay` to the chosen line and updates the state.
-    #[allow(clippy::too_many_arguments)]
-    fn apply<W: Walk>(
-        &self,
-        walk: &W,
-        key: usize,
-        segment: &Segment<f32>,
-        width: f32,
-        weights: &mut [Frac],
-        scores: &mut Self::Scores,
-        decay: Decay,
+        state: &Self::State,
+        acc: &mut Self::Acc,
+        pixel: usize,
+        weight: Frac,
+        coverage: Coverage,
     );
+
+    /// The score of the candidate whose pixels were added to `acc`.
+    fn finish(&self, state: &Self::State, acc: Self::Acc) -> Self::Score;
+
+    /// The weight of `pixel` is now `weight` (the decay of a drawn line).
+    /// Nothing to do by default.
+    #[inline(always)]
+    fn update(&self, _state: &mut Self::State, _pixel: usize, _weight: Frac) {}
 }

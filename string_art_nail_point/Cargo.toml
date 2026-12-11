@@ -14,5 +14,6 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-string_art_core = { workspace = true }
+string_art_nails = { workspace = true }
+string_art_geometry = { workspace = true }
 

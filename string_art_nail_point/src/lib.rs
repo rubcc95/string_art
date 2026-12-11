@@ -1,69 +1,33 @@
-use string_art_core::{geometry, nails};
+use string_art_geometry::{Point as Position, Segment};
+use string_art_nails::{Link, NailShape};
 
-#[derive(Clone, Copy)]
+/// A nail with no width: the thread runs between the centers and leaves a
+/// nail by its only link.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Point;
 
-impl nails::Builder for Point {
-    type Nail = geometry::Point<f32>;
-
-    type Links = [Link; 1];
-
-    type Link = Link;
-
-    type Handle = Self;
-
+impl NailShape for Point {
+    type Nail = Position<f32>;
     type Error = core::convert::Infallible;
 
-    const LINKS: Self::Links = [Link];
+    const LINKS: u8 = 1;
 
-    fn create_nail(&self, position: geometry::Point<f32>, _: f32) -> Self::Nail {
-        position
+    #[inline]
+    fn nail(&self, center: Position<f32>, _: f32) -> Self::Nail {
+        center
     }
 
-    fn create_segment(
+    #[inline]
+    fn segment(
         &self,
-        start: (&Self::Nail, Self::Link),
-        end: (&Self::Nail, Self::Link),
-    ) -> Result<geometry::Segment<f32>, Self::Error> {
-        Ok(geometry::Segment::new(*start.0, *end.0))
-    }
-
-    fn anchor_builder(self) -> Self::Handle {
-        self
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Link;
-
-impl std::fmt::Display for Link {
-    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        Ok(())
-    }
-}
-
-impl Into<usize> for Link {
-    fn into(self) -> usize {
-        0
-    }
-}
-
-impl nails::Handle for Point {
-    type Nail = geometry::Point<f32>;
-    type Link = Link;
-
-    #[inline]
-    fn next_anchor(&self, anchor: nails::Anchor<Link>) -> nails::Anchor<Link> {
-        anchor
+        from: (&Self::Nail, Link),
+        to: (&Self::Nail, Link),
+    ) -> Result<Segment<f32>, Self::Error> {
+        Ok(Segment::new(*from.0, *to.0))
     }
 
     #[inline]
-    fn index_of(&self, _: &Self::Link) -> usize {
-        0
-    }
-
-    #[inline]
-    fn reversed(&self, anchor: nails::Anchor<Self::Link>) -> nails::Anchor<Self::Link> {
-        anchor
+    fn reversed(&self, link: Link) -> Link {
+        link
     }
 }

@@ -1,20 +1,22 @@
-use std::iter::FusedIterator;
+//! The single-color schedule: one black layer drawn a fixed number of times.
 
 use string_art_color::Color;
-use string_art_core::computation::{ColorMap, Pipeline};
-use string_art_core::{Frac, frac_from_u8};
+use string_art_core::geometry::Rect;
+use string_art_core::{Canvas, Frac, Layer, Layers, RectAreaError, Schedule, frac_from_u8};
 
-pub struct Monochrome<A> {
-    map: ColorMap<A, Black>,
+/// Draws the only layer `threads` times.
+#[derive(Clone, Copy, Debug)]
+pub struct Monochrome {
     threads: u32,
 }
 
-impl<A> Monochrome<A> {
-    pub fn weights(&self) -> &[Frac] {
-        &self.map.weights
+impl Monochrome {
+    #[inline]
+    pub fn new(threads: u32) -> Self {
+        Self { threads }
     }
 
-    /// Number of threads the pipeline yields.
+    /// Number of threads the schedule yields from now on.
     pub fn set_threads(&mut self, threads: u32) {
         self.threads = threads;
     }
@@ -23,10 +25,19 @@ impl<A> Monochrome<A> {
         self.threads
     }
 
+    /// The black layer of `weights`.
+    #[inline]
+    pub fn layer(weights: Vec<Frac>) -> Layer<Black> {
+        Layer::new(Black, weights)
+    }
+
+    /// The layers of a monochrome computation: the black layer of `weights`,
+    /// which must cover `rect`.
+    pub fn layers(rect: Rect<usize>, weights: Vec<Frac>) -> Result<Layers<Black>, RectAreaError> {
+        Layers::new(rect, [Self::layer(weights)])
+    }
+
     /// Inverted luma of every pixel, in row-major order.
-    ///
-    /// Kept separate from [`Self::from_image`] so the same conversion can be
-    /// reused when the pixel buffer is prepared in the background.
     #[cfg(feature = "image")]
     pub fn weights_from_image(
         image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
@@ -51,6 +62,34 @@ impl<A> Monochrome<A> {
         weights.extend(image.pixels().map(|(_, _, pixel)| weight_of(pixel)));
         Ok(weights)
     }
+
+    /// The layers of `image`, inverted luma, row-major.
+    #[cfg(feature = "image")]
+    pub fn layers_from_image(
+        image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
+    ) -> Layers<Black> {
+        let (width, height) = image.dimensions();
+        Self::layers(
+            Rect::new(height as usize, width as usize),
+            Self::weights_from_image(image),
+        )
+        .expect("an image covers its own rectangle")
+    }
+}
+
+impl Schedule for Monochrome {
+    #[inline]
+    fn next(&mut self, _: &mut Canvas<'_>) -> Option<usize> {
+        self.threads.checked_sub(1).map(|threads| {
+            self.threads = threads;
+            0
+        })
+    }
+
+    #[inline]
+    fn remaining(&self) -> Option<usize> {
+        Some(self.threads as usize)
+    }
 }
 
 /// Inverted luma of one pixel: dark pixels carry the most energy.
@@ -60,35 +99,6 @@ fn weight_of<P: image::Pixel<Subpixel = u8>>(mut pixel: P) -> Frac {
     pixel.invert();
     let [luma] = pixel.to_luma().0;
     frac_from_u8(luma)
-}
-
-impl<A: Default> Monochrome<A> {
-    #[inline]
-    pub fn new(anchor: A, weights: Vec<Frac>, threads: u32) -> Self {
-        Self {
-            map: ColorMap {
-                anchor,
-                weights,
-                color: Black,
-            },
-            threads,
-        }
-    }
-
-    #[cfg(feature = "image")]
-    pub fn from_image(
-        image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
-        threads: u32,
-    ) -> Self {
-        Self {
-            map: ColorMap {
-                anchor: A::default(),
-                color: Black,
-                weights: Self::weights_from_image(image),
-            },
-            threads,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -116,61 +126,6 @@ impl core::fmt::Display for Black {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct MonochromeIndex;
-
-impl Into<usize> for MonochromeIndex {
-    fn into(self) -> usize {
-        0
-    }
-}
-
-impl std::fmt::Display for MonochromeIndex {
-    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        Ok(())
-    }
-}
-
-impl<A> Iterator for Monochrome<A> {
-    type Item = MonochromeIndex;
-    fn next(&mut self) -> Option<Self::Item> {
-        self.threads.checked_sub(1).map(|val| {
-            self.threads = val;
-            MonochromeIndex
-        })
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let s = self.threads as usize;
-        (s, Some(s))
-    }
-}
-
-impl<A> FusedIterator for Monochrome<A> {}
-impl<A> ExactSizeIterator for Monochrome<A> {
-    fn len(&self) -> usize {
-        self.threads as usize
-    }
-}
-
-impl<A: Clone> Pipeline for Monochrome<A> {
-    type Anchor = A;
-    type Color = Black;
-    type Index = MonochromeIndex;
-
-    fn color_map(&self, _: &Self::Index) -> &ColorMap<A, Black> {
-        &self.map
-    }
-    fn color_map_mut(&mut self, _: &Self::Index) -> &mut ColorMap<A, Black> {
-        &mut self.map
-    }
-    fn color_maps(&self) -> &[ColorMap<A, Black>] {
-        core::slice::from_ref(&self.map)
-    }
-    fn color_maps_mut(&mut self) -> &mut [ColorMap<A, Black>] {
-        core::slice::from_mut(&mut self.map)
-    }
-}
-
 #[cfg(all(test, feature = "image"))]
 mod tests {
     use super::*;
@@ -180,8 +135,8 @@ mod tests {
         let image = image::RgbaImage::from_fn(7, 5, |x, y| {
             image::Rgba([(x * 37) as u8, (y * 51) as u8, (x * y * 13) as u8, 200])
         });
-        let weights = Monochrome::<()>::weights_from_image(&image);
-        let try_weights = Monochrome::<()>::try_weights_from_image(&image).unwrap();
+        let weights = Monochrome::weights_from_image(&image);
+        let try_weights = Monochrome::try_weights_from_image(&image).unwrap();
         assert_eq!(weights, try_weights);
         assert_eq!(try_weights.capacity(), 7 * 5);
     }

@@ -1,16 +1,12 @@
 //! `Clip` and `Cached` must visit the same pixels and produce the same steps.
 #![cfg(all(feature = "clip", feature = "cached"))]
 
-use std::convert::Infallible;
-use string_art::Walk;
-use string_art::board::{Board, IntoBoard};
-use string_art::computation::{ColorMap, ComputationExecutor, Pipeline};
 use string_art::geometry::Rect;
-use string_art::nails::{Anchor, Circular, circular::Direction};
+use string_art::nails::Circular;
 use string_art::walk::{Cached, Clip, Strip};
 use string_art::{
-    Computation, Coverage, Criterion, Decay, Ellipse, Executor, Frac, Mean, Monochrome, Scalar,
-    Work, scalar_from_frac,
+    Black, Board, Computation, Coverage, Decay, Ellipse, Executor, Frac, Layer, Layers, Mean,
+    Monochrome, Scalar, Walk, Work, scalar_from_frac,
 };
 
 /// Minimal single-threaded backend, so the test does not need `string_art_serial`.
@@ -29,6 +25,8 @@ impl<T, W: Work<T>> Executor<T, W> for Serial {
     }
 }
 
+type TestBoard = Ellipse<Circular>;
+
 const SIZE: usize = 64;
 const NAILS: usize = 32;
 const MIN_DISTANCE: usize = 2;
@@ -44,8 +42,8 @@ fn ellipse() -> Ellipse<Circular> {
     .expect("invalid board")
 }
 
-fn board() -> <Ellipse<Circular> as IntoBoard>::Board {
-    ellipse().into_board(1)
+fn board() -> TestBoard {
+    ellipse()
 }
 
 fn weights() -> Vec<Frac> {
@@ -60,16 +58,17 @@ fn weights() -> Vec<Frac> {
         .collect()
 }
 
-fn segments(
-    board: &<Ellipse<Circular> as IntoBoard>::Board,
-) -> Vec<(usize, string_art::geometry::Segment<f32>)> {
-    let mut out = Vec::new();
-    let mut index = 0;
-    while let Some(segment) = board.get_segment(index) {
-        out.push((index, *segment.get_segment()));
-        index += 1;
-    }
-    out
+fn segments(board: &TestBoard) -> Vec<(usize, string_art::geometry::Segment<f32>)> {
+    board.segments().copied().enumerate().collect()
+}
+
+fn cache(board: &TestBoard, rect: Rect<usize>, max_bytes: usize) -> Cached {
+    Cached::from_segments(board.segments(), rect, max_bytes).expect("the cache should fit")
+}
+
+fn strip_cache(board: &TestBoard, rect: Rect<usize>, max_bytes: usize) -> Cached<Strip> {
+    Cached::from_segments_with(strip(), board.segments(), rect, max_bytes)
+        .expect("the cache should fit")
 }
 
 /// The index and the coverage of every pixel `walk` visits.
@@ -110,7 +109,7 @@ fn clip_and_cached_visit_the_same_pixels() {
     let segments = segments(&board);
 
     let clip = Clip::new(rect);
-    let cached = Cached::from_board(&board, rect, usize::MAX).expect("the cache should fit");
+    let cached = cache(&board, rect, usize::MAX);
 
     for (key, segment) in &segments {
         let visited = pixels(&clip, *key, segment, 1.0);
@@ -131,11 +130,11 @@ fn clip_and_cached_visit_the_same_pixels() {
 fn cache_budget_is_enforced_before_allocating() {
     let board = board();
     let rect = Rect::new(SIZE, SIZE);
-    let error = Cached::from_board(&board, rect, 16).expect_err("16 bytes cannot fit");
+    let error = Cached::from_segments(board.segments(), rect, 16).expect_err("16 bytes cannot fit");
     assert!(error.needed > 16);
 
-    let estimate = Cached::estimate(&board);
-    let cache = Cached::from_board(&board, rect, usize::MAX).expect("the cache should fit");
+    let estimate = Cached::estimate(board.segments());
+    let cache = cache(&board, rect, usize::MAX);
     assert!(estimate >= cache.bytes());
 }
 
@@ -144,16 +143,14 @@ fn cached_computation_matches_clip() {
     let rect = Rect::new(SIZE, SIZE);
     let decay = Decay::Flat(Frac::from_num(0.2));
 
-    let pipeline = || -> Monochrome<Anchor<Direction>> {
-        Monochrome::new(Anchor::default(), weights(), STEPS)
-    };
-    let trace = |steps: Vec<string_art::computation::Step<Monochrome<Anchor<Direction>>>>| {
+    let layers = || Monochrome::layers(rect, weights()).expect("invalid map");
+    let trace = |steps: Vec<string_art::computation::Step<string_art::nails::Anchor>>| {
         steps
             .into_iter()
             .map(|step| {
                 (
-                    step.anchor.idx,
-                    usize::from(step.anchor.link),
+                    step.anchor.nail,
+                    step.anchor.link.index(),
                     step.segment.start.x,
                     step.segment.start.y,
                 )
@@ -161,16 +158,28 @@ fn cached_computation_matches_clip() {
             .collect::<Vec<_>>()
     };
 
-    let clip = Computation::new(Serial, pipeline(), ellipse(), rect, decay, Mean, |_| {
-        Ok::<_, Infallible>(Clip::new(rect))
-    })
-    .expect("invalid map");
+    let clip = Computation::new(
+        Serial,
+        ellipse(),
+        Clip::new(rect),
+        Mean,
+        layers(),
+        Monochrome::new(STEPS),
+        decay,
+    );
     let clip_steps: Vec<_> = clip.map(|step| step.expect("step failed")).collect();
 
-    let cached = Computation::new(Serial, pipeline(), ellipse(), rect, decay, Mean, |board| {
-        Cached::from_board(board, rect, 64 * 1024 * 1024)
-    })
-    .expect("the cache should fit");
+    let board = ellipse();
+    let walk = cache(&board, rect, 64 * 1024 * 1024);
+    let cached = Computation::new(
+        Serial,
+        board,
+        walk,
+        Mean,
+        layers(),
+        Monochrome::new(STEPS),
+        decay,
+    );
     let cached_steps: Vec<_> = cached.map(|step| step.expect("step failed")).collect();
 
     assert_eq!(clip_steps.len(), cached_steps.len());
@@ -193,11 +202,9 @@ type StripCached = Cached<Strip>;
 fn strip_walkers(board: &TestBoard, rect: Rect<usize>) -> (StripClip, StripCached) {
     (
         Clip::with_raster(rect, strip()),
-        Cached::from_board_with(strip(), board, rect, usize::MAX).expect("the cache should fit"),
+        strip_cache(board, rect, usize::MAX),
     )
 }
-
-type TestBoard = <Ellipse<Circular> as IntoBoard>::Board;
 
 #[test]
 fn only_the_strip_covers_in_part() {
@@ -250,10 +257,15 @@ fn a_decay_never_raises_the_energy_and_a_thinner_thread_takes_less() {
     let decay = Decay::Flat(Frac::from_num(0.2));
 
     let (key, segment) = &segments[segments.len() / 2];
-    let mut thin = weights();
-    let mut thick = weights();
-    Mean.apply(&clip, *key, segment, 0.4, &mut thin, &mut (), decay);
-    Mean.apply(&clip, *key, segment, 3.0, &mut thick, &mut (), decay);
+    let wear = |width: f32| {
+        let mut weights = weights();
+        clip.for_each(*key, segment, width, |index, coverage| {
+            weights[index] = decay.apply(weights[index], coverage);
+        });
+        weights
+    };
+    let thin = wear(0.4);
+    let thick = wear(3.0);
 
     let before = weights();
     let drop = |after: &[Frac]| {
@@ -312,7 +324,7 @@ fn the_line_ignores_the_width() {
     let rect = Rect::new(SIZE, SIZE);
     let segments = segments(&board);
     let clip = Clip::new(rect);
-    let cached = Cached::from_board(&board, rect, usize::MAX).expect("the cache should fit");
+    let cached = cache(&board, rect, usize::MAX);
 
     for (key, segment) in &segments {
         for width in [0.1f32, 3.0, 40.0] {
@@ -328,73 +340,23 @@ fn the_line_ignores_the_width() {
     }
 }
 
-type Pipe = Monochrome<Anchor<Direction>>;
-
-/// A pipeline that draws with a thread of a given width.
-struct Wide(Pipe, f32);
-
-impl Iterator for Wide {
-    type Item = <Pipe as Iterator>::Item;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.next()
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
-    }
-}
-
-impl Pipeline for Wide {
-    type Anchor = <Pipe as Pipeline>::Anchor;
-    type Color = <Pipe as Pipeline>::Color;
-    type Index = <Pipe as Pipeline>::Index;
-
-    fn color_map(&self, index: &Self::Index) -> &ColorMap<Self::Anchor, Self::Color> {
-        self.0.color_map(index)
-    }
-
-    fn color_map_mut(&mut self, index: &Self::Index) -> &mut ColorMap<Self::Anchor, Self::Color> {
-        self.0.color_map_mut(index)
-    }
-
-    fn color_maps(&self) -> &[ColorMap<Self::Anchor, Self::Color>] {
-        self.0.color_maps()
-    }
-
-    fn color_maps_mut(&mut self) -> &mut [ColorMap<Self::Anchor, Self::Color>] {
-        self.0.color_maps_mut()
-    }
-
-    fn width(&self, _: usize) -> f32 {
-        self.1
-    }
-}
-
 /// The end points of every step.
 type Trace = Vec<(f32, f32, f32, f32)>;
 
 /// The steps and the final weights of a run with a thread of `width`.
-fn run<W, E>(
-    width: f32,
-    decay: Decay,
-    make_walk: impl FnOnce(&TestBoard) -> Result<W, E>,
-) -> (Trace, Vec<Frac>)
-where
-    W: Walk,
-    E: std::fmt::Debug,
-    Serial: ComputationExecutor<TestBoard, Wide, Mean, W>,
-{
+fn run<W: Walk>(width: f32, decay: Decay, walk: impl FnOnce(&TestBoard) -> W) -> (Trace, Vec<Frac>) {
     let rect = Rect::new(SIZE, SIZE);
-    let pipeline = Wide(Monochrome::new(Anchor::default(), weights(), STEPS), width);
+    let board = ellipse();
+    let walk = walk(&board);
+    let layers: Layers<Black> =
+        Layers::new(rect, [Layer::new(Black, weights()).with_width(width)]).expect("invalid map");
     let mut computation =
-        Computation::new(Serial, pipeline, ellipse(), rect, decay, Mean, make_walk)
-            .expect("invalid map");
+        Computation::new(Serial, board, walk, Mean, layers, Monochrome::new(STEPS), decay);
     let mut trace = Vec::new();
     for _ in 0..STEPS {
         let segment = computation
             .next()
-            .expect("the pipeline should not be over")
+            .expect("the schedule should not be over")
             .expect("step failed")
             .segment;
         trace.push((
@@ -404,7 +366,7 @@ where
             segment.end.y,
         ));
     }
-    let weights = computation.pipeline().color_maps()[0].weights.clone();
+    let weights = computation.layers().weights(0).to_vec();
     (trace, weights)
 }
 
@@ -414,10 +376,10 @@ const RUN_DECAYS: [Decay; 2] = [
 ];
 
 #[test]
-fn the_width_of_the_pipeline_reaches_the_strip() {
+fn the_width_of_the_layer_reaches_the_strip() {
     let rect = Rect::new(SIZE, SIZE);
     for decay in RUN_DECAYS {
-        let make = |_: &TestBoard| Ok::<_, Infallible>(Clip::with_raster(rect, strip()));
+        let make = |_: &TestBoard| Clip::with_raster(rect, strip());
         let thin = run(0.4, decay, make);
         let thick = run(3.0, decay, make);
         assert_ne!(thin.1, thick.1, "the weights should depend on the width");
@@ -425,10 +387,10 @@ fn the_width_of_the_pipeline_reaches_the_strip() {
 }
 
 #[test]
-fn the_width_of_the_pipeline_does_not_reach_the_line() {
+fn the_width_of_the_layer_does_not_reach_the_line() {
     let rect = Rect::new(SIZE, SIZE);
     for decay in RUN_DECAYS {
-        let make = |_: &TestBoard| Ok::<_, Infallible>(Clip::new(rect));
+        let make = |_: &TestBoard| Clip::new(rect);
         assert_eq!(run(0.4, decay, make), run(3.0, decay, make));
         assert_eq!(run(1.0, decay, make), run(7.5, decay, make));
     }
@@ -439,12 +401,8 @@ fn strip_computation_matches_between_clip_and_cached() {
     let rect = Rect::new(SIZE, SIZE);
     for decay in RUN_DECAYS {
         for width in [0.4f32, 1.0, 2.5] {
-            let clip = run(width, decay, |_| {
-                Ok::<_, Infallible>(Clip::with_raster(rect, strip()))
-            });
-            let cached = run(width, decay, |board| {
-                Cached::from_board_with(strip(), board, rect, 64 * 1024 * 1024)
-            });
+            let clip = run(width, decay, |_| Clip::with_raster(rect, strip()));
+            let cached = run(width, decay, |board| strip_cache(board, rect, 64 * 1024 * 1024));
             assert_eq!(clip, cached, "width {width}");
         }
     }
@@ -454,12 +412,13 @@ fn strip_computation_matches_between_clip_and_cached() {
 fn strip_cache_is_larger_and_budgeted() {
     let board = board();
     let rect = Rect::new(SIZE, SIZE);
-    let line = Cached::from_board(&board, rect, usize::MAX).unwrap();
-    let wide = Cached::from_board_with(strip(), &board, rect, usize::MAX).unwrap();
+    let line = cache(&board, rect, usize::MAX);
+    let wide = strip_cache(&board, rect, usize::MAX);
     assert!(wide.bytes() > line.bytes());
-    let estimate = Cached::estimate_with(&strip(), &board);
+    let estimate = Cached::estimate_with(&strip(), board.segments());
     assert!(estimate >= wide.bytes());
-    let error = Cached::from_board_with(strip(), &board, rect, 16).expect_err("16 bytes");
+    let error = Cached::from_segments_with(strip(), board.segments(), rect, 16)
+        .expect_err("16 bytes");
     assert!(error.needed > 16);
 }
 
@@ -470,8 +429,7 @@ fn a_strip_cache_serves_thinner_threads() {
     let board = board();
     let rect = Rect::new(SIZE, SIZE);
     let segments = segments(&board);
-    let cached = Cached::from_board_with(Strip::new(3.0), &board, rect, usize::MAX)
-        .expect("the cache should fit");
+    let cached = strip_cache(&board, rect, usize::MAX);
     let clip = Clip::with_raster(rect, Strip::new(3.0));
     for width in [0.2f32, 0.7, 1.5] {
         for (key, segment) in &segments {

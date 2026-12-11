@@ -1,7 +1,7 @@
 //! Background preparation of the computation for one workspace.
 //!
 //! The expensive part of starting a computation is building the board: the
-//! nails, every segment between them and the first best line of the pipeline.
+//! nails, every segment between them and the first best line of every layer.
 //! This module keeps a ready-to-run [`Computation`] for the current image and
 //! settings, so pressing Start only has to take it.
 //!
@@ -29,13 +29,12 @@ use gpui::BackgroundExecutor;
 use image::{GenericImageView, Luma, Pixel as _, Rgba, RgbaImage, imageops};
 use rust_i18n::t;
 use string_art::{
-    Cached, Clip, Color, Criterion, Decay, Ellipse, Frac, Mean, Monochrome, SquaredError,
-    SquaredErrorAlpha, Walk,
-    board::IntoBoard,
-    computation::{ComputationError, ComputationExecutor, Pipeline},
+    Black, Board, Cached, Clip, Color, Criterion, Decay, Ellipse, Frac, Layers, Mean, Monochrome,
+    SquaredError, SquaredErrorAlpha, Walk,
+    computation::{Cancelled, ComputationExecutor},
     ellipse,
     geometry::Rect,
-    nails::{self, Anchor, Circular, Point, circular::Direction},
+    nails::{Anchor, Circular, NailShape, Point},
 };
 use uom::si::length::millimeter;
 
@@ -45,7 +44,7 @@ use crate::memory::{self, Lease};
 use crate::ui::EllipseFrame;
 
 use super::super::settings::{SelectionCriterion, Settings};
-use super::computation::{Computation, LineLegend, NailLegend, Pipe};
+use super::computation::{Computation, LineLegend, NailLegend};
 
 /// Wait after the last request before starting a build.
 const PREPARE_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -60,9 +59,6 @@ macro_rules! prep_log {
         }
     };
 }
-
-/// The board of an ellipse of `N` nails.
-type BoardOf<N> = <Ellipse<N> as IntoBoard>::Board;
 
 /// A ready-to-run computation together with the share of the memory budget its
 /// board, weights and line cache hold. The leases are returned when the
@@ -182,7 +178,7 @@ pub(crate) fn prepare_image(
     // filter (see the tests).
     let cropped = imageops::crop_imm(rgba, x, y, width, height);
     let luma = imageops::thumbnail(&LumaView(&*cropped), out_width, out_height);
-    let weights = Monochrome::<Anchor<Direction>>::try_weights_from_image(&luma)
+    let weights = Monochrome::try_weights_from_image(&luma)
         .map_err(|_| out_of_memory(peak))?;
     drop(luma);
     lease.shrink_to(weights.len() * size_of::<Frac>());
@@ -212,8 +208,9 @@ impl<I: GenericImageView<Pixel = Rgba<u8>>> GenericImageView for LumaView<'_, I>
 }
 
 /// Bytes a computation built with `settings` on an image of `pixels` holds:
-/// the board, its own copy of the weights and, for the squared error, the
-/// per-pixel reductions. `None` if the nail settings are invalid.
+/// the board, the flag of every drawn segment, its own copy of the weights
+/// and, for the squared error, the per-pixel reductions. `None` if the nail
+/// settings are invalid.
 ///
 /// The line cache is not included: its size depends on the length of every
 /// segment, so it is only known, and leased, once the board is built.
@@ -223,12 +220,20 @@ pub(crate) fn computation_bytes(settings: &Settings, pixels: usize) -> Option<us
         SelectionCriterion::SquaredError => 2,
     };
     let (count, min) = (settings.nail_count, settings.min_nail_distance);
-    let board = if settings.point_nails() {
-        Ellipse::<Point>::estimated_bytes(count, min)?
+    let (board, segments) = if settings.point_nails() {
+        (
+            Ellipse::<Point>::estimated_bytes(count, min)?,
+            Ellipse::<Point>::segment_count(count, min),
+        )
     } else {
-        Ellipse::<Circular>::estimated_bytes(count, min)?
+        (
+            Ellipse::<Circular>::estimated_bytes(count, min)?,
+            Ellipse::<Circular>::segment_count(count, min),
+        )
     };
-    board.checked_add(pixels.checked_mul(size_of::<Frac>())?.checked_mul(maps)?)
+    board
+        .checked_add(segments.checked_mul(size_of::<bool>())?)?
+        .checked_add(pixels.checked_mul(size_of::<Frac>())?.checked_mul(maps)?)
 }
 
 /// The error shown when the line cache does not fit in memory.
@@ -278,9 +283,8 @@ fn build_with_nails<N>(
     nails: N,
 ) -> Result<PreparedComputation, PrepareError>
 where
-    N: nails::Builder + 'static,
-    N::Link: std::fmt::Display + Into<usize> + Send + Sync + 'static,
-    BoardOf<N>: Send + Sync + 'static,
+    N: NailShape + 'static,
+    Ellipse<N>: Send + Sync + 'static,
 {
     let width = image.width as f32;
     let height = image.height as f32;
@@ -316,40 +320,44 @@ where
     weights.extend_from_slice(&image.weights);
 
     let rect = Rect::new(image.height, image.width);
-    let pipeline: Pipe<N::Link> = Monochrome::new(Anchor::default(), weights, settings.threads);
-    let colors = pipeline
-        .color_maps()
+    let layers = Monochrome::layers(rect, weights)
+        .map_err(|error| PrepareError::Message(error.to_string()))?;
+    let colors = layers
+        .colors()
         .iter()
-        .map(|map| [map.color.r(), map.color.g(), map.color.b()])
+        .map(|color| [color.r(), color.g(), color.b()])
         .collect();
     let legend: Arc<dyn LineLegend> = Arc::new(NailLegend::<N>::new(colors));
+
+    let mut cache_lease = None;
+    let walk = if settings.cached {
+        // `estimate` is an upper bound of the cache, known without building it.
+        let estimate = Cached::estimate(ellipse.segments());
+        let mut lease =
+            memory::try_lease(estimate).ok_or_else(|| cache_out_of_memory(estimate))?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(PrepareError::Cancelled);
+        }
+        let walk = Cached::from_segments(ellipse.segments(), rect, estimate)
+            .map_err(|error| cache_out_of_memory(error.needed))?;
+        lease.shrink_to(walk.bytes());
+        cache_lease = Some(lease);
+        Some(walk)
+    } else {
+        None
+    };
+
     let parts = Parts {
         exec,
-        pipeline,
-        into_board: ellipse,
-        rect,
+        board: ellipse,
+        layers,
+        schedule: Monochrome::new(settings.threads),
         decay: Decay::Flat(frac(settings.decay)),
         cancel,
     };
-
-    let mut cache_lease = None;
-    let computation = if settings.cached {
-        parts.with_walk(&settings, |board: &BoardOf<N>| {
-            // `estimate` is an upper bound of the cache, known without building it.
-            let estimate = Cached::estimate(board);
-            let mut lease =
-                memory::try_lease(estimate).ok_or_else(|| cache_out_of_memory(estimate))?;
-            if cancel.load(Ordering::Relaxed) {
-                return Err(PrepareError::Cancelled);
-            }
-            let walk = Cached::from_board(board, rect, estimate)
-                .map_err(|error| cache_out_of_memory(error.needed))?;
-            lease.shrink_to(walk.bytes());
-            cache_lease = Some(lease);
-            Ok(walk)
-        })?
-    } else {
-        parts.with_walk(&settings, |_| Ok(Clip::new(rect)))?
+    let computation = match walk {
+        Some(cached) => parts.with_walk(&settings, cached)?,
+        None => parts.with_walk(&settings, Clip::new(rect))?,
     };
 
     // With abort, a batch that panicked on another thread does not reach
@@ -368,68 +376,53 @@ where
 
 /// Everything a computation needs except the walker and the criterion, which
 /// pick its type, together with the nails.
-struct Parts<'a, T, L> {
+struct Parts<'a, B> {
     exec: GpuiExec,
-    pipeline: Pipe<L>,
-    into_board: T,
-    rect: Rect<usize>,
+    board: B,
+    layers: Layers<Black>,
+    schedule: Monochrome,
     decay: Decay,
     cancel: &'a AtomicBool,
 }
 
-impl<T, L> Parts<'_, T, L>
+impl<B> Parts<'_, B>
 where
-    T: IntoBoard,
-    T::Board: string_art::Board<Anchor = Anchor<L>> + Send + Sync + 'static,
-    L: Clone + Default + Into<usize> + Send + Sync + 'static,
+    B: Board<Anchor = Anchor> + Send + Sync + 'static,
 {
-    /// Picks the criterion of `settings` for the walker `make_walk` builds
-    /// from the board.
-    fn with_walk<W>(
-        self,
-        settings: &Settings,
-        make_walk: impl FnOnce(&T::Board) -> Result<W, PrepareError>,
-    ) -> Result<Box<dyn Computation>, PrepareError>
+    /// Picks the criterion of `settings` for `walk`.
+    fn with_walk<W>(self, settings: &Settings, walk: W) -> Result<Box<dyn Computation>, PrepareError>
     where
         W: Walk + Send + Sync + 'static,
     {
         match settings.criterion {
-            SelectionCriterion::Mean => self.finish(make_walk, Mean),
+            SelectionCriterion::Mean => self.finish(walk, Mean),
             SelectionCriterion::SquaredError if settings.alpha <= 0. => {
-                self.finish(make_walk, SquaredError)
+                self.finish(walk, SquaredError)
             }
             SelectionCriterion::SquaredError => {
-                self.finish(make_walk, SquaredErrorAlpha::new(f64::from(settings.alpha)))
+                self.finish(walk, SquaredErrorAlpha::new(f64::from(settings.alpha)))
             }
         }
     }
 
-    fn finish<W, C>(
-        self,
-        make_walk: impl FnOnce(&T::Board) -> Result<W, PrepareError>,
-        criterion: C,
-    ) -> Result<Box<dyn Computation>, PrepareError>
+    fn finish<W, C>(self, walk: W, criterion: C) -> Result<Box<dyn Computation>, PrepareError>
     where
         W: Walk + 'static,
         C: Criterion + 'static,
-        GpuiExec: ComputationExecutor<T::Board, Pipe<L>, C, W>,
-        string_art::Computation<T::Board, Pipe<L>, GpuiExec, C, W>: Computation,
+        GpuiExec: ComputationExecutor<B, W, C>,
+        string_art::Computation<B, W, C, Monochrome, GpuiExec, Black>: Computation,
     {
         let computation = string_art::Computation::new_with_cancel(
             self.exec,
-            self.pipeline,
-            self.into_board,
-            self.rect,
-            self.decay,
+            self.board,
+            walk,
             criterion,
-            make_walk,
+            self.layers,
+            self.schedule,
+            self.decay,
             self.cancel,
         )
-        .map_err(|error| match error {
-            ComputationError::Cancelled => PrepareError::Cancelled,
-            ComputationError::Area(error) => PrepareError::Message(error.to_string()),
-            ComputationError::Walk(error) => error,
-        })?;
+        .map_err(|Cancelled| PrepareError::Cancelled)?;
         Ok(Box::new(computation))
     }
 }
@@ -969,7 +962,7 @@ mod tests {
     /// then the inverted luma of every pixel).
     fn triangle_weights(rgba: &RgbaImage, width: u32, height: u32) -> Vec<Frac> {
         let resized = imageops::resize(rgba, width, height, imageops::FilterType::Triangle);
-        Monochrome::<Anchor<Direction>>::weights_from_image(&resized)
+        Monochrome::weights_from_image(&resized)
     }
 
     fn mean_abs_diff(a: &[Frac], b: &[Frac]) -> f64 {
@@ -1015,12 +1008,13 @@ mod tests {
         let default = computation_bytes(&settings, pixels).unwrap();
         assert!((4 * MIB..64 * MIB).contains(&default), "{default}");
 
-        // The worst case of the sliders does not fit in the wasm budget, so
-        // it is rejected there before anything is allocated.
+        // The worst case of the sliders: about 33.5 M segments of 16 bytes,
+        // plus the flag the computation keeps for each one. It is checked
+        // against the budget before anything is allocated.
         settings.nail_count = 4096;
         settings.min_nail_distance = 1;
         let worst = computation_bytes(&settings, pixels).unwrap();
-        assert!(worst > 640 * MIB, "{worst}");
+        assert!(worst > 512 * MIB, "{worst}");
 
         settings.min_nail_distance = 4096;
         assert_eq!(computation_bytes(&settings, pixels), None);

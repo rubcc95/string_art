@@ -6,31 +6,25 @@
 //! virtual call per step, while the search loop inside each step stays
 //! monomorphized.
 //!
-//! The core step is generic too: its color is the pipeline's index and its
-//! anchor carries the link type of the nails. Both are plain indices for the
-//! core (`Pipeline::Index: Into<usize>`, `Anchor::idx`, `Link: Into<usize>`),
-//! so each step leaves the computation as a [`Line`] of indices, `Copy` and no
-//! larger than the typed step. What the indices mean (the name of each link,
+//! A core step is already made of indices: the position of its layer and an
+//! anchor (`Anchor::nail`, `Anchor::link`). Each step leaves the computation
+//! as a [`Line`] of those indices, `Copy` and no larger than the core step. What the indices mean (the name of each link,
 //! the RGB of each color) is answered by a [`LineLegend`], built where the
 //! types are known.
 //!
 //! The executor only has to say whether a batch panicked ([`Poison`]); whether
 //! it needs `Send`/`Sync` on the work is checked by the core bound.
 
-use std::fmt::Display;
 use std::marker::PhantomData;
 
 use string_art::{
-    Board, Criterion, Decay, Monochrome, Walk,
-    computation::{ComputationExecutor, StepError},
+    Black, Board, Criterion, Decay, Monochrome, Walk,
+    computation::{ComputationExecutor, Step, StepError},
     geometry::{Rect, Segment},
-    nails::{self, Anchor},
+    nails::{Anchor, Link, NailShape},
 };
 
 use crate::exec::GpuiExec;
-
-/// The pipeline of a computation of the app, for nails linked by `L`.
-pub(crate) type Pipe<L> = Monochrome<Anchor<L>>;
 
 /// One thread of the work, with the types of its computation reduced to
 /// indices.
@@ -41,8 +35,7 @@ pub(crate) struct Line {
     /// Nail the thread starts from (`Anchor::idx`).
     #[allow(dead_code)] // Part of the result; read once it is exported.
     pub nail: u32,
-    /// Position of the color map (`Pipeline::Index`); see
-    /// [`LineLegend::color`].
+    /// Position of the layer; see [`LineLegend::color`].
     #[allow(dead_code)] // Part of the result; read once it is exported.
     pub color: u16,
     /// Link of the nail the thread leaves by (`Anchor::link`); see
@@ -53,20 +46,13 @@ pub(crate) struct Line {
 
 impl Line {
     /// Reduces a core step. Fails if an index does not fit; with the nails
-    /// and pipelines of the app (at most 4096 nails, two links, one color) it
-    /// cannot.
-    fn from_step<P, L>(step: string_art::computation::Step<P>) -> Result<Self, StepError>
-    where
-        P: string_art::computation::Pipeline<Anchor = Anchor<L>>,
-        L: Into<usize>,
-    {
-        let color: usize = step.color.into();
-        let link: usize = step.anchor.link.into();
+    /// and layers of the app (at most 4096 nails, one color) it cannot.
+    fn from_step(step: Step<Anchor>) -> Result<Self, StepError> {
         Ok(Self {
             segment: step.segment,
-            nail: u32::try_from(step.anchor.idx).map_err(|_| StepError)?,
-            color: u16::try_from(color).map_err(|_| StepError)?,
-            link: u8::try_from(link).map_err(|_| StepError)?,
+            nail: u32::try_from(step.anchor.nail).map_err(|_| StepError)?,
+            color: u16::try_from(step.layer).map_err(|_| StepError)?,
+            link: step.anchor.link.0,
         })
     }
 }
@@ -81,13 +67,13 @@ pub(crate) trait LineLegend: Send + Sync {
     #[allow(dead_code)] // Read once the result is exported.
     fn link(&self, link: u8) -> Option<String>;
 
-    /// RGB of the color map [`Line::color`]. `None` if there is no such map.
+    /// RGB of the layer [`Line::color`]. `None` if there is no such layer.
     #[allow(dead_code)] // Read once the result is exported.
     fn color(&self, color: u16) -> Option<[u8; 3]>;
 }
 
 /// The legend of a computation on nails `N`: the links come from the type,
-/// the colors from its color maps.
+/// the colors from its layers.
 pub(crate) struct NailLegend<N> {
     #[allow(dead_code)] // Read once the result is exported.
     colors: Vec<[u8; 3]>,
@@ -103,16 +89,9 @@ impl<N> NailLegend<N> {
     }
 }
 
-impl<N> LineLegend for NailLegend<N>
-where
-    N: nails::Builder,
-    N::Link: Display,
-{
+impl<N: NailShape> LineLegend for NailLegend<N> {
     fn link(&self, link: u8) -> Option<String> {
-        N::LINKS
-            .into_iter()
-            .nth(usize::from(link))
-            .map(|link| link.to_string())
+        (link < N::LINKS).then(|| N::link_name(Link(link)).to_string())
     }
 
     fn color(&self, color: u16) -> Option<[u8; 3]> {
@@ -137,7 +116,7 @@ impl Poison for GpuiExec {
 ///
 /// `Send` because the driver moves it to a background task.
 pub(crate) trait Computation: Send {
-    /// Computes the next line. `None` once the pipeline is over.
+    /// Computes the next line. `None` once the schedule is over.
     fn step(&mut self) -> Option<Result<Line, StepError>>;
 
     /// Lines left.
@@ -151,15 +130,14 @@ pub(crate) trait Computation: Send {
 
     fn set_decay(&mut self, decay: Decay);
 
-    /// Number of lines the pipeline yields from now on.
+    /// Number of lines the schedule yields from now on.
     fn set_threads(&mut self, threads: u32);
 }
 
-impl<B, L, X, C, W> Computation for string_art::Computation<B, Pipe<L>, X, C, W>
+impl<B, W, C, X> Computation for string_art::Computation<B, W, C, Monochrome, X, Black>
 where
-    L: Clone + Default + Into<usize>,
-    B: Board<Anchor = Anchor<L>>,
-    X: ComputationExecutor<B, Pipe<L>, C, W> + Poison,
+    B: Board<Anchor = Anchor>,
+    X: ComputationExecutor<B, W, C> + Poison,
     W: Walk,
     C: Criterion,
     Self: Send,
@@ -169,15 +147,15 @@ where
     }
 
     fn len(&self) -> usize {
-        ExactSizeIterator::len(self)
+        self.remaining().unwrap_or(0)
     }
 
     fn rect(&self) -> Rect<usize> {
-        *string_art::Computation::rect(self)
+        string_art::Computation::rect(self)
     }
 
     fn is_poisoned(&self) -> bool {
-        self.par().is_poisoned()
+        self.exec().is_poisoned()
     }
 
     fn set_decay(&mut self, decay: Decay) {
@@ -185,55 +163,43 @@ where
     }
 
     fn set_threads(&mut self, threads: u32) {
-        self.pipeline_mut().set_threads(threads);
+        self.schedule_mut().set_threads(threads);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use string_art::computation::Step;
     use string_art::geometry::Point;
-    use string_art::nails::{self, Builder, circular::Direction};
+    use string_art::nails::{self, circular::Direction};
 
     fn segment() -> Segment<f32> {
         Segment::new(Point { x: 1., y: 2. }, Point { x: 3., y: 4. })
     }
 
-    /// The color index of a `Monochrome` step: its only item.
-    fn color<L: Clone + Default>() -> <Pipe<L> as Iterator>::Item {
-        Pipe::<L>::new(Anchor::default(), Vec::new(), 1)
-            .next()
-            .expect("one thread")
-    }
-
     #[test]
     fn a_circular_step_keeps_its_nail_link_and_color() {
-        let step: Step<Pipe<Direction>> = Step {
-            color: color::<Direction>(),
+        let step = Step {
+            layer: 0,
             anchor: Anchor {
-                idx: 4095,
-                link: Direction::COUNTER_CLOCK_WISE,
+                nail: 4095,
+                link: Direction::COUNTER_CLOCK_WISE.into(),
             },
             segment: segment(),
         };
         let line = Line::from_step(step).unwrap();
         assert_eq!(line.nail, 4095);
         assert_eq!(line.color, 0);
-        assert_eq!(
-            usize::from(line.link),
-            usize::from(Direction::COUNTER_CLOCK_WISE)
-        );
+        assert_eq!(Link(line.link), Link::from(Direction::COUNTER_CLOCK_WISE));
         assert_eq!(line.segment.end.y, 4.);
     }
 
     #[test]
     fn a_point_step_keeps_its_nail() {
-        type Link = <nails::Point as Builder>::Link;
-        let step: Step<Pipe<Link>> = Step {
-            color: color::<Link>(),
+        let step = Step {
+            layer: 0,
             anchor: Anchor {
-                idx: 7,
+                nail: 7,
                 link: Link::default(),
             },
             segment: segment(),
@@ -245,10 +211,10 @@ mod tests {
     #[test]
     fn the_legend_names_the_links_and_colors() {
         let circular = NailLegend::<nails::Circular>::new(vec![[0, 0, 0]]);
-        let clockwise = Direction::CLOCK_WISE;
+        let clockwise = Link::from(Direction::CLOCK_WISE);
         assert_eq!(
-            circular.link(usize::from(clockwise) as u8),
-            Some(clockwise.to_string())
+            circular.link(clockwise.0),
+            Some(Direction::CLOCK_WISE.to_string())
         );
         assert!(circular.link(1).is_some());
         assert_eq!(circular.link(2), None);
@@ -261,8 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_is_no_larger_than_a_typed_step() {
-        assert!(size_of::<Line>() <= size_of::<Step<Pipe<<nails::Point as Builder>::Link>>>());
-        assert!(size_of::<Line>() <= size_of::<Step<Pipe<Direction>>>());
+    fn a_line_is_no_larger_than_a_core_step() {
+        assert!(size_of::<Line>() <= size_of::<Step<Anchor>>());
     }
 }

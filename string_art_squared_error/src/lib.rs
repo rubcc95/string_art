@@ -11,8 +11,8 @@
 //! by a term that is zero for a pixel covered whole. Without anti-aliasing the
 //! correction folds away and the search only reads the table.
 
-use string_art_core::geometry::{Rect, Segment};
-use string_art_core::{Coverage, Criterion, Decay, Frac, Scalar, Walk, scalar_from_frac};
+use string_art_core::geometry::Rect;
+use string_art_core::{Coverage, Criterion, Decay, Frac, Scalar, scalar_from_frac};
 
 /// Reduction of the squared error: `Σ r² − f(r)²` along the line.
 ///
@@ -20,7 +20,7 @@ use string_art_core::{Coverage, Criterion, Decay, Frac, Scalar, Walk, scalar_fro
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SquaredError;
 
-/// State of [`SquaredError`] for one color map.
+/// State of [`SquaredError`] for one layer.
 #[derive(Clone, Debug)]
 pub struct ReductionScores {
     /// `r² − f(r)²` of every pixel, kept up to date.
@@ -28,8 +28,22 @@ pub struct ReductionScores {
     decay: Decay,
 }
 
+impl ReductionScores {
+    /// `Δ` of `pixel`, corrected for `coverage`.
+    #[inline(always)]
+    fn delta(&self, pixel: usize, weight: Frac, coverage: Coverage) -> Frac {
+        correct(self.reductions[pixel], self.decay, weight, coverage)
+    }
+
+    #[inline(always)]
+    fn update(&mut self, pixel: usize, weight: Frac) {
+        self.reductions[pixel] = reduction(self.decay, weight);
+    }
+}
+
 impl Criterion for SquaredError {
-    type Scores = ReductionScores;
+    type State = ReductionScores;
+    type Acc = Scalar;
     type Score = Scalar;
 
     fn init(&self, _rect: Rect<usize>, weights: &[Frac], decay: Decay) -> ReductionScores {
@@ -39,49 +53,26 @@ impl Criterion for SquaredError {
         }
     }
 
-    #[inline]
-    fn score<W: Walk>(
+    #[inline(always)]
+    fn add(
         &self,
-        walk: &W,
-        key: usize,
-        segment: &Segment<f32>,
-        width: f32,
-        weights: &[Frac],
         scores: &ReductionScores,
-    ) -> Scalar {
-        sum_reductions(
-            walk,
-            key,
-            segment,
-            width,
-            weights,
-            &scores.reductions,
-            scores.decay,
-        )
-        .0
+        total: &mut Scalar,
+        pixel: usize,
+        weight: Frac,
+        coverage: Coverage,
+    ) {
+        *total += scalar_from_frac(scores.delta(pixel, weight, coverage));
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    fn apply<W: Walk>(
-        &self,
-        walk: &W,
-        key: usize,
-        segment: &Segment<f32>,
-        width: f32,
-        weights: &mut [Frac],
-        scores: &mut ReductionScores,
-        decay: Decay,
-    ) {
-        apply_scores::<W>(
-            walk,
-            key,
-            segment,
-            width,
-            weights,
-            &mut scores.reductions,
-            decay,
-        );
+    #[inline(always)]
+    fn finish(&self, _: &ReductionScores, total: Scalar) -> Scalar {
+        total
+    }
+
+    #[inline(always)]
+    fn update(&self, scores: &mut ReductionScores, pixel: usize, weight: Frac) {
+        scores.update(pixel, weight);
     }
 }
 
@@ -122,17 +113,24 @@ impl SquaredErrorAlpha {
     }
 }
 
-/// State of [`SquaredErrorAlpha`] for one color map.
+/// State of [`SquaredErrorAlpha`] for one layer.
 #[derive(Clone, Debug)]
 pub struct AlphaScores {
-    reductions: Vec<Frac>,
-    decay: Decay,
+    scores: ReductionScores,
     /// `L^-α` for every length a line inside the rectangle can have.
     factors: Vec<f64>,
 }
 
+/// `Σ Δ` along a candidate and the number of pixels visited.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AlphaAcc {
+    total: Scalar,
+    len: u32,
+}
+
 impl Criterion for SquaredErrorAlpha {
-    type Scores = AlphaScores;
+    type State = AlphaScores;
+    type Acc = AlphaAcc;
     /// Bits of a non-negative, finite `f64`, which sort like the value.
     type Score = u64;
 
@@ -140,61 +138,38 @@ impl Criterion for SquaredErrorAlpha {
         // A line visits at most one pixel per step along its major axis.
         let max_len = rect.width.max(rect.height);
         AlphaScores {
-            reductions: reductions(weights, decay),
-            decay,
+            scores: SquaredError.init(rect, weights, decay),
             factors: (0..=max_len).map(|len| self.factor(len)).collect(),
         }
     }
 
-    #[inline]
-    fn score<W: Walk>(
+    #[inline(always)]
+    fn add(
         &self,
-        walk: &W,
-        key: usize,
-        segment: &Segment<f32>,
-        width: f32,
-        weights: &[Frac],
-        scores: &AlphaScores,
-    ) -> u64 {
-        let (total, len) = sum_reductions(
-            walk,
-            key,
-            segment,
-            width,
-            weights,
-            &scores.reductions,
-            scores.decay,
-        );
-        let factor = match scores.factors.get(len as usize) {
+        state: &AlphaScores,
+        acc: &mut AlphaAcc,
+        pixel: usize,
+        weight: Frac,
+        coverage: Coverage,
+    ) {
+        acc.total += scalar_from_frac(state.scores.delta(pixel, weight, coverage));
+        acc.len += 1;
+    }
+
+    #[inline(always)]
+    fn finish(&self, state: &AlphaScores, acc: AlphaAcc) -> u64 {
+        let factor = match state.factors.get(acc.len as usize) {
             Some(&factor) => factor,
-            None => self.factor(len as usize),
+            None => self.factor(acc.len as usize),
         };
         // `total < L · 2^32`, so the conversion is exact while the longest
         // line has fewer than 2^21 pixels.
-        (total.to_bits() as f64 * factor).to_bits()
+        (acc.total.to_bits() as f64 * factor).to_bits()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    fn apply<W: Walk>(
-        &self,
-        walk: &W,
-        key: usize,
-        segment: &Segment<f32>,
-        width: f32,
-        weights: &mut [Frac],
-        scores: &mut AlphaScores,
-        decay: Decay,
-    ) {
-        apply_scores::<W>(
-            walk,
-            key,
-            segment,
-            width,
-            weights,
-            &mut scores.reductions,
-            decay,
-        );
+    #[inline(always)]
+    fn update(&self, state: &mut AlphaScores, pixel: usize, weight: Frac) {
+        state.scores.update(pixel, weight);
     }
 }
 
@@ -228,46 +203,4 @@ fn reductions(weights: &[Frac], decay: Decay) -> Vec<Frac> {
         .iter()
         .map(|&weight| reduction(decay, weight))
         .collect()
-}
-
-/// `Σ Δ` along `segment` and the number of pixels visited. A pixel covered
-/// whole reads its `Δ` from the table; one covered in part corrects it.
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn sum_reductions<W: Walk>(
-    walk: &W,
-    key: usize,
-    segment: &Segment<f32>,
-    width: f32,
-    weights: &[Frac],
-    reductions: &[Frac],
-    decay: Decay,
-) -> (Scalar, u32) {
-    let mut total = Scalar::ZERO;
-    let mut len = 0u32;
-    walk.for_each(key, segment, width, |index, coverage| {
-        let delta = correct(reductions[index], decay, weights[index], coverage);
-        total += scalar_from_frac(delta);
-        len += 1;
-    });
-    (total, len)
-}
-
-/// Applies the chosen line and keeps the table of reductions in sync.
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn apply_scores<W: Walk>(
-    walk: &W,
-    key: usize,
-    segment: &Segment<f32>,
-    width: f32,
-    weights: &mut [Frac],
-    reductions: &mut [Frac],
-    decay: Decay,
-) {
-    walk.for_each(key, segment, width, |index, coverage| {
-        let weight = decay.apply(weights[index], coverage);
-        weights[index] = weight;
-        reductions[index] = reduction(decay, weight);
-    });
 }

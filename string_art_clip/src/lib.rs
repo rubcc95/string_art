@@ -1,6 +1,6 @@
 use string_art_core::geometry::{Rect, Segment};
-use string_art_core::raster::{Line, Raster};
-use string_art_core::{Coverage, Walk};
+use string_art_core::{Coverage, SegmentId, Walk};
+use string_art_raster::{Line, Raster};
 
 /// Walks segments on demand.
 ///
@@ -39,7 +39,7 @@ impl<R: Raster> Walk for Clip<R> {
     #[inline(always)]
     fn for_each(
         &self,
-        _key: usize,
+        _id: SegmentId,
         segment: &Segment<f32>,
         width: f32,
         visit: impl FnMut(usize, Coverage),

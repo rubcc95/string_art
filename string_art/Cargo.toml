@@ -18,11 +18,13 @@ exclude = [".vscode"]
 [dependencies]
 string_art_core = { workspace = true }
 string_art_color = { workspace = true }
+string_art_nails = { workspace = true }
 
 # Implementations, one feature each
 string_art_ellipse = { workspace = true, optional = true }
 string_art_nail_point = { workspace = true, optional = true }
 string_art_nail_circular = { workspace = true, optional = true }
+string_art_raster = { workspace = true, optional = true }
 string_art_clip = { workspace = true, optional = true }
 string_art_cached = { workspace = true, optional = true }
 string_art_mean = { workspace = true, optional = true }
@@ -37,8 +39,8 @@ string_art_threads = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 
 [features]
-cached = ["dep:string_art_cached"]
-clip = ["dep:string_art_clip"]
+cached = ["dep:string_art_cached", "dep:string_art_raster"]
+clip = ["dep:string_art_clip", "dep:string_art_raster"]
 default = [
     "image",
     "ellipse",
@@ -85,6 +87,11 @@ required-features = ["image", "serial", "threads"]
 name = "walk"
 harness = false
 required-features = ["clip", "cached", "squared-error"]
+
+[[bench]]
+name = "e2e"
+harness = false
+required-features = ["clip", "cached", "squared-error", "mean", "serial", "threads", "monochrome", "ellipse", "nail-circular"]
 
 [dev-dependencies]
 image = { workspace = true, features = ["jpeg", "png"] }

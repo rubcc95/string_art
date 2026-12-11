@@ -2,14 +2,10 @@
 //! naive search picks, and `Mean` must behave as before.
 #![cfg(all(feature = "clip", feature = "cached"))]
 
-use std::convert::Infallible;
-use string_art::Walk;
-use string_art::board::{Board, IntoBoard, SegmentRef};
-use string_art::computation::Pipeline;
 use string_art::criterion::{reduction, reduction_covered};
 use string_art::geometry::Rect;
-use string_art::nails::{Anchor, Circular, circular::Direction};
-use string_art::walk::{CacheTooLarge, Cached, Clip, Strip};
+use string_art::nails::{Anchor, Circular};
+use string_art::walk::{Cached, Clip, Strip};
 use string_art::*;
 
 /// Minimal single-threaded backend: one batch holds every candidate.
@@ -33,8 +29,8 @@ const NAILS: usize = 32;
 const MIN_DISTANCE: usize = 2;
 const STEPS: u32 = 60;
 
-type Pipe = Monochrome<Anchor<Direction>>;
-type TestBoard = <Ellipse<Circular> as IntoBoard>::Board;
+type TestBoard = Ellipse<Circular>;
+type TestComputation<C, W> = Computation<TestBoard, W, C, Monochrome, Serial, Black>;
 
 fn ellipse() -> Ellipse<Circular> {
     Ellipse::new(
@@ -58,24 +54,39 @@ fn weights() -> Vec<Frac> {
         .collect()
 }
 
-fn pipeline() -> Pipe {
-    Monochrome::new(Anchor::default(), weights(), STEPS)
-}
-
 fn rect() -> Rect<usize> {
     Rect::new(SIZE, SIZE)
 }
 
-fn clip() -> impl FnOnce(&TestBoard) -> Result<Clip, Infallible> {
-    |_| Ok(Clip::new(rect()))
+/// A monochrome computation on the test board, with the walker `walk` builds
+/// from it.
+fn computation<C: Criterion, W: Walk>(
+    criterion: C,
+    walk: impl FnOnce(&TestBoard) -> W,
+) -> TestComputation<C, W> {
+    let board = ellipse();
+    let walk = walk(&board);
+    Computation::new(
+        Serial,
+        board,
+        walk,
+        criterion,
+        Monochrome::layers(rect(), weights()).expect("invalid map"),
+        Monochrome::new(STEPS),
+        DECAYS[0],
+    )
 }
 
-fn cached() -> impl FnOnce(&TestBoard) -> Result<Cached, CacheTooLarge> {
-    |board| Cached::from_board(board, rect(), usize::MAX)
+fn clip(_: &TestBoard) -> Clip {
+    Clip::new(rect())
+}
+
+fn cached(board: &TestBoard) -> Cached {
+    Cached::from_segments(board.segments(), rect(), usize::MAX).expect("the cache should fit")
 }
 
 fn trace(
-    steps: impl Iterator<Item = Result<computation::Step<Pipe>, computation::StepError>>,
+    steps: impl Iterator<Item = Result<computation::Step<Anchor>, computation::StepError>>,
 ) -> Vec<(f32, f32, f32, f32)> {
     steps
         .map(|step| {
@@ -135,19 +146,20 @@ fn reduce_strip(
 /// weights for every candidate. Same tie rule as the computation.
 fn naive_best(
     board: &TestBoard,
-    anchor: &Anchor<Direction>,
+    is_used: impl Fn(SegmentId) -> bool,
+    anchor: &Anchor,
     weights: &[Frac],
     decay: Decay,
     alpha: Option<f64>,
     reduce: Reduce,
 ) -> Option<geometry::Segment<f32>> {
     let mut best: Option<(u64, usize, geometry::Segment<f32>)> = None;
-    for candidate in board.batch(anchor, 0) {
-        if candidate.segment().is_used() {
+    for candidate in board.neighbors(anchor, 0..board.degree(anchor)) {
+        if is_used(candidate.id) {
             continue;
         }
-        let segment = *candidate.segment().get_segment();
-        let (total, len) = reduce(board, &segment, candidate.index(), weights, decay);
+        let segment = *candidate.segment;
+        let (total, len) = reduce(board, &segment, candidate.id, weights, decay);
         let score = match alpha {
             None => total.to_bits(),
             Some(alpha) => {
@@ -161,9 +173,9 @@ fn naive_best(
         };
         if best
             .as_ref()
-            .is_none_or(|(s, i, _)| (score, candidate.index()) > (*s, *i))
+            .is_none_or(|(s, i, _)| (score, candidate.id) > (*s, *i))
         {
-            best = Some((score, candidate.index(), segment));
+            best = Some((score, candidate.id, segment));
         }
     }
     best.map(|(_, _, segment)| segment)
@@ -171,26 +183,22 @@ fn naive_best(
 
 /// Runs `computation` step by step, checking every step against the naive
 /// search. Halfway through it changes the decay.
-fn check_against_naive<X, W, C>(
-    mut computation: Computation<TestBoard, Pipe, X, C, W>,
+fn check_against_naive<W: Walk, C: Criterion>(
+    mut computation: TestComputation<C, W>,
     decays: [Decay; 2],
     alpha: Option<f64>,
     reduce: Reduce,
-) where
-    W: Walk,
-    C: Criterion,
-    X: computation::ComputationExecutor<TestBoard, Pipe, C, W>,
-{
+) {
     for step in 0..STEPS {
         if step == STEPS / 2 {
             computation.set_decay(decays[1]);
         }
         let decay = computation.decay();
-        let map = &computation.pipeline().color_maps()[0];
         let expected = naive_best(
             computation.board(),
-            &map.anchor,
-            &map.weights,
+            |id| computation.is_used(id),
+            computation.anchor(0),
+            computation.layers().weights(0),
             decay,
             alpha,
             reduce,
@@ -198,7 +206,7 @@ fn check_against_naive<X, W, C>(
         .expect("there should be a candidate");
         let got = computation
             .next()
-            .expect("the pipeline should not be over")
+            .expect("the schedule should not be over")
             .expect("step failed")
             .segment;
         assert_eq!(
@@ -221,123 +229,42 @@ const DECAYS: [Decay; 2] = [
 
 #[test]
 fn squared_error_matches_naive_search_clip() {
-    let computation = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        SquaredError,
-        clip(),
-    )
-    .expect("invalid map");
+    let computation = computation(SquaredError, clip);
     check_against_naive(computation, DECAYS, None, reduce_line);
 }
 
 #[test]
 fn squared_error_matches_naive_search_cached() {
-    let computation = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        SquaredError,
-        cached(),
-    )
-    .expect("invalid map");
+    let computation = computation(SquaredError, cached);
     check_against_naive(computation, DECAYS, None, reduce_line);
 }
 
 #[test]
 fn squared_error_alpha_matches_naive_search() {
     for alpha in [0.3, 1.0] {
-        let computation = Computation::new(
-            Serial,
-            pipeline(),
-            ellipse(),
-            rect(),
-            DECAYS[0],
-            SquaredErrorAlpha::new(alpha),
-            cached(),
-        )
-        .expect("invalid map");
+        let computation = computation(SquaredErrorAlpha::new(alpha), cached);
         check_against_naive(computation, DECAYS, Some(alpha), reduce_line);
     }
 }
 
 #[test]
 fn alpha_zero_picks_like_squared_error() {
-    let plain = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        SquaredError,
-        clip(),
-    )
-    .expect("invalid map");
-    let alpha = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        SquaredErrorAlpha::new(0.),
-        clip(),
-    )
-    .expect("invalid map");
+    let plain = computation(SquaredError, clip);
+    let alpha = computation(SquaredErrorAlpha::new(0.), clip);
     assert_eq!(trace(plain), trace(alpha));
 }
 
 #[test]
 fn explicit_mean_matches_default_constructor() {
-    let default = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        Mean,
-        clip(),
-    )
-    .expect("invalid map");
-    let explicit = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        Mean,
-        clip(),
-    )
-    .expect("invalid map");
+    let default = computation(Mean, clip);
+    let explicit = computation(Mean, clip);
     assert_eq!(trace(default), trace(explicit));
 }
 
 #[test]
 fn squared_error_differs_from_mean() {
-    let mean = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        Mean,
-        clip(),
-    )
-    .expect("invalid map");
-    let squared = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        SquaredError,
-        clip(),
-    )
-    .expect("invalid map");
+    let mean = computation(Mean, clip);
+    let squared = computation(SquaredError, clip);
     assert_ne!(trace(mean), trace(squared));
 }
 
@@ -352,82 +279,38 @@ fn reduction_stays_in_range() {
     }
 }
 
-fn strip_clip() -> impl FnOnce(&TestBoard) -> Result<Clip<Strip>, Infallible> {
-    |_| Ok(Clip::with_raster(rect(), Strip::new(3.0)))
+fn strip_clip(_: &TestBoard) -> Clip<Strip> {
+    Clip::with_raster(rect(), Strip::new(3.0))
 }
 
-fn strip_cached() -> impl FnOnce(&TestBoard) -> Result<Cached<Strip>, CacheTooLarge> {
-    |board| Cached::from_board_with(Strip::new(3.0), board, rect(), usize::MAX)
+fn strip_cached(board: &TestBoard) -> Cached<Strip> {
+    Cached::from_segments_with(Strip::new(3.0), board.segments(), rect(), usize::MAX)
+        .expect("the cache should fit")
 }
 
 /// With anti-aliasing there is no table of reductions to keep: the criterion
 /// computes them from the weights, which the decay scales by the coverage.
 #[test]
 fn squared_error_matches_naive_search_with_a_strip() {
-    let clip = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        SquaredError,
-        strip_clip(),
-    )
-    .expect("invalid map");
+    let clip = computation(SquaredError, strip_clip);
     check_against_naive(clip, DECAYS, None, reduce_strip);
 
-    let cached = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        SquaredError,
-        strip_cached(),
-    )
-    .expect("invalid map");
+    let cached = computation(SquaredError, strip_cached);
     check_against_naive(cached, DECAYS, None, reduce_strip);
 }
 
 #[test]
 fn squared_error_alpha_matches_naive_search_with_a_strip() {
     for alpha in [0.3, 1.0] {
-        let computation = Computation::new(
-            Serial,
-            pipeline(),
-            ellipse(),
-            rect(),
-            DECAYS[0],
-            SquaredErrorAlpha::new(alpha),
-            strip_cached(),
-        )
-        .expect("invalid map");
+        let computation = computation(SquaredErrorAlpha::new(alpha), strip_cached);
         check_against_naive(computation, DECAYS, Some(alpha), reduce_strip);
     }
 }
 
 #[test]
 fn anti_aliased_mean_and_squared_error_run_and_differ() {
-    let mean = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        Mean,
-        strip_clip(),
-    )
-    .expect("invalid map");
-    let squared = Computation::new(
-        Serial,
-        pipeline(),
-        ellipse(),
-        rect(),
-        DECAYS[0],
-        SquaredError,
-        strip_clip(),
-    )
-    .expect("invalid map");
+    let mean = computation(Mean, strip_clip);
+    let squared = computation(SquaredError, strip_clip);
     assert_ne!(trace(mean), trace(squared));
 }
 

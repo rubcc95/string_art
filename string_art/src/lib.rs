@@ -18,13 +18,18 @@
 //! Both walkers take a [`walk::Raster`]: [`walk::Line`] or, to anti-alias a
 //! thread of any width, [`walk::Strip`].
 //!
+//! A computation puts together a [`Board`], a [`Walk`], a [`Criterion`], the
+//! [`Layers`] to draw and the [`Schedule`] that picks them; none of those
+//! traits knows about the others.
+//!
 //! `image` adds the conversions from images, and `serde` the serialization.
 #![forbid(unsafe_code)]
 
 pub use string_art_color as color;
 pub use string_art_core::{
-    Coverage, Criterion, Decay, Executor, Frac, Raster, Scalar, Walk, Work, board, computation,
-    coverage, geometry, raster, scalar_from_frac,
+    Candidate, Canvas, Coverage, Criterion, Decay, Executor, Frac, Layer, Layers, RectAreaError,
+    Scalar, Schedule, SegmentId, Sequence, Walk, Work, board, computation, coverage, geometry,
+    layer, scalar_from_frac, schedule,
 };
 #[cfg(feature = "ellipse")]
 pub use string_art_ellipse as ellipse;
@@ -33,21 +38,22 @@ pub use string_art_ellipse as ellipse;
 #[cfg(any(feature = "mean", feature = "squared-error"))]
 pub mod criterion {
     #[cfg(feature = "mean")]
-    pub use string_art_mean::Mean;
+    pub use string_art_mean::{Mean, MeanAcc};
     #[cfg(feature = "squared-error")]
     pub use string_art_squared_error::{
-        AlphaScores, ReductionScores, SquaredError, SquaredErrorAlpha, reduction, reduction_covered,
+        AlphaAcc, AlphaScores, ReductionScores, SquaredError, SquaredErrorAlpha, reduction,
+        reduction_covered,
     };
 }
 
 /// How the computation visits the pixels of a segment.
 ///
-/// Both walkers are generic over a [`Raster`](raster::Raster): [`Line`]
+/// Both walkers are generic over a [`Raster`]: [`Line`]
 /// (Bresenham, the default) or [`Strip`] (anti-aliased, for threads of any
 /// width).
 #[cfg(any(feature = "cached", feature = "clip"))]
 pub mod walk {
-    pub use string_art_core::raster::{Line, Raster, Strip};
+    pub use string_art_raster::{Line, Raster, Strip, StripHit};
 
     #[cfg(feature = "cached")]
     pub use string_art_cached::{CacheTooLarge, Cached};
@@ -57,7 +63,7 @@ pub mod walk {
 
 /// Nail shapes.
 pub mod nails {
-    pub use string_art_core::nails::{Anchor, Builder, Handle, Links};
+    pub use string_art_nails::{Anchor, Link, NailShape};
 
     #[cfg(feature = "nail-circular")]
     pub use string_art_nail_circular as circular;
@@ -78,18 +84,20 @@ pub use criterion::{SquaredError, SquaredErrorAlpha};
 #[cfg(feature = "ellipse")]
 pub use ellipse::Ellipse;
 #[cfg(feature = "monochrome")]
-pub use string_art_monochrome::Monochrome;
+pub use string_art_monochrome::{Black, Monochrome};
 #[cfg(feature = "multicolor")]
 pub use string_art_multicolor::rings::RingOptions;
 #[cfg(feature = "multicolor")]
 pub use string_art_multicolor::select::{SelectOptions, effective_color, select_palette};
 #[cfg(feature = "multicolor")]
-pub use string_art_multicolor::{Multicolor, Thread};
+pub use string_art_multicolor::{Multicolor, MulticolorSchedule, Thread};
 #[cfg(feature = "serial")]
 pub use string_art_serial::SerialExec;
 #[cfg(feature = "threads")]
 pub use string_art_threads::ThreadsExec;
 #[cfg(feature = "clip")]
 pub use walk::Clip;
+#[cfg(any(feature = "cached", feature = "clip"))]
+pub use walk::Raster;
 #[cfg(feature = "cached")]
 pub use walk::{CacheTooLarge, Cached};

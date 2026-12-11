@@ -1,0 +1,17 @@
+[package]
+name = "string_art_raster"
+description = "Rasters for string_art: how a segment becomes pixels, with or without anti-aliasing."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+string_art_core = { workspace = true }

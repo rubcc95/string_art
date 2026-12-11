@@ -1,89 +1,92 @@
-use derive_more::Deref;
+//! The candidate segments and how they chain.
 
-type Seg = crate::geometry::Segment<f32>;
+use std::ops::Range;
 
-pub trait IntoBoard {
-    type Board: Board;
+use crate::geometry::Segment;
 
-    fn into_board(self, cpus: usize) -> Self::Board;
+/// Identity of a segment of a [`Board`]: its position in `0..board.len()`.
+pub type SegmentId = usize;
+
+/// A segment that can be drawn from an anchor.
+#[derive(Clone, Copy, Debug)]
+pub struct Candidate<'a, A> {
+    pub id: SegmentId,
+    pub segment: &'a Segment<f32>,
+    /// Where the needle is once the segment is drawn.
+    pub anchor: A,
 }
 
+/// The segments a thread can follow and the anchors that chain them.
+///
+/// A board is immutable: which segments are already drawn is the
+/// computation's business, not the board's.
 pub trait Board {
-    type Anchor: Clone + Default;
+    /// Where the needle is between two segments.
+    type Anchor: Clone;
 
-    fn batch<'a>(
+    /// Number of segments. Their ids are `0..len()`.
+    fn len(&self) -> usize;
+
+    /// Whether the board has no segments.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The segment `id`.
+    ///
+    /// # Panics
+    /// If `id >= len()`.
+    fn segment(&self, id: SegmentId) -> &Segment<f32>;
+
+    /// Where the needle starts.
+    fn start(&self) -> Self::Anchor;
+
+    /// Number of candidates that leave `from`.
+    fn degree(&self, from: &Self::Anchor) -> usize;
+
+    /// The candidates `range` (a subrange of `0..degree(from)`) that leave
+    /// `from`. Every candidate is yielded by exactly one position.
+    fn neighbors<'a>(
         &'a self,
-        anchor: &'a Self::Anchor,
-        index: usize,
-    ) -> impl Iterator<Item: SegmentRef<Anchor = Self::Anchor>> + 'a;
+        from: &'a Self::Anchor,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = Candidate<'a, Self::Anchor>> + 'a;
 
-    fn get_segment(&self, idx: usize) -> Option<&Segment>;
-
-    fn get_segment_mut(&mut self, idx: usize) -> Option<&mut Segment>;
-
-    /// Every segment of the board, in index order: the `n`-th one is the one
-    /// [`Self::get_segment`] returns for `n`.
-    fn all_segments(&self) -> impl Iterator<Item = &Segment>;
-
-    /// Whether `point`, in the coordinates of the segments, is on the board.
-    fn is_inside(&self, point: crate::geometry::Point<f32>) -> bool;
-}
-
-impl<B> IntoBoard for B
-where
-    B: Board,
-{
-    type Board = Self;
-
-    #[inline]
-    fn into_board(self, _: usize) -> Self::Board {
-        self
+    /// Every segment, in id order.
+    fn segments(&self) -> impl ExactSizeIterator<Item = &Segment<f32>> + Clone {
+        (0..self.len()).map(move |id| self.segment(id))
     }
 }
 
-pub trait SegmentRef {
-    type Anchor;
+impl<B: Board + ?Sized> Board for &B {
+    type Anchor = B::Anchor;
 
-    fn segment(&self) -> &Segment;
-    fn index(&self) -> usize;
-    fn anchor(&self) -> Self::Anchor;
-}
-
-#[derive(Clone, Debug, Deref)]
-pub struct Segment {
-    #[deref]
-    segment: Seg,
-    is_used: bool,
-}
-
-impl From<Seg> for Segment {
     #[inline]
-    fn from(segment: Seg) -> Self {
-        Self::new(segment)
-    }
-}
-
-impl Segment {
-    #[inline]
-    pub fn new(segment: Seg) -> Self {
-        Self {
-            segment,
-            is_used: false,
-        }
+    fn len(&self) -> usize {
+        (**self).len()
     }
 
     #[inline]
-    pub fn get_segment(&self) -> &Seg {
-        &self.segment
-    }
-    #[inline]
-    pub fn is_used(&self) -> bool {
-        self.is_used
+    fn segment(&self, id: SegmentId) -> &Segment<f32> {
+        (**self).segment(id)
     }
 
     #[inline]
-    pub fn set_used(&mut self) {
-        debug_assert!(!self.is_used);
-        self.is_used = true;
+    fn start(&self) -> Self::Anchor {
+        (**self).start()
+    }
+
+    #[inline]
+    fn degree(&self, from: &Self::Anchor) -> usize {
+        (**self).degree(from)
+    }
+
+    #[inline]
+    fn neighbors<'a>(
+        &'a self,
+        from: &'a Self::Anchor,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = Candidate<'a, Self::Anchor>> + 'a {
+        (**self).neighbors(from, range)
     }
 }

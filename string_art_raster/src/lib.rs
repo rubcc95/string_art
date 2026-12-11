@@ -5,22 +5,28 @@
 //! A raster only does geometry: it yields the index and the [`Coverage`] of
 //! every pixel, and knows nothing of who reads them. [`Line`] yields the
 //! constant [`Coverage::FULL`].
+#![forbid(unsafe_code)]
 
-use crate::coverage::Coverage;
-use crate::geometry::{Rect, Segment};
-use crate::num::Frac;
+use string_art_core::geometry::{Rect, Segment};
+use string_art_core::{Coverage, Frac};
 
-/// Turns a segment into the pixels it covers.
+/// Turns a segment into the pixels it covers, in two halves:
 ///
-/// The pixels come either straight from the segment ([`Raster::for_each`]) or
-/// from a record kept earlier ([`Raster::hits`], read back with
-/// [`Raster::for_each_hit`]). The record is geometry, not coverage: the width
-/// of the thread may change between calls without rebuilding it.
+/// * where: [`Raster::hits`] yields a record of every pixel a thread as wide
+///   as the raster supports can cover. It is geometry, not coverage, so it can
+///   be kept and read back later with any width.
+/// * how much: [`Raster::shape`] works out, once per segment and width, what
+///   [`Raster::resolve`] needs to turn a hit into a pixel and its coverage.
 ///
-/// Both visits skip the pixels with no coverage.
+/// [`Raster::for_each`] and [`Raster::for_each_hit`] put both halves together,
+/// straight from the segment or from hits kept earlier. Both skip the pixels
+/// with no coverage.
 pub trait Raster: Copy {
-    /// What a cache keeps of every pixel.
+    /// What is kept of every pixel.
     type Hit: Copy;
+
+    /// What turns a hit into a coverage, for one segment and width.
+    type Shape: Copy;
 
     /// Upper bound of the hits of `segment`, to reserve memory.
     fn max_hits(&self, segment: &Segment<f32>) -> u32;
@@ -29,25 +35,49 @@ pub trait Raster: Copy {
     /// this raster supports can cover. Pixels out of `rect` are dropped.
     fn hits(&self, rect: &Rect<usize>, segment: &Segment<f32>, visit: impl FnMut(Self::Hit));
 
+    /// What [`Raster::resolve`] needs for `segment` drawn with a thread
+    /// `width` pixels wide.
+    fn shape(&self, segment: &Segment<f32>, width: f32) -> Self::Shape;
+
+    /// The flat index and the coverage of `hit`, or `None` if the thread does
+    /// not cover it.
+    fn resolve(shape: &Self::Shape, hit: Self::Hit) -> Option<(usize, Coverage)>;
+
     /// Visits the flat index and the coverage of every pixel of `segment`
     /// covered by a thread `width` pixels wide.
+    #[inline(always)]
     fn for_each(
         &self,
         rect: &Rect<usize>,
         segment: &Segment<f32>,
         width: f32,
-        visit: impl FnMut(usize, Coverage),
-    );
+        mut visit: impl FnMut(usize, Coverage),
+    ) {
+        let shape = self.shape(segment, width);
+        self.hits(rect, segment, |hit| {
+            if let Some((pixel, coverage)) = Self::resolve(&shape, hit) {
+                visit(pixel, coverage);
+            }
+        });
+    }
 
     /// Like [`Raster::for_each`], reading the `hits` that [`Raster::hits`]
     /// recorded for `segment`.
+    #[inline(always)]
     fn for_each_hit(
         &self,
         segment: &Segment<f32>,
         width: f32,
         hits: &[Self::Hit],
-        visit: impl FnMut(usize, Coverage),
-    );
+        mut visit: impl FnMut(usize, Coverage),
+    ) {
+        let shape = self.shape(segment, width);
+        for &hit in hits {
+            if let Some((pixel, coverage)) = Self::resolve(&shape, hit) {
+                visit(pixel, coverage);
+            }
+        }
+    }
 }
 
 /// The integer Bresenham line: the start is included, the end is excluded and
@@ -57,6 +87,7 @@ pub struct Line;
 
 impl Raster for Line {
     type Hit = u32;
+    type Shape = ();
 
     /// Number of pixels the Bresenham line would yield, before dropping the
     /// ones outside the image.
@@ -76,6 +107,15 @@ impl Raster for Line {
     }
 
     #[inline(always)]
+    fn shape(&self, _: &Segment<f32>, _: f32) {}
+
+    #[inline(always)]
+    fn resolve(_: &(), hit: u32) -> Option<(usize, Coverage)> {
+        Some((hit as usize, Coverage::FULL))
+    }
+
+    /// Straight from the Bresenham walk, without the round trip through a hit.
+    #[inline(always)]
     fn for_each(
         &self,
         rect: &Rect<usize>,
@@ -84,19 +124,6 @@ impl Raster for Line {
         mut visit: impl FnMut(usize, Coverage),
     ) {
         rect.for_each_pixel_index_in_segment(segment, |index| visit(index, Coverage::FULL));
-    }
-
-    #[inline(always)]
-    fn for_each_hit(
-        &self,
-        _: &Segment<f32>,
-        _: f32,
-        hits: &[u32],
-        mut visit: impl FnMut(usize, Coverage),
-    ) {
-        for &hit in hits {
-            visit(hit as usize, Coverage::FULL);
-        }
     }
 }
 
@@ -153,7 +180,7 @@ impl Strip {
 
     /// The per-candidate constants for a thread `width` pixels wide.
     #[inline]
-    fn shape(&self, segment: &Segment<f32>, width: f32) -> Shape {
+    fn shape_of(&self, segment: &Segment<f32>, width: f32) -> Shape {
         let footprint = Frame::of(segment).map_or(0.5, |frame| frame.footprint);
         let width = if width.is_nan() {
             0.0
@@ -212,7 +239,7 @@ impl std::fmt::Debug for StripHit {
 /// out once per candidate, in units of `2^-32` (one is `2^32`). The search
 /// loop does no float math per pixel.
 #[derive(Clone, Copy, Debug)]
-struct Shape {
+pub struct Shape {
     /// Coverage at distance zero if there were no plateau.
     a: i64,
     /// Fall of the coverage per unit of [`StripHit::dist`].
@@ -274,6 +301,7 @@ impl Frame {
 
 impl Raster for Strip {
     type Hit = StripHit;
+    type Shape = Shape;
 
     fn max_hits(&self, segment: &Segment<f32>) -> u32 {
         let Some(frame) = Frame::of(segment) else {
@@ -325,42 +353,20 @@ impl Raster for Strip {
     }
 
     #[inline(always)]
-    fn for_each(
-        &self,
-        rect: &Rect<usize>,
-        segment: &Segment<f32>,
-        width: f32,
-        mut visit: impl FnMut(usize, Coverage),
-    ) {
-        let shape = self.shape(segment, width);
-        self.hits(rect, segment, |hit| {
-            if let Some(coverage) = shape.coverage(hit) {
-                visit(hit.pixel(), coverage);
-            }
-        });
+    fn shape(&self, segment: &Segment<f32>, width: f32) -> Shape {
+        self.shape_of(segment, width)
     }
 
     #[inline(always)]
-    fn for_each_hit(
-        &self,
-        segment: &Segment<f32>,
-        width: f32,
-        hits: &[StripHit],
-        mut visit: impl FnMut(usize, Coverage),
-    ) {
-        let shape = self.shape(segment, width);
-        for &hit in hits {
-            if let Some(coverage) = shape.coverage(hit) {
-                visit(hit.pixel(), coverage);
-            }
-        }
+    fn resolve(shape: &Shape, hit: StripHit) -> Option<(usize, Coverage)> {
+        shape.coverage(hit).map(|coverage| (hit.pixel(), coverage))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::Point;
+    use string_art_core::geometry::Point;
 
     fn segment(x0: f32, y0: f32, x1: f32, y1: f32) -> Segment<f32> {
         Segment {

@@ -12,7 +12,6 @@ use string_art::color::Image;
 use string_art::geometry::Rect;
 use string_art::nails;
 use string_art::*;
-use string_art_multicolor::MulticolorPipeline;
 use string_art_multicolor::space::{LinearRgb, OkLab};
 use string_art_multicolor::weighting::Dithered;
 
@@ -46,10 +45,9 @@ fn main() {
         Thread::new([0.05, 0.05, 0.05], 0.9, width),
         Thread::new([0.95, 0.95, 0.95], 0.9, width),
     ];
-    let multicolor = MulticolorPipeline::from_image(
+    let multicolor = Multicolor::from_image(
         &image,
         palette.clone(),
-        nails::Anchor::default(),
         THREADS,
         OkLab,
         LinearRgb,
@@ -68,24 +66,24 @@ fn main() {
     let rect = Rect::new(SIZE as usize, SIZE as usize);
 
     let start = Instant::now();
+    let (layers, schedule) = multicolor.for_board(|p| board.is_inside(p), board.segments());
     let mut computation = Computation::new(
         SerialExec,
-        multicolor,
         board,
-        rect,
-        Decay::Percentage(Frac::from_num(0.5)),
+        Clip::new(rect),
         Mean,
-        |_| Ok::<_, std::convert::Infallible>(Clip::new(rect)),
-    )
-    .expect("the color maps do not match the area");
+        layers,
+        schedule,
+        Decay::Percentage(Frac::from_num(0.5)),
+    );
     let prepared = start.elapsed();
 
-    let pipeline = computation.pipeline();
+    let schedule = computation.schedule();
     println!("rings: {rings}, width: {width}, prepared in {prepared:?}");
-    println!("pixels per color: {:?}", pipeline.counts());
-    println!("threads per color: {:?}", pipeline.quotas());
-    println!("coverage: {:.3}", pipeline.coverage());
-    for (color, row) in pipeline.phase_quotas().iter().enumerate() {
+    println!("pixels per color: {:?}", schedule.counts());
+    println!("threads per color: {:?}", schedule.quotas());
+    println!("coverage: {:.3}", schedule.coverage());
+    for (color, row) in schedule.phase_quotas().iter().enumerate() {
         println!("  color {color}, threads per phase (outer first): {row:?}");
     }
 
@@ -98,7 +96,7 @@ fn main() {
     // The first threads end on top: paint from the last one.
     let mut canvas = vec![[1f32; 3]; (SIZE * SIZE) as usize];
     for step in steps.iter().rev() {
-        let thread = palette[usize::from(step.color)];
+        let thread = palette[step.layer];
         rect.for_each_pixel_index_in_segment(&step.segment, |i| {
             for (c, &t) in canvas[i].iter_mut().zip(&thread.color) {
                 *c += (t - *c) * thread.opacity * 0.6;
