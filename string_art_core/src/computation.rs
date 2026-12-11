@@ -97,7 +97,7 @@ mod search {
                 let mut acc = C::Acc::default();
                 self.walk
                     .for_each(candidate.id, candidate.segment, self.width, |pixel, coverage| {
-                        criterion.add(state, &mut acc, pixel, weights[pixel], coverage);
+                        criterion.add(state, &mut acc, weights, pixel, coverage);
                     });
                 let score = criterion.finish(state, acc);
 

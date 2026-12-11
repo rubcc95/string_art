@@ -29,6 +29,13 @@ impl Coverage {
         Self { uncovered }
     }
 
+    /// Whether the pixel is covered whole. A constant `true` for a raster
+    /// that does not anti-alias, so a branch on it folds away.
+    #[inline(always)]
+    pub fn is_full(self) -> bool {
+        self.uncovered == Frac::ZERO
+    }
+
     /// The part of the pixel left out.
     #[inline(always)]
     pub const fn uncovered(self) -> Frac {

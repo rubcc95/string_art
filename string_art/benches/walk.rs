@@ -147,7 +147,7 @@ fn score<W: Walk, C: Criterion>(
 ) -> C::Score {
     let mut acc = C::Acc::default();
     walk.for_each(key, segment, width, |pixel, coverage| {
-        criterion.add(state, &mut acc, pixel, weights[pixel], coverage);
+        criterion.add(state, &mut acc, weights, pixel, coverage);
     });
     criterion.finish(state, acc)
 }

@@ -29,10 +29,17 @@ pub struct ReductionScores {
 }
 
 impl ReductionScores {
-    /// `Δ` of `pixel`, corrected for `coverage`.
+    /// `Δ` of `pixel`, corrected for `coverage`. The weight is only read for a
+    /// pixel not covered whole: without anti-aliasing the search reads the
+    /// table alone, with a single bounds check.
     #[inline(always)]
-    fn delta(&self, pixel: usize, weight: Frac, coverage: Coverage) -> Frac {
-        correct(self.reductions[pixel], self.decay, weight, coverage)
+    fn delta(&self, weights: &[Frac], pixel: usize, coverage: Coverage) -> Frac {
+        let full = self.reductions[pixel];
+        if coverage.is_full() {
+            full
+        } else {
+            correct(full, self.decay, weights[pixel], coverage)
+        }
     }
 
     #[inline(always)]
@@ -58,11 +65,11 @@ impl Criterion for SquaredError {
         &self,
         scores: &ReductionScores,
         total: &mut Scalar,
+        weights: &[Frac],
         pixel: usize,
-        weight: Frac,
         coverage: Coverage,
     ) {
-        *total += scalar_from_frac(scores.delta(pixel, weight, coverage));
+        *total += scalar_from_frac(scores.delta(weights, pixel, coverage));
     }
 
     #[inline(always)]
@@ -148,11 +155,11 @@ impl Criterion for SquaredErrorAlpha {
         &self,
         state: &AlphaScores,
         acc: &mut AlphaAcc,
+        weights: &[Frac],
         pixel: usize,
-        weight: Frac,
         coverage: Coverage,
     ) {
-        acc.total += scalar_from_frac(state.scores.delta(pixel, weight, coverage));
+        acc.total += scalar_from_frac(state.scores.delta(weights, pixel, coverage));
         acc.len += 1;
     }
 
