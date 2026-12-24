@@ -7,7 +7,7 @@
 # Only applies to the wasm target: the native build is untouched.
 [target.wasm32-unknown-unknown]
 rustflags = [
-  "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals",
+  "-C", "target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128",
   "-C", "link-arg=--shared-memory",
   # The wasm32 maximum. Only address space is reserved; pages are committed as
   # the memory grows. `index.html` retries with less where 4 GiB is refused.

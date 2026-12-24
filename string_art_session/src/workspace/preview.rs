@@ -1,0 +1,97 @@
+//! The live preview of one computation.
+
+use crate::raster::{Canvas, Rgb};
+
+use super::run::Run;
+
+/// Colour of the thread.
+const THREAD: Rgb = [0.; 3];
+/// Colour of the board under the threads.
+const BOARD: Rgb = [1.; 3];
+
+/// Straight RGBA pixels, transparent outside the board.
+pub struct PreviewImage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+pub struct Preview {
+    /// Released once every line is drawn and none can come.
+    canvas: Option<Canvas>,
+    /// Thread width, in computation pixels.
+    thickness: f32,
+    /// Lines already drawn into the canvas.
+    drawn: usize,
+    /// Latest image of the canvas, until the window takes it.
+    image: Option<PreviewImage>,
+    /// Whether any image was made: the first one shows the empty board.
+    started: bool,
+}
+
+impl Preview {
+    pub(super) fn new(canvas: Canvas, thickness: f32) -> Self {
+        Self {
+            canvas: Some(canvas),
+            thickness,
+            drawn: 0,
+            image: None,
+            started: false,
+        }
+    }
+
+    /// The latest image, once: the window keeps the pixels from then on.
+    pub(super) fn take_image(&mut self) -> Option<PreviewImage> {
+        self.image.take()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_image(&self) -> bool {
+        self.image.is_some()
+    }
+
+    /// Whether more lines can come.
+    pub(super) fn is_live(&self) -> bool {
+        self.canvas.is_some()
+    }
+
+    /// Draws the lines published since the last call and builds a new image.
+    /// Returns whether the image changed.
+    pub(super) fn update(&mut self, run: &mut Run) -> bool {
+        let Some(canvas) = &mut self.canvas else {
+            return false;
+        };
+        if self.started && run.published() <= self.drawn {
+            return false;
+        }
+
+        let (drawn, thickness) = (self.drawn, self.thickness);
+        self.drawn = run.with_lines(|lines| {
+            for line in lines.get(drawn..).unwrap_or_default() {
+                canvas.draw_under(&line.segment, THREAD, thickness);
+            }
+            lines.len().max(drawn)
+        });
+        // Out of memory for the image: keep showing the previous one and try
+        // again on the next tick.
+        let Some(pixels) = canvas.to_rgba(BOARD) else {
+            return false;
+        };
+        let (width, height) = canvas.dimensions();
+        self.image = Some(PreviewImage {
+            width,
+            height,
+            pixels,
+        });
+        self.started = true;
+        true
+    }
+
+    /// Frees the canvas when the `published` lines are drawn and no more can
+    /// come.
+    pub(super) fn release_if_complete(&mut self, published: usize) {
+        if self.started && self.drawn >= published {
+            self.canvas = None;
+        }
+    }
+}

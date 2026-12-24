@@ -1,0 +1,4 @@
+# `cargo +nightly web`, from this directory, builds the web version. It always
+# has threads: see ../.cargo/web.toml for what they need.
+[alias]
+web = "build --target wasm32-unknown-unknown --config ../.cargo/web.toml"

@@ -22,7 +22,10 @@ members = [
     "string_art_threads",
     "string_art_rayon",
     "string_art_app",
+    "string_art_session",
 ]
+# Rune needs a newer Cargo than the rest: it is a workspace of its own.
+exclude = ["string_art_app_rune"]
 
 [workspace.package]
 version = "0.2.0-alpha.1"
@@ -70,3 +73,13 @@ thiserror = "^2.0"
 image = { version = "^0.25", default-features = false }
 serde = { version = "^1.0", features = ["derive"] }
 derive_more = { version = "^2.0", features = ["deref", "deref_mut", "from"] }
+
+# Maximum performance and minimum size without trading speed for size.
+# Keeps `release` fast for day-to-day builds and benchmarks.
+[profile.dist]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

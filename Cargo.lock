@@ -5270,6 +5270,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "string_art_session"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "core-foundation-sys",
+ "directories",
+ "icu_decimal",
+ "icu_locale_core",
+ "icu_plurals",
+ "image",
+ "js-sys",
+ "rtrb",
+ "rust-i18n",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "string_art",
+ "sys-locale",
+ "thiserror 2.0.21",
+ "uom",
+ "wasm-bindgen",
+ "wasm_thread",
+ "web-sys",
+ "web-time",
+ "windows-sys",
+]
+
+[[package]]
 name = "string_art_squared_error"
 version = "0.2.0-alpha.1"
 dependencies = [

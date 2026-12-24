@@ -4,17 +4,25 @@ name: Deploy web
 on:
   workflow_dispatch:
     inputs:
+      app:
+        description: "Frontend app to build"
+        type: choice
+        options:
+          - gpui
+          - rune
+        default: gpui
       threads:
-        description: "Multithreaded wasm (nightly). Adds the COOP/COEP service worker."
+        description: "Multithreaded wasm (nightly; rune always uses threads). Adds the COOP/COEP service worker."
         type: boolean
         default: true
       profile:
         description: "Cargo profile"
         type: choice
         options:
+          - dist
           - release
           - debug
-        default: release
+        default: dist
 
 permissions:
   contents: read
@@ -37,7 +45,7 @@ env:
 
 jobs:
   deploy:
-    name: Build and deploy
+    name: Build and deploy (${{ inputs.app || 'gpui' }})
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -47,9 +55,35 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Resolve build parameters
+        id: cfg
+        shell: bash
+        env:
+          APP: ${{ inputs.app || 'gpui' }}
+          THREADS: ${{ inputs.threads || 'true' }}
+          PROFILE: ${{ inputs.profile || 'dist' }}
+        run: |
+          set -euo pipefail
+          if [ "$APP" = "rune" ]; then
+            echo "workspace=string_art_app_rune" >> "$GITHUB_OUTPUT"
+            echo "lockfile=string_art_app_rune/Cargo.lock" >> "$GITHUB_OUTPUT"
+            echo "crate=string_art_app_rune" >> "$GITHUB_OUTPUT"
+            echo "web_dir=string_art_app_rune/web" >> "$GITHUB_OUTPUT"
+            echo "target_dir=string_art_app_rune/target" >> "$GITHUB_OUTPUT"
+            echo "threads=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "workspace=." >> "$GITHUB_OUTPUT"
+            echo "lockfile=Cargo.lock" >> "$GITHUB_OUTPUT"
+            echo "crate=string_art_app" >> "$GITHUB_OUTPUT"
+            echo "web_dir=string_art_app/web" >> "$GITHUB_OUTPUT"
+            echo "target_dir=target" >> "$GITHUB_OUTPUT"
+            echo "threads=${THREADS}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "profile=${PROFILE}" >> "$GITHUB_OUTPUT"
+
       - name: Install Rust
         run: |
-          if [ "${{ inputs.threads || 'true' }}" = "true" ]; then
+          if [ "${{ steps.cfg.outputs.threads }}" = "true" ]; then
             rustup toolchain install "$NIGHTLY_TOOLCHAIN" --profile minimal \
               --component rust-src --target wasm32-unknown-unknown
           else
@@ -61,64 +95,93 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: wasm-${{ inputs.threads || 'true' }}-${{ inputs.profile || 'release' }}
+          workspaces: ${{ steps.cfg.outputs.workspace }}
+          key: wasm-${{ inputs.app || 'gpui' }}-${{ steps.cfg.outputs.threads }}-${{ steps.cfg.outputs.profile }}
 
       - name: Read wasm-bindgen version
         id: wasm_bindgen
+        env:
+          LOCKFILE: ${{ steps.cfg.outputs.lockfile }}
         run: |
-          VERSION=$(awk '/^name = "wasm-bindgen"$/ { getline; sub(/^version = "/, ""); sub(/"$/, ""); print; exit }' Cargo.lock)
+          VERSION=$(awk '/^name = "wasm-bindgen"$/ { getline; sub(/^version = "/, ""); sub(/"$/, ""); print; exit }' "$LOCKFILE")
           echo "wasm-bindgen $VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      # Prebuilt binary from the official wasm-bindgen releases instead of
-      # compiling it with `cargo install` on every run.
+      # Prebuilt binaries instead of compiling from source on every run.
       - name: Install wasm-bindgen-cli
         uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@${{ steps.wasm_bindgen.outputs.version }}
 
+      - name: Install wasm-opt
+        if: steps.cfg.outputs.profile != 'debug'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-opt
+
       - name: Build wasm
         shell: bash
         env:
-          THREADS: ${{ inputs.threads || 'true' }}
-          PROFILE: ${{ inputs.profile || 'release' }}
+          APP: ${{ inputs.app || 'gpui' }}
+          THREADS: ${{ steps.cfg.outputs.threads }}
+          PROFILE: ${{ steps.cfg.outputs.profile }}
         run: |
           set -euo pipefail
-          flags=()
-          if [ "$PROFILE" = "release" ]; then
-            flags+=(--release)
+          flags=(--locked)
+          if [ "$PROFILE" != "debug" ]; then
+            flags+=(--profile "$PROFILE")
           fi
-          if [ "$THREADS" = "true" ]; then
-            cargo "+$NIGHTLY_TOOLCHAIN" web --locked "${flags[@]}"
+          if [ "$APP" = "rune" ]; then
+            (cd string_art_app_rune && cargo "+$NIGHTLY_TOOLCHAIN" web "${flags[@]}")
+          elif [ "$THREADS" = "true" ]; then
+            cargo "+$NIGHTLY_TOOLCHAIN" web "${flags[@]}"
           else
-            cargo web-serial --locked "${flags[@]}"
+            cargo web-serial "${flags[@]}"
           fi
 
-      - name: Run wasm-bindgen
+      - name: Package and optimize site
+        id: pkg
         shell: bash
         env:
-          PROFILE: ${{ inputs.profile || 'release' }}
+          CRATE: ${{ steps.cfg.outputs.crate }}
+          WEB_DIR: ${{ steps.cfg.outputs.web_dir }}
+          TARGET_DIR: ${{ steps.cfg.outputs.target_dir }}
+          THREADS: ${{ steps.cfg.outputs.threads }}
+          PROFILE: ${{ steps.cfg.outputs.profile }}
         run: |
           set -euo pipefail
-          wasm-bindgen \
-            --target web \
-            --out-dir string_art_app/web \
-            --out-name string_art_app \
-            "target/wasm32-unknown-unknown/${PROFILE}/string_art_app.wasm"
-
-      - name: Prepare site
-        shell: bash
-        env:
-          THREADS: ${{ inputs.threads || 'true' }}
-        run: |
-          set -euo pipefail
-          web=string_art_app/web
-          wasm="$web/string_art_app_bg.wasm"
-          size=$(stat -c %s "$wasm")
-          sed -i -E "s/(name=\"wasm-bytes\" content=\")[0-9]+(\")/\1${size}\2/" "$web/index.html"
           rm -rf site
           mkdir -p site
-          cp "$web/index.html" "$web/string_art_app.js" "$wasm" "$web"/*.d.ts site/
+
+          wasm-bindgen \
+            --target web \
+            --no-typescript \
+            --out-dir site \
+            --out-name "$CRATE" \
+            "${TARGET_DIR}/wasm32-unknown-unknown/${PROFILE}/${CRATE}.wasm"
+
+          wasm="site/${CRATE}_bg.wasm"
+          if [ "$PROFILE" != "debug" ]; then
+            opt_flags=(
+              -O3
+              --enable-bulk-memory
+              --enable-mutable-globals
+              --enable-sign-ext
+              --enable-nontrapping-float-to-int
+              --strip-debug
+              --strip-producers
+            )
+            if [ "$THREADS" = "true" ]; then
+              opt_flags+=(--enable-threads --enable-simd)
+            fi
+            wasm-opt "${opt_flags[@]}" "$wasm" -o "$wasm"
+          fi
+
+          cp "${WEB_DIR}/index.html" site/index.html
+          size=$(stat -c %s "$wasm")
+          sed -i -E "s/(name=\"wasm-bytes\" content=\")[0-9]+(\")/\1${size}\2/" site/index.html
+          echo "wasm_bytes=${size}" >> "$GITHUB_OUTPUT"
+
           if [ "$THREADS" = "true" ]; then
             cp .github/web/coi-serviceworker.js site/
             grep -q "coi-serviceworker.js" site/index.html ||
@@ -137,14 +200,17 @@ jobs:
       - name: Summary
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          WASM_BYTES: ${{ steps.pkg.outputs.wasm_bytes }}
         run: |
           {
             echo "### Web build published"
             echo ""
             echo "| Field | Value |"
             echo "| --- | --- |"
+            echo "| App | \`${{ inputs.app || 'gpui' }}\` |"
             echo "| URL | ${PAGE_URL} |"
-            echo "| Threads | \`${{ inputs.threads || 'true' }}\` |"
-            echo "| Profile | \`${{ inputs.profile || 'release' }}\` |"
+            echo "| Threads | \`${{ steps.cfg.outputs.threads }}\` |"
+            echo "| Profile | \`${{ steps.cfg.outputs.profile }}\` |"
+            echo "| Wasm size | \`${WASM_BYTES} bytes\` |"
             echo "| Commit | \`${GITHUB_SHA}\` |"
           } >> "$GITHUB_STEP_SUMMARY"

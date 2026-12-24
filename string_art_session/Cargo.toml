@@ -1,0 +1,61 @@
+[package]
+name = "string_art_session"
+description = "What the string_art application does, without its user interface."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# ICU4X 2.4 needs Rust 1.88.
+rust-version = "1.88"
+# Not publishable: wasm_thread is a git dependency.
+publish = false
+
+[dependencies]
+string_art = { workspace = true, features = ["cached", "squared-error"] }
+image = { workspace = true, features = [
+    "bmp",
+    "gif",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "tga",
+    "tiff",
+    "webp",
+] }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = "1"
+rust-i18n = "4"
+icu_decimal = "2"
+icu_locale_core = "2"
+icu_plurals = "2"
+web-time = "1.1"
+rtrb = "0.4.1"
+uom = { version = "0.38", default-features = false, features = ["f32", "si", "std"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+directories = "6"
+sys-locale = "0.3"
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+core-foundation-sys = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+sys-locale = { version = "0.3", features = ["js"] }
+wasm_thread = { git = "https://github.com/zed-industries/wasm_thread", rev = "0cf96c7708dfb97ccf3da50347e25edcf75d6937", features = ["es_modules"] }
+web-sys = { version = "0.3", features = ["console", "Storage", "Window"] }
+
+[dev-dependencies]
+serde_yaml = "0.9"

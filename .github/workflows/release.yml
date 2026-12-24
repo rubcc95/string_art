@@ -1,9 +1,26 @@
-# Native release builds for Windows, Linux and macOS.
+# Native optimized (profile=dist, LTO=fat) builds for GPUI and Rune apps.
 name: Release build
 
 on:
   workflow_dispatch:
     inputs:
+      app:
+        description: "Frontend app to build"
+        type: choice
+        options:
+          - both
+          - gpui
+          - rune
+        default: both
+      platform:
+        description: "Target platform"
+        type: choice
+        options:
+          - all
+          - linux
+          - windows
+          - macos
+        default: all
       tag:
         description: "GitHub release tag (empty = only workflow artifacts)"
         required: false
@@ -21,25 +38,97 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  prepare:
+    name: Prepare build matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Compute matrix
+        id: set-matrix
+        env:
+          APP: ${{ inputs.app || 'both' }}
+          PLATFORM: ${{ inputs.platform || 'all' }}
+        run: |
+          set -euo pipefail
+          matrix=$(jq -cn --arg app "$APP" --arg platform "$PLATFORM" '
+            [
+              {
+                name: "GPUI - Windows x86_64",
+                app: "gpui",
+                platform: "windows",
+                os: "windows-latest",
+                target: "x86_64-pc-windows-msvc",
+                workspace: ".",
+                binary: "string_art_app",
+                asset: "string_art-windows-x86_64.exe"
+              },
+              {
+                name: "GPUI - Linux x86_64",
+                app: "gpui",
+                platform: "linux",
+                os: "ubuntu-22.04",
+                target: "x86_64-unknown-linux-gnu",
+                workspace: ".",
+                binary: "string_art_app",
+                asset: "string_art-linux-x86_64.tar.gz"
+              },
+              {
+                name: "GPUI - macOS arm64",
+                app: "gpui",
+                platform: "macos",
+                os: "macos-latest",
+                target: "aarch64-apple-darwin",
+                workspace: ".",
+                binary: "string_art_app",
+                asset: "string_art-macos-aarch64.tar.gz"
+              },
+              {
+                name: "Rune - Windows x86_64",
+                app: "rune",
+                platform: "windows",
+                os: "windows-latest",
+                target: "x86_64-pc-windows-msvc",
+                workspace: "string_art_app_rune",
+                binary: "string_art_app_rune",
+                asset: "string_art_rune-windows-x86_64.exe"
+              },
+              {
+                name: "Rune - Linux x86_64",
+                app: "rune",
+                platform: "linux",
+                os: "ubuntu-22.04",
+                target: "x86_64-unknown-linux-gnu",
+                workspace: "string_art_app_rune",
+                binary: "string_art_app_rune",
+                asset: "string_art_rune-linux-x86_64.tar.gz"
+              },
+              {
+                name: "Rune - macOS arm64",
+                app: "rune",
+                platform: "macos",
+                os: "macos-latest",
+                target: "aarch64-apple-darwin",
+                workspace: "string_art_app_rune",
+                binary: "string_art_app_rune",
+                asset: "string_art_rune-macos-aarch64.tar.gz"
+              }
+            ]
+            | map(select(
+                ($app == "both" or .app == $app) and
+                ($platform == "all" or .platform == $platform)
+              ))
+            | { include: . }
+          ')
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.name }}
+    needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: Windows x86_64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset: string_art-windows-x86_64.exe
-          - name: Linux x86_64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            asset: string_art-linux-x86_64.tar.gz
-          - name: macOS arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            asset: string_art-macos-aarch64.tar.gz
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
 
     steps:
       - name: Checkout
@@ -55,7 +144,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev libxcb-composite0-dev \
-            libvulkan-dev libssl-dev libzstd-dev
+            libvulkan-dev libssl-dev libzstd-dev libdbus-1-dev
 
       - name: Install Rust
         run: |
@@ -65,33 +154,44 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          workspaces: ${{ matrix.workspace }}
+          key: ${{ matrix.app }}-${{ matrix.target }}-dist
 
-      - name: Build (release)
-        run: cargo build --release --locked --package string_art_app --target ${{ matrix.target }}
-
-      - name: Strip
-        if: runner.os == 'Linux'
-        run: strip "target/${{ matrix.target }}/release/string_art_app"
+      - name: Build (dist)
+        shell: bash
+        env:
+          APP: ${{ matrix.app }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [ "$APP" = "rune" ]; then
+            cargo build --profile dist --locked --manifest-path string_art_app_rune/Cargo.toml --target "$TARGET"
+          else
+            cargo build --profile dist --locked --package string_art_app --target "$TARGET"
+          fi
 
       - name: Package (Linux/macOS)
         if: runner.os != 'Windows'
         env:
           ASSET: ${{ matrix.asset }}
+          BINARY: ${{ matrix.binary }}
           TARGET: ${{ matrix.target }}
+          WORKSPACE: ${{ matrix.workspace }}
         run: |
           mkdir -p dist
-          tar -C "target/${TARGET}/release" -czf "dist/${ASSET}" string_art_app
+          tar -C "${WORKSPACE}/target/${TARGET}/dist" -czf "dist/${ASSET}" "${BINARY}"
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           ASSET: ${{ matrix.asset }}
+          BINARY: ${{ matrix.binary }}
           TARGET: ${{ matrix.target }}
+          WORKSPACE: ${{ matrix.workspace }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "target/$env:TARGET/release/string_art_app.exe" "dist/$env:ASSET"
+          Copy-Item "$env:WORKSPACE/target/$env:TARGET/dist/$env:BINARY.exe" "dist/$env:ASSET"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

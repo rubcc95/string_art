@@ -1,0 +1,249 @@
+//! Application state, and the window around the screens.
+
+use std::time::Duration;
+
+use rune::{Cx, El, Pixels, Tx, WakeKey, col, el, row};
+use rune_kit::{Kit, NumberFieldState, SheetState, Toast, ToastRegion, glyphs};
+use string_art_session::import::ImportedImage;
+use string_art_session::settings::SettingField;
+use string_art_session::{Pool, Workspace, guard, i18n};
+
+use crate::import::{self, DragHover, Import};
+use crate::theme::{self, Sidebar};
+use crate::{computation, settings, sidebar, t};
+
+/// Interval between two looks at the work of the other threads.
+const TICK: Duration = Duration::from_millis(40);
+/// Interval between two looks when nothing is running.
+const IDLE_TICK: Duration = Duration::from_secs(1);
+const WAKE: WakeKey = WakeKey::new(1);
+/// Seconds a toast stays.
+const TOAST_SECONDS: f64 = 5.;
+
+pub struct State {
+    kit: Kit,
+    pub pool: Pool,
+    pub images: Vec<ImageView>,
+    pub active: Option<usize>,
+    /// The image picker of narrow windows.
+    pub picker: SheetState,
+    pub import: Import,
+    /// Whether a file dialog is open. Avoids stacking several.
+    pub dialog_open: bool,
+    pub drag: Option<DragHover>,
+    toasts: Vec<ToastEntry>,
+    next_toast: u64,
+    fatal_reported: bool,
+}
+
+/// One imported image and what the window remembers about it.
+pub struct ImageView {
+    pub workspace: Workspace,
+    pub picture: Pixels,
+    /// What is being typed in each field, in the order of
+    /// [`SettingField::ALL`]. The value itself is in the workspace.
+    pub fields: [NumberFieldState; SettingField::ALL.len()],
+    pub advanced_open: bool,
+    /// The preview of each computation.
+    pub previews: Vec<Pixels>,
+}
+
+struct ToastEntry {
+    id: u64,
+    title: String,
+    description: String,
+    /// When it closes on its own.
+    due: Option<f64>,
+}
+
+pub fn init() -> State {
+    string_art_session::init();
+    rune::labels::set_locale(&i18n::locale());
+    State {
+        kit: theme::kit(),
+        pool: Pool::new(),
+        images: Vec::new(),
+        active: None,
+        picker: SheetState::new(),
+        import: Import::Idle,
+        dialog_open: false,
+        drag: None,
+        toasts: Vec::new(),
+        next_toast: 0,
+        fatal_reported: false,
+    }
+}
+
+/// Runs at the start of every frame, after every handler and when its own
+/// timer ends. Returns whether anything visible changed.
+pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = import::poll(s, now);
+
+    for (index, image) in s.images.iter_mut().enumerate() {
+        changed |= image.tick(s.active == Some(index));
+    }
+
+    let toasts = s.toasts.len();
+    s.toasts
+        .retain(|toast| toast.due.is_none_or(|due| now < due));
+    changed |= s.toasts.len() != toasts;
+
+    // A panic outside the work the session guards: some thread may be gone.
+    if !s.fatal_reported && guard::fatal() {
+        s.fatal_reported = true;
+        s.toast(
+            t!("app.fatal_error.title"),
+            t!("app.fatal_error.description"),
+            None,
+        );
+        changed = true;
+    }
+
+    let busy = s.import.is_busy() || s.images.iter().any(|image| image.workspace.needs_tick());
+    tx.wake_after_key(WAKE, if busy { TICK } else { IDLE_TICK });
+    changed
+}
+
+impl State {
+    pub fn add_image(&mut self, image: ImportedImage) {
+        self.active = Some(self.images.len());
+        self.images.push(ImageView::new(image, self.pool.clone()));
+    }
+
+    pub fn select_image(&mut self, index: usize) {
+        if index < self.images.len() {
+            self.active = Some(index);
+        }
+    }
+
+    pub fn import_failed(&mut self, message: String, now: f64) {
+        self.toast(t!("import.error.title"), message, Some(now + TOAST_SECONDS));
+    }
+
+    fn toast(&mut self, title: String, description: String, due: Option<f64>) {
+        self.next_toast += 1;
+        self.toasts.push(ToastEntry {
+            id: self.next_toast,
+            title,
+            description,
+            due,
+        });
+    }
+}
+
+impl ImageView {
+    fn new(image: ImportedImage, pool: Pool) -> Self {
+        let (width, height) = image.preview.dimensions();
+        let picture = Pixels::from_rgba(width, height, image.preview.as_raw().clone());
+        Self {
+            workspace: Workspace::new(image, pool),
+            picture,
+            fields: std::array::from_fn(|_| NumberFieldState::empty()),
+            advanced_open: false,
+            previews: Vec::new(),
+        }
+    }
+
+    pub fn tick(&mut self, shown: bool) -> bool {
+        let changed = self.workspace.tick(shown);
+        if let Some(index) = self.workspace.active()
+            && let Some(image) = self.workspace.take_preview(index)
+        {
+            if self.previews.len() <= index {
+                self.previews.resize_with(index + 1, Pixels::new);
+            }
+            self.previews[index].set(image.width, image.height, image.pixels);
+        }
+        changed
+    }
+}
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let k = &s.kit;
+    let width = cx.window_width();
+    let sidebar = Sidebar::for_width(width);
+    let mut overlays = Vec::new();
+
+    let mut content = row().key("content").w_full().grow(1.).min_h(0.);
+    let mut switcher = None;
+    match s
+        .active
+        .and_then(|index| Some((index, s.images.get(index)?)))
+    {
+        None => content = content.child(import::screen(s, k)),
+        Some((index, image)) => {
+            if sidebar == Sidebar::Hidden {
+                switcher = Some(sidebar::switcher(image, k));
+                sidebar::picker(s, k, cx, &mut overlays);
+            } else {
+                content = content.child(sidebar::sidebar(s, sidebar == Sidebar::Rail, k));
+            }
+            content = content.child(workspace(index, image, theme::split_settings(width), k));
+        }
+    }
+
+    let window = col()
+        .key("window")
+        .w_full()
+        .h_full()
+        .fill(k.c.page)
+        .child(title_bar(switcher, k, cx))
+        .child(content);
+
+    if let Some(hover) = &s.drag {
+        overlays.push(import::drag_overlay(hover, k));
+    }
+    if !s.toasts.is_empty() {
+        let region = s.toasts.iter().fold(ToastRegion::new(), |region, toast| {
+            region.toast(toast_card(toast, k))
+        });
+        overlays.push(region.build(k));
+    }
+    import::accept_drops(rune_kit::root(window, overlays))
+}
+
+/// The title bar moves the window, and leaves room for its controls.
+fn title_bar(trailing: Option<El>, k: &Kit, cx: &Cx<State>) -> El {
+    let insets = cx.chrome_insets();
+    row()
+        .key("title-bar")
+        .w_full()
+        .h(theme::TITLE_BAR_HEIGHT)
+        .items_center()
+        .gap(8.)
+        .fill(k.c.layer_01)
+        .border_sides([0., 0., 1., 0.], k.c.border_muted)
+        .window_drag()
+        .child(el().w(insets.leading.max(16.) - 8.))
+        .child(theme::title(t!("app.title"), k))
+        .child(el().grow(1.))
+        .children(trailing)
+        .child(el().w((insets.trailing + 8.).max(16.) - 8.))
+}
+
+fn toast_card(toast: &ToastEntry, k: &Kit) -> El {
+    let id = toast.id;
+    Toast::new(format!("toast-{id}"), toast.title.clone())
+        .description(toast.description.clone())
+        .icon(k, &glyphs::WARNING)
+        .role("alert")
+        .on_close(move |s: &mut State| s.toasts.retain(|toast| toast.id != id))
+        .build(k)
+}
+
+/// The tabs of one image and the screen they select.
+fn workspace(index: usize, image: &ImageView, split: bool, k: &Kit) -> El {
+    let mut main = col()
+        .key(format!("workspace-{index}"))
+        .grow(1.)
+        .min_w(0.)
+        .h_full()
+        .min_h(0.);
+    if !image.workspace.computations().is_empty() {
+        main = main.child(computation::tabs(index, image, k));
+    }
+    main.child(match image.workspace.active() {
+        None => settings::screen(index, image, split, k),
+        Some(computation) => computation::screen(index, computation, image, k),
+    })
+}
