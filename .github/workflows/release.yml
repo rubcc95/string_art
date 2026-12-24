@@ -1,4 +1,4 @@
-# Native optimized (profile=dist, LTO=fat) builds for GPUI and Rune apps.
+# Native builds for GPUI and Rune apps (default profile: dist with LTO=fat).
 name: Release build
 
 on:
@@ -21,6 +21,14 @@ on:
           - windows
           - macos
         default: all
+      profile:
+        description: "Cargo profile"
+        type: choice
+        options:
+          - dist
+          - release
+          - debug
+        default: dist
       tag:
         description: "GitHub release tag (empty = only workflow artifacts)"
         required: false
@@ -155,19 +163,24 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ matrix.workspace }}
-          key: ${{ matrix.app }}-${{ matrix.target }}-dist
+          key: ${{ matrix.app }}-${{ matrix.target }}-${{ inputs.profile || 'dist' }}
 
-      - name: Build (dist)
+      - name: Build (${{ inputs.profile || 'dist' }})
         shell: bash
         env:
           APP: ${{ matrix.app }}
           TARGET: ${{ matrix.target }}
+          PROFILE: ${{ inputs.profile || 'dist' }}
         run: |
           set -euo pipefail
+          flags=(--locked --target "$TARGET")
+          if [ "$PROFILE" != "debug" ]; then
+            flags+=(--profile "$PROFILE")
+          fi
           if [ "$APP" = "rune" ]; then
-            cargo build --profile dist --locked --manifest-path string_art_app_rune/Cargo.toml --target "$TARGET"
+            cargo build --manifest-path string_art_app_rune/Cargo.toml "${flags[@]}"
           else
-            cargo build --profile dist --locked --package string_art_app --target "$TARGET"
+            cargo build --package string_art_app "${flags[@]}"
           fi
 
       - name: Package (Linux/macOS)
@@ -177,9 +190,10 @@ jobs:
           BINARY: ${{ matrix.binary }}
           TARGET: ${{ matrix.target }}
           WORKSPACE: ${{ matrix.workspace }}
+          PROFILE: ${{ inputs.profile || 'dist' }}
         run: |
           mkdir -p dist
-          tar -C "${WORKSPACE}/target/${TARGET}/dist" -czf "dist/${ASSET}" "${BINARY}"
+          tar -C "${WORKSPACE}/target/${TARGET}/${PROFILE}" -czf "dist/${ASSET}" "${BINARY}"
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -189,9 +203,10 @@ jobs:
           BINARY: ${{ matrix.binary }}
           TARGET: ${{ matrix.target }}
           WORKSPACE: ${{ matrix.workspace }}
+          PROFILE: ${{ inputs.profile || 'dist' }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "$env:WORKSPACE/target/$env:TARGET/dist/$env:BINARY.exe" "dist/$env:ASSET"
+          Copy-Item "$env:WORKSPACE/target/$env:TARGET/$env:PROFILE/$env:BINARY.exe" "dist/$env:ASSET"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
