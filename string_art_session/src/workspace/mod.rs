@@ -141,6 +141,10 @@ impl Workspace {
         self.change(|settings| settings.criterion = criterion);
     }
 
+    pub fn set_units(&mut self, units: units::UnitSystem) {
+        self.settings.units = units;
+    }
+
     fn change(&mut self, change: impl FnOnce(&mut Settings)) {
         let before = self.settings;
         change(&mut self.settings);

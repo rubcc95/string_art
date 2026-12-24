@@ -19,8 +19,7 @@ pub mod workspace;
 pub use pool::{Pool, PoolExec};
 pub use workspace::Workspace;
 
-// Shared with the gpui application while both exist.
-rust_i18n::i18n!("../string_art_app/locales", fallback = "en");
+rust_i18n::i18n!("locales", fallback = "en");
 
 /// Reads the configuration and sets up the panic hook, the memory budget, the
 /// language and the units. Call it once, on the main thread, before anything

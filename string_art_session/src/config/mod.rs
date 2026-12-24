@@ -17,6 +17,8 @@ use web as platform;
 
 use std::fmt;
 
+use crate::units::UnitSystem;
+
 const CURRENT_VERSION: u32 = 1;
 
 /// Everything the application persists between runs.
@@ -27,6 +29,9 @@ pub struct Config {
     /// BCP 47 language tag. `None` asks for the system language.
     #[serde(default)]
     pub language: Option<String>,
+    /// Measurement system. `None` follows the locale / OS default.
+    #[serde(default)]
+    pub units: Option<UnitSystem>,
 }
 
 impl Default for Config {
@@ -34,6 +39,7 @@ impl Default for Config {
         Self {
             version: CURRENT_VERSION,
             language: None,
+            units: None,
         }
     }
 }

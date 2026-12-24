@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use rune::{Cx, El, Pixels, Tx, WakeKey, col, el, row};
 use rune_kit::{Kit, NumberFieldState, SheetState, Toast, ToastRegion, glyphs};
+use string_art_session::config::Config;
 use string_art_session::import::ImportedImage;
 use string_art_session::settings::SettingField;
 use string_art_session::{Pool, Workspace, guard, i18n};
@@ -22,6 +23,7 @@ const TOAST_SECONDS: f64 = 5.;
 
 pub struct State {
     kit: Kit,
+    pub config: Config,
     pub pool: Pool,
     pub images: Vec<ImageView>,
     pub active: Option<usize>,
@@ -57,10 +59,11 @@ struct ToastEntry {
 }
 
 pub fn init() -> State {
-    string_art_session::init();
+    let config = string_art_session::init();
     rune::labels::set_locale(&i18n::locale());
     State {
         kit: theme::kit(),
+        config,
         pool: Pool::new(),
         images: Vec::new(),
         active: None,

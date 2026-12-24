@@ -10,7 +10,7 @@
 //!    of the language tags when there is no time zone (and on native builds).
 //! 4. Metric.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use icu_locale_core::Locale;
 use icu_locale_core::extensions::unicode::key;
@@ -23,7 +23,8 @@ use uom::si::length::{centimeter, inch, millimeter};
 
 use crate::config::Config;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum UnitSystem {
     #[default]
     Metric,
@@ -183,31 +184,55 @@ fn resolve(tags: &[&str], os: Option<UnitSystem>, time_zone: Option<&str>) -> Un
         .unwrap_or_default()
 }
 
-static CURRENT: OnceLock<UnitSystem> = OnceLock::new();
+const METRIC_CODE: u8 = 0;
+const IMPERIAL_CODE: u8 = 1;
 
-/// Detects the unit system. It stays fixed for the rest of the run.
+static CURRENT: AtomicU8 = AtomicU8::new(METRIC_CODE);
+
+fn encode(system: UnitSystem) -> u8 {
+    match system {
+        UnitSystem::Metric => METRIC_CODE,
+        UnitSystem::Imperial => IMPERIAL_CODE,
+    }
+}
+
+fn decode(code: u8) -> UnitSystem {
+    match code {
+        IMPERIAL_CODE => UnitSystem::Imperial,
+        _ => UnitSystem::Metric,
+    }
+}
+
+/// Detects the unit system from configuration or environment.
 pub fn init(config: &Config) {
-    #[cfg(not(target_family = "wasm"))]
-    let override_tag = std::env::var("STRING_ART_LANG").ok();
-    #[cfg(target_family = "wasm")]
-    let override_tag: Option<String> = None;
-    let system_tag = sys_locale::get_locale();
+    let system = config.units.unwrap_or_else(|| {
+        #[cfg(not(target_family = "wasm"))]
+        let override_tag = std::env::var("STRING_ART_LANG").ok();
+        #[cfg(target_family = "wasm")]
+        let override_tag: Option<String> = None;
+        let system_tag = sys_locale::get_locale();
 
-    let tags: Vec<&str> = [&override_tag, &config.language, &system_tag]
-        .into_iter()
-        .filter_map(Option::as_deref)
-        .collect();
-    let system = resolve(
-        &tags,
-        platform::measurement(),
-        platform::time_zone().as_deref(),
-    );
-    let _ = CURRENT.set(system);
+        let tags: Vec<&str> = [&override_tag, &config.language, &system_tag]
+            .into_iter()
+            .filter_map(Option::as_deref)
+            .collect();
+        resolve(
+            &tags,
+            platform::measurement(),
+            platform::time_zone().as_deref(),
+        )
+    });
+    set_current(system);
+}
+
+/// Updates the active unit system at runtime.
+pub fn set_current(system: UnitSystem) {
+    CURRENT.store(encode(system), Ordering::Relaxed);
 }
 
 /// The unit system of the UI.
 pub fn current() -> UnitSystem {
-    CURRENT.get().copied().unwrap_or_default()
+    decode(CURRENT.load(Ordering::Relaxed))
 }
 
 /// Linux and other Unixes: the territory of the `LC_MEASUREMENT` category.
