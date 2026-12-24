@@ -1,17 +1,18 @@
-# Web build (wasm): always uploads a downloadable SPA artifact (with serve.py),
-# and optionally publishes to GitHub Pages when `deploy` is enabled.
+# Web build (wasm): always uploads downloadable SPA artifact(s) (with serve.py),
+# and optionally publishes a single app to GitHub Pages when `deploy` is enabled.
 name: Deploy web
 
 on:
   workflow_dispatch:
     inputs:
       app:
-        description: "Frontend app to build"
+        description: "Frontend app to build (deploy requires gpui or rune)"
         type: choice
         options:
+          - both
           - gpui
           - rune
-        default: gpui
+        default: both
       threads:
         description: "Multithreaded wasm (nightly; rune always uses threads). Adds the COOP/COEP service worker."
         type: boolean
@@ -25,7 +26,7 @@ on:
           - debug
         default: dist
       deploy:
-        description: "Publish to GitHub Pages (false = downloadable artifact only)"
+        description: "Publish to GitHub Pages (false = downloadable artifact only; requires single app)"
         type: boolean
         default: false
 
@@ -49,14 +50,37 @@ env:
   NIGHTLY_TOOLCHAIN: nightly-2026-11-19
 
 jobs:
-  build:
-    name: Build (${{ inputs.app || 'gpui' }})
+  prepare:
+    name: Prepare build matrix
     runs-on: ubuntu-latest
     outputs:
-      app: ${{ steps.cfg.outputs.app }}
-      threads: ${{ steps.cfg.outputs.threads }}
-      profile: ${{ steps.cfg.outputs.profile }}
-      wasm_bytes: ${{ steps.pkg.outputs.wasm_bytes }}
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Validate and compute matrix
+        id: set-matrix
+        env:
+          APP: ${{ inputs.app || 'both' }}
+          DEPLOY: ${{ inputs.deploy || false }}
+        run: |
+          set -euo pipefail
+          if [ "$DEPLOY" = "true" ] && [ "$APP" = "both" ]; then
+            echo "::error::deploy=true requires selecting a single app (gpui or rune), not both."
+            exit 1
+          fi
+          matrix=$(jq -cn --arg app "$APP" '
+            ["gpui", "rune"]
+            | map(select($app == "both" or . == $app))
+            | { app: . }
+          ')
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.app }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
 
     steps:
       - name: Checkout
@@ -66,7 +90,7 @@ jobs:
         id: cfg
         shell: bash
         env:
-          APP: ${{ inputs.app || 'gpui' }}
+          APP: ${{ matrix.app }}
           THREADS: ${{ inputs.threads || 'true' }}
           PROFILE: ${{ inputs.profile || 'dist' }}
         run: |
@@ -220,7 +244,7 @@ jobs:
           WASM_BYTES: ${{ steps.pkg.outputs.wasm_bytes }}
         run: |
           {
-            echo "### Web build"
+            echo "### Web build (${{ steps.cfg.outputs.app }})"
             echo ""
             echo "| Field | Value |"
             echo "| --- | --- |"
@@ -256,9 +280,8 @@ jobs:
             echo ""
             echo "| Field | Value |"
             echo "| --- | --- |"
-            echo "| App | \`${{ needs.build.outputs.app }}\` |"
+            echo "| App | \`${{ inputs.app }}\` |"
             echo "| URL | ${PAGE_URL} |"
-            echo "| Profile | \`${{ needs.build.outputs.profile }}\` |"
-            echo "| Wasm size | \`${{ needs.build.outputs.wasm_bytes }} bytes\` |"
+            echo "| Profile | \`${{ inputs.profile || 'dist' }}\` |"
             echo "| Commit | \`${GITHUB_SHA}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
