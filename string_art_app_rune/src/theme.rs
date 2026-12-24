@@ -25,6 +25,7 @@ pub fn kit() -> Kit {
     kit.c.bg_icon_button_contrast = accent;
     kit.c.submit_fg = Color::WHITE;
     kit.c.submit_icon = Color::WHITE;
+    kit.popover_escape = true;
     kit
 }
 

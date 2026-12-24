@@ -9,12 +9,13 @@ use rune_kit::{Kit, NumberFieldState, SheetState, Toast, ToastRegion, glyphs};
 use string_art_session::config::Config;
 use string_art_session::import::ImportedImage;
 use string_art_session::settings::SettingField;
+use string_art_session::units::{self, UnitSystem};
 use string_art_session::{Pool, Workspace, guard, i18n};
 
 use crate::ellipse::MaskKey;
 use crate::import::{self, DragHover, Import};
 use crate::theme::{self, Sidebar};
-use crate::{computation, settings, sidebar, t};
+use crate::{computation, prefs, settings, sidebar, t};
 
 /// Interval between two looks at the work of the other threads.
 const TICK: Duration = Duration::from_millis(40);
@@ -32,6 +33,8 @@ pub struct State {
     pub active: Option<usize>,
     /// The image picker of narrow windows.
     pub picker: SheetState,
+    /// Whether the language/units preferences popover is open.
+    pub prefs_open: bool,
     pub import: Import,
     /// Whether a file dialog is open. Avoids stacking several.
     pub dialog_open: bool,
@@ -76,6 +79,7 @@ pub fn init() -> State {
         images: Vec::new(),
         active: None,
         picker: SheetState::new(),
+        prefs_open: false,
         import: Import::Idle,
         dialog_open: false,
         drag: None,
@@ -128,6 +132,28 @@ impl State {
         }
         if index < self.images.len() {
             self.active = Some(index);
+        }
+    }
+
+    pub fn set_language(&mut self, tag: &str) {
+        i18n::set_locale(tag);
+        rune::labels::set_locale(tag);
+        self.config.language = Some(tag.to_owned());
+        let _ = self.config.save();
+        for image in &mut self.images {
+            image.commit_fields();
+            image.refresh_fields();
+        }
+    }
+
+    pub fn set_units(&mut self, system: UnitSystem) {
+        units::set_current(system);
+        self.config.units = Some(system);
+        let _ = self.config.save();
+        for image in &mut self.images {
+            image.commit_fields();
+            image.workspace.set_units(system);
+            image.refresh_fields();
         }
     }
 
@@ -235,12 +261,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
 
+    let prefs_button = prefs::button(s, k, &mut overlays);
     let window = col()
         .key("window")
         .w_full()
         .h_full()
         .fill(k.c.page)
-        .child(title_bar(switcher, k, cx))
+        .child(title_bar(switcher, prefs_button, k, cx))
         .child(content);
 
     if let Some(hover) = s.drag.as_ref().or(s.last_drag.as_ref()) {
@@ -256,7 +283,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 /// The title bar moves the window, and leaves room for its controls.
-fn title_bar(trailing: Option<El>, k: &Kit, cx: &Cx<State>) -> El {
+fn title_bar(switcher: Option<El>, prefs: El, k: &Kit, cx: &Cx<State>) -> El {
     let insets = cx.chrome_insets();
     row()
         .key("title-bar")
@@ -270,7 +297,8 @@ fn title_bar(trailing: Option<El>, k: &Kit, cx: &Cx<State>) -> El {
         .child(el().w(insets.leading.max(16.) - 8.))
         .child(theme::title(t!("app.title"), k))
         .child(el().grow(1.))
-        .children(trailing)
+        .children(switcher)
+        .child(prefs)
         .child(el().w((insets.trailing + 8.).max(16.) - 8.))
 }
 

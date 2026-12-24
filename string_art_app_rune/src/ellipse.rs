@@ -160,13 +160,7 @@ pub fn editor(image: usize, view: &ImageView) -> El {
 
 /// Darkens everything outside the ellipse and marks the nails, at the same
 /// positions `string_art::Ellipse` uses.
-fn mask(
-    shape: Shape,
-    image: Bounds,
-    ellipse: Bounds,
-    nails: usize,
-    nail_radius: f32,
-) -> Shape {
+fn mask(shape: Shape, image: Bounds, ellipse: Bounds, nails: usize, nail_radius: f32) -> Shape {
     if ellipse.is_empty() {
         return shape;
     }

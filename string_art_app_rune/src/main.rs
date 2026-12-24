@@ -11,6 +11,7 @@ mod app;
 mod computation;
 mod ellipse;
 mod import;
+mod prefs;
 #[cfg(any(test, feature = "tooling"))]
 mod scenes;
 mod settings;

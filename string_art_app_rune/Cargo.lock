@@ -888,7 +888,6 @@ dependencies = [
  "procwatch",
  "raw-window-handle",
  "rune-a11y",
- "rune-codecs",
  "rune-core",
  "rune-cpu-boot",
  "rune-dbus",
@@ -943,14 +942,6 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4645197ae2c75#fe9b5cfd5409a32d66958d3ecad4645197ae2c75"
 
 [[package]]
-name = "rune-codecs"
-version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4645197ae2c75#fe9b5cfd5409a32d66958d3ecad4645197ae2c75"
-dependencies = [
- "rune-deflate",
-]
-
-[[package]]
 name = "rune-core"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4645197ae2c75#fe9b5cfd5409a32d66958d3ecad4645197ae2c75"
@@ -1001,7 +992,6 @@ dependencies = [
  "bytemuck",
  "libc",
  "procwatch",
- "rune-codecs",
  "rune-core",
  "rune-el",
  "rune-gpu",
@@ -1101,7 +1091,6 @@ dependencies = [
  "procwatch",
  "raw-window-handle",
  "rune-a11y",
- "rune-codecs",
  "rune-core",
  "rune-cpu-boot",
  "rune-dbus",
@@ -1134,7 +1123,6 @@ source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4
 dependencies = [
  "js-sys",
  "procwatch",
- "rune-codecs",
  "rune-core",
  "rune-deflate",
  "rune-objc",
@@ -1493,7 +1481,6 @@ source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4
 dependencies = [
  "js-sys",
  "libc",
- "rune-codecs",
  "rune-core",
  "rune-image",
  "rune-json",
