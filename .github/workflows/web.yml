@@ -1,4 +1,5 @@
-# Web build (wasm) published to GitHub Pages through the Pages deployment API.
+# Web build (wasm): always uploads a downloadable SPA artifact (with serve.py),
+# and optionally publishes to GitHub Pages when `deploy` is enabled.
 name: Deploy web
 
 on:
@@ -23,6 +24,10 @@ on:
           - release
           - debug
         default: dist
+      deploy:
+        description: "Publish to GitHub Pages (false = downloadable artifact only)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,12 +49,14 @@ env:
   NIGHTLY_TOOLCHAIN: nightly-2026-11-19
 
 jobs:
-  deploy:
-    name: Build and deploy (${{ inputs.app || 'gpui' }})
+  build:
+    name: Build (${{ inputs.app || 'gpui' }})
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      app: ${{ steps.cfg.outputs.app }}
+      threads: ${{ steps.cfg.outputs.threads }}
+      profile: ${{ steps.cfg.outputs.profile }}
+      wasm_bytes: ${{ steps.pkg.outputs.wasm_bytes }}
 
     steps:
       - name: Checkout
@@ -64,6 +71,7 @@ jobs:
           PROFILE: ${{ inputs.profile || 'dist' }}
         run: |
           set -euo pipefail
+          echo "app=${APP}" >> "$GITHUB_OUTPUT"
           if [ "$APP" = "rune" ]; then
             echo "workspace=string_art_app_rune" >> "$GITHUB_OUTPUT"
             echo "lockfile=string_art_app_rune/Cargo.lock" >> "$GITHUB_OUTPUT"
@@ -96,7 +104,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ steps.cfg.outputs.workspace }}
-          key: wasm-${{ inputs.app || 'gpui' }}-${{ steps.cfg.outputs.threads }}-${{ steps.cfg.outputs.profile }}
+          key: wasm-${{ steps.cfg.outputs.app }}-${{ steps.cfg.outputs.threads }}-${{ steps.cfg.outputs.profile }}
 
       - name: Read wasm-bindgen version
         id: wasm_bindgen
@@ -122,7 +130,7 @@ jobs:
       - name: Build wasm
         shell: bash
         env:
-          APP: ${{ inputs.app || 'gpui' }}
+          APP: ${{ steps.cfg.outputs.app }}
           THREADS: ${{ steps.cfg.outputs.threads }}
           PROFILE: ${{ steps.cfg.outputs.profile }}
         run: |
@@ -150,7 +158,7 @@ jobs:
           PROFILE: ${{ steps.cfg.outputs.profile }}
         run: |
           set -euo pipefail
-          rm -rf site
+          rm -rf site site-local
           mkdir -p site
 
           wasm-bindgen \
@@ -182,35 +190,75 @@ jobs:
           sed -i -E "s/(name=\"wasm-bytes\" content=\")[0-9]+(\")/\1${size}\2/" site/index.html
           echo "wasm_bytes=${size}" >> "$GITHUB_OUTPUT"
 
+          # Local downloadable bundle (uses serve.py COOP/COEP headers, no service worker needed).
+          cp -r site site-local
+          cp "${WEB_DIR}/serve.py" site-local/
+
+          # GitHub Pages bundle (needs the COOP/COEP service worker for SharedArrayBuffer).
           if [ "$THREADS" = "true" ]; then
             cp .github/web/coi-serviceworker.js site/
             grep -q "coi-serviceworker.js" site/index.html ||
               sed -i 's#</head>#<script src="coi-serviceworker.js"></script>\n</head>#' site/index.html
           fi
 
+      - name: Upload downloadable SPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-${{ steps.cfg.outputs.app }}-${{ steps.cfg.outputs.profile }}
+          path: site-local
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload Pages artifact
+        if: inputs.deploy == true
         uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
+      - name: Build summary
+        env:
+          WASM_BYTES: ${{ steps.pkg.outputs.wasm_bytes }}
+        run: |
+          {
+            echo "### Web build"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| App | \`${{ steps.cfg.outputs.app }}\` |"
+            echo "| Threads | \`${{ steps.cfg.outputs.threads }}\` |"
+            echo "| Profile | \`${{ steps.cfg.outputs.profile }}\` |"
+            echo "| Wasm size | \`${WASM_BYTES} bytes\` |"
+            echo "| Artifact | \`web-${{ steps.cfg.outputs.app }}-${{ steps.cfg.outputs.profile }}\` |"
+            echo "| Deploy to Pages | \`${{ inputs.deploy || false }}\` |"
+            echo "| Commit | \`${GITHUB_SHA}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: inputs.deploy == true
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
 
-      - name: Summary
+      - name: Deploy summary
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
-          WASM_BYTES: ${{ steps.pkg.outputs.wasm_bytes }}
         run: |
           {
             echo "### Web build published"
             echo ""
             echo "| Field | Value |"
             echo "| --- | --- |"
-            echo "| App | \`${{ inputs.app || 'gpui' }}\` |"
+            echo "| App | \`${{ needs.build.outputs.app }}\` |"
             echo "| URL | ${PAGE_URL} |"
-            echo "| Threads | \`${{ steps.cfg.outputs.threads }}\` |"
-            echo "| Profile | \`${{ steps.cfg.outputs.profile }}\` |"
-            echo "| Wasm size | \`${WASM_BYTES} bytes\` |"
+            echo "| Profile | \`${{ needs.build.outputs.profile }}\` |"
+            echo "| Wasm size | \`${{ needs.build.outputs.wasm_bytes }} bytes\` |"
             echo "| Commit | \`${GITHUB_SHA}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
