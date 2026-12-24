@@ -29,6 +29,15 @@ const ARROW_FADE: f32 = 0.5;
 /// approximation of a quarter of an ellipse.
 const HANDLE: f32 = 0.552_284_8;
 
+/// Inputs that affect the rendered ellipse mask and nail markers.
+#[derive(Clone, Copy, PartialEq)]
+pub struct MaskKey {
+    pub picture: (u32, u32),
+    pub frame: EllipseFrame,
+    pub nails: usize,
+    pub nail_radius: f32,
+}
+
 /// Where the image and its ellipse are painted in an element of a given size.
 #[derive(Clone, Copy)]
 struct Placement {
@@ -63,6 +72,12 @@ pub fn editor(image: usize, view: &ImageView) -> El {
     let nails = settings.nail_count;
     // Relative to the ellipse, so it does not depend on the units.
     let nail_radius = (settings.nail_radius / settings.width).value;
+    let mask_rev = view.mask_rev(MaskKey {
+        picture,
+        frame: state.frame,
+        nails,
+        nail_radius,
+    });
 
     let send = move |s: &mut State, event: EllipsePointerEvent| {
         if let Some(view) = s.images.get_mut(image) {
@@ -120,22 +135,34 @@ pub fn editor(image: usize, view: &ImageView) -> El {
                 send(s, EllipsePointerEvent::Hover(None));
             }
         })
-        .child(layer().inert().key("mask").shape_with(move |[w, h], _| {
-            mask(
-                placement.image(w, h),
-                placement.ellipse(w, h),
-                nails,
-                nail_radius,
-            )
-        }))
+        .child(
+            layer()
+                .inert()
+                .key("mask")
+                .shape_with_rev(mask_rev, move |[w, h], _, shape| {
+                    mask(
+                        shape,
+                        placement.image(w, h),
+                        placement.ellipse(w, h),
+                        nails,
+                        nail_radius,
+                    )
+                }),
+        )
         .children(arrows)
 }
 
 /// Darkens everything outside the ellipse and marks the nails, at the same
 /// positions `string_art::Ellipse` uses.
-fn mask(image: Bounds, ellipse: Bounds, nails: usize, nail_radius: f32) -> Shape {
+fn mask(
+    shape: Shape,
+    image: Bounds,
+    ellipse: Bounds,
+    nails: usize,
+    nail_radius: f32,
+) -> Shape {
     if ellipse.is_empty() {
-        return Shape::new();
+        return shape;
     }
     let colors = theme::overlay();
     let (right, bottom) = (image.x + image.width, image.y + image.height);
@@ -145,7 +172,7 @@ fn mask(image: Bounds, ellipse: Bounds, nails: usize, nail_radius: f32) -> Shape
         .line_to([right, bottom])
         .line_to([image.x, bottom])
         .close();
-    let shape = Shape::new().fill_path_with(
+    let shape = shape.fill_path_with(
         &add_ellipse(outside, ellipse),
         FillRule::EvenOdd,
         colors.mask,

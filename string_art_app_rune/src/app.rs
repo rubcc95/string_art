@@ -1,5 +1,7 @@
 //! Application state, and the window around the screens.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use rune::{Cx, El, Pixels, Tx, WakeKey, col, el, row};
@@ -9,6 +11,7 @@ use string_art_session::import::ImportedImage;
 use string_art_session::settings::SettingField;
 use string_art_session::{Pool, Workspace, guard, i18n};
 
+use crate::ellipse::MaskKey;
 use crate::import::{self, DragHover, Import};
 use crate::theme::{self, Sidebar};
 use crate::{computation, settings, sidebar, t};
@@ -48,6 +51,10 @@ pub struct ImageView {
     pub advanced_open: bool,
     /// The preview of each computation.
     pub previews: Vec<Pixels>,
+    /// Cache key and revision for `ellipse::mask`, avoiding re-tessellation
+    /// during scroll and unrelated form edits.
+    mask_key: Cell<Option<MaskKey>>,
+    mask_rev: Rc<Cell<u64>>,
 }
 
 struct ToastEntry {
@@ -144,7 +151,17 @@ impl ImageView {
             fields: std::array::from_fn(|_| NumberFieldState::empty()),
             advanced_open: false,
             previews: Vec::new(),
+            mask_key: Cell::new(None),
+            mask_rev: Rc::new(Cell::new(0)),
         }
+    }
+
+    pub fn mask_rev(&self, key: MaskKey) -> Rc<Cell<u64>> {
+        if self.mask_key.get() != Some(key) {
+            self.mask_key.set(Some(key));
+            self.mask_rev.set(self.mask_rev.get().wrapping_add(1));
+        }
+        Rc::clone(&self.mask_rev)
     }
 
     pub fn tick(&mut self, shown: bool) -> bool {
