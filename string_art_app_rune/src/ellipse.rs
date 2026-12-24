@@ -89,11 +89,17 @@ pub fn editor(image: usize, view: &ImageView) -> El {
         .into_iter()
         .enumerate()
         .map(|(index, handle)| {
-            let shown = state.hover == Some(handle);
+            let opacity = if state.hover == Some(handle) {
+                1.
+            } else if !state.arrows_seen[index] {
+                0.35
+            } else {
+                0.
+            };
             layer()
                 .key(format!("arrow-{index}"))
                 .inert()
-                .opacity(if shown { 1. } else { 0. })
+                .opacity(opacity)
                 .opacity_motion(Curve::tween(ARROW_FADE, Easing::EASE_OUT))
                 .shape_with(move |[w, h], _| arrow(placement.ellipse(w, h), handle))
         });

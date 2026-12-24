@@ -69,6 +69,7 @@ fn state_dot(state: &ComputationState, k: &Kit) -> El {
 /// Shows a computation, or the settings.
 fn show(s: &mut State, image: usize, computation: Option<usize>) {
     if let Some(view) = s.images.get_mut(image) {
+        view.commit_fields();
         view.workspace.show(computation);
     }
 }

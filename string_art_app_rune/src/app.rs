@@ -36,6 +36,7 @@ pub struct State {
     /// Whether a file dialog is open. Avoids stacking several.
     pub dialog_open: bool,
     pub drag: Option<DragHover>,
+    pub last_drag: Option<DragHover>,
     toasts: Vec<ToastEntry>,
     next_toast: u64,
     fatal_reported: bool,
@@ -78,6 +79,7 @@ pub fn init() -> State {
         import: Import::Idle,
         dialog_open: false,
         drag: None,
+        last_drag: None,
         toasts: Vec::new(),
         next_toast: 0,
         fatal_reported: false,
@@ -121,6 +123,9 @@ impl State {
     }
 
     pub fn select_image(&mut self, index: usize) {
+        if let Some(current) = self.active.and_then(|i| self.images.get_mut(i)) {
+            current.commit_fields();
+        }
         if index < self.images.len() {
             self.active = Some(index);
         }
@@ -162,6 +167,34 @@ impl ImageView {
             self.mask_rev.set(self.mask_rev.get().wrapping_add(1));
         }
         Rc::clone(&self.mask_rev)
+    }
+
+    /// Flushes any in-progress numeric edit into the workspace before leaving
+    /// the settings form or starting a computation.
+    pub fn commit_fields(&mut self) {
+        let separator = i18n::decimal_separator_for(&i18n::locale());
+        for (slot, setting) in SettingField::ALL.into_iter().enumerate() {
+            if !self.fields[slot].is_focused() {
+                continue;
+            }
+            let raw = self.fields[slot].text().trim().replace(separator, ".");
+            if let Ok(value) = raw.parse::<f64>()
+                && value.is_finite()
+            {
+                self.workspace.set_field(setting, value);
+            }
+            let current = setting.value(self.workspace.settings());
+            self.fields[slot].set_value(Some(current));
+        }
+    }
+
+    /// Resets cached text buffers so every field re-formats with the current
+    /// locale and unit system.
+    pub fn refresh_fields(&mut self) {
+        for (slot, setting) in SettingField::ALL.into_iter().enumerate() {
+            let current = setting.value(self.workspace.settings());
+            self.fields[slot].set_value(Some(current));
+        }
     }
 
     pub fn tick(&mut self, shown: bool) -> bool {
@@ -210,8 +243,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(title_bar(switcher, k, cx))
         .child(content);
 
-    if let Some(hover) = &s.drag {
-        overlays.push(import::drag_overlay(hover, k));
+    if let Some(hover) = s.drag.as_ref().or(s.last_drag.as_ref()) {
+        overlays.push(import::drag_overlay(hover, s.drag.is_some(), k));
     }
     if !s.toasts.is_empty() {
         let region = s.toasts.iter().fold(ToastRegion::new(), |region, toast| {

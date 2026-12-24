@@ -335,7 +335,12 @@ fn start(image: usize, view: &ImageView, k: &Kit) -> El {
         .control_size(ControlSize::ExtraLarge)
         .disabled(shortfall.is_some())
         .press_on_return(true)
-        .on_press(move |s: &mut State, _: &mut Tx| edit(s, image, Workspace::start))
+        .on_press(move |s: &mut State, _: &mut Tx| {
+            if let Some(view) = s.images.get_mut(image) {
+                view.commit_fields();
+                view.workspace.start();
+            }
+        })
         .build(k)
         .key("start")
         .w_full();

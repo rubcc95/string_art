@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
-use rune::{El, FileDialogOptions, FileHandle, Tx, col, el};
+use rune::{Curve, Easing, El, FileDialogOptions, FileHandle, Tx, col, el};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use string_art_session::Pool;
 use string_art_session::import::{
@@ -169,6 +169,9 @@ impl DragHover {
 pub fn accept_drops(root: El) -> El {
     root.on_drop_hover(|s: &mut State, over, tx| {
         s.drag = over.then(|| DragHover::of(tx.drag_paths(), s.import.is_busy()));
+        if let Some(hover) = &s.drag {
+            s.last_drag = Some(hover.clone());
+        }
     })
     .on_drop_file_handles(|s: &mut State, files, tx| {
         s.drag = None;
@@ -177,7 +180,7 @@ pub fn accept_drops(root: El) -> El {
 }
 
 /// Covers the window while files are dragged over it.
-pub fn drag_overlay(hover: &DragHover, k: &Kit) -> El {
+pub fn drag_overlay(hover: &DragHover, visible: bool, k: &Kit) -> El {
     let (colors, title, hint) = match hover {
         DragHover::Accepted { name } => (
             &k.c.info,
@@ -202,6 +205,8 @@ pub fn drag_overlay(hover: &DragHover, k: &Kit) -> El {
         .key("drag-overlay")
         .inert()
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .opacity(if visible { 1. } else { 0. })
+        .opacity_motion(Curve::tween(0.18, Easing::EASE_OUT))
         .center()
         .padding(32.)
         // Over the drop zone of the import screen, under the title bar.
