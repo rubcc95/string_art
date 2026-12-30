@@ -1,3 +1,8 @@
+/// The color of a pixel or a thread.
+///
+/// The channels are always gamma-encoded sRGB, the usual encoding of image
+/// files and color pickers: `0..=255` as `u8`, `0.0..=1.0` as `f32`. Nothing
+/// checks it, so a color in linear light has to be encoded first.
 pub trait Color {
     type Unit;
 

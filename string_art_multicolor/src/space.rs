@@ -102,7 +102,8 @@ impl Channel for f32 {
     }
 }
 
-/// A color as gamma-encoded sRGB in `[0, 1]`.
+/// The channels of `color` scaled to `[0, 1]`. Only the scale changes: they
+/// are gamma-encoded sRGB because every [`Color`](string_art_color::Color) is.
 #[inline]
 pub fn srgb_of<C: string_art_color::Color<Unit: Channel>>(color: &C) -> Coords {
     Coords([

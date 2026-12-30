@@ -39,7 +39,7 @@ fn main() {
     let width: f32 = args.get(1).map_or(1., |a| a.parse().expect("WIDTH"));
     let out = args.get(2).map_or("multicolor_rings.png", String::as_str);
 
-    let image: Image = test_image().into();
+    let image: Image<_> = test_image().into();
     let palette = vec![
         Thread::new([0.8f32, 0.1, 0.1], 0.8, width),
         Thread::new([0.05, 0.05, 0.05], 0.9, width),

@@ -324,6 +324,36 @@ mod tests {
         }
     }
 
+    /// Keeping an 8-bit image as it is or scaling it to floats beforehand is
+    /// the same.
+    #[test]
+    fn eight_bit_images_match_their_floats() {
+        let source = image::RgbImage::from_fn(SIDE as u32, SIDE as u32, |x, y| {
+            image::Rgb([(x * 5) as u8, (y * 5) as u8, (x * y) as u8])
+        });
+        let floats = source
+            .pixels()
+            .map(|p| p.0.map(|v| f32::from(v) / 255.))
+            .collect();
+        let floats = Image(unsafe { Grid::from_raw(floats, Rect::new(SIDE, SIDE)) });
+        let bytes = Image::from(source);
+
+        let (a, b) = (
+            dither(&bytes, &PALETTE, &OkLab, &LinearRgb).unwrap(),
+            dither(&floats, &PALETTE, &OkLab, &LinearRgb).unwrap(),
+        );
+        assert_eq!(a.counts, b.counts);
+        assert_eq!(a.ditherer.indices(), b.ditherer.indices());
+        assert_eq!(
+            weight_maps(&bytes, &PALETTE, &a.ditherer, &Dithered),
+            weight_maps(&floats, &PALETTE, &b.ditherer, &Dithered),
+        );
+        assert_eq!(
+            weight_maps(&bytes, &PALETTE, &a.ditherer, &Soft::lab(0.1)),
+            weight_maps(&floats, &PALETTE, &b.ditherer, &Soft::lab(0.1)),
+        );
+    }
+
     #[test]
     fn mix_reaches_both_ends() {
         let image = image();

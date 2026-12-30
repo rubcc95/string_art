@@ -158,6 +158,9 @@
   and `PixelWalk::for_each_pixel` (for updating the chosen line).
 
 ### Changed
+- `Image::from` an 8-bit `DynamicImage`, `RgbImage` or `RgbaImage` gives an
+  `Image<[u8; 3]>` instead of floats: a quarter of the memory, same results.
+  `Image` alone still means floats, so annotate it as `Image<_>`.
 - `Walk` only hands out pixels: its single method, `for_each`, visits the
   index and the coverage of every pixel of a segment. `accumulate`, `sum`,
   `sum_by`, `apply_decay`, `for_each_pixel` and `ANTIALIASED` are gone; what
