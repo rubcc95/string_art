@@ -11,46 +11,58 @@
 //! Every ring is covered to the same fraction `α`, and in each one what shows
 //! of every color follows the dithering. Solved from the center outwards in
 //! closed form for a given `α`; `α` is then searched so that the threads add
-//! up to the total, and every color is finally scaled back to its own total.
+//! up to the total. How many threads each color gets comes out of the model.
 
 use crate::quota::quotas;
-
-/// Opacities are clamped to this: a fully transparent thread would need
-/// infinitely many threads to show.
-const MIN_OPACITY: f64 = 0.01;
-/// Precision of the shares handed to [`quotas`].
-const SCALE: f64 = 1e12;
 
 /// Input per color for [`allocate`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ColorInput<'a> {
     /// Pixels of this color in each ring (from the dithering).
     pub ring_counts: &'a [u64],
-    /// Total threads of this color.
-    pub total: u32,
-    /// Width of the thread, in pixels.
+    /// Width of the thread, in pixels. Positive.
     pub width: f32,
-    /// Opacity of the thread.
+    /// Opacity of the thread, in `(0, 1]`.
     pub opacity: f32,
+}
+
+impl ColorInput<'_> {
+    /// Pixels a thread of this color hides per pixel of length.
+    fn strength(&self) -> f64 {
+        f64::from(self.width) * f64::from(self.opacity)
+    }
+}
+
+/// Threads per color when all of them are drawn at once: each one needs its
+/// pixels divided by what one of its threads hides.
+pub(crate) fn split(colors: &[ColorInput<'_>], threads: u32) -> Vec<u32> {
+    // Relative to the first one: equal threads follow the pixels exactly.
+    let reference = colors.first().map_or(1., ColorInput::strength);
+    let shares: Vec<f64> = colors
+        .iter()
+        .map(|c| c.ring_counts.iter().sum::<u64>() as f64 * (reference / c.strength()))
+        .collect();
+    quotas(&shares, threads)
 }
 
 /// What [`allocate`] decides.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Allocation {
-    /// Threads of every color in every phase, as `[color][phase]`. Every row
-    /// sums to the total of its color.
+    /// Threads of every color in every phase, as `[color][phase]`. They add up
+    /// to all the threads.
     pub quotas: Vec<Vec<u32>>,
     /// Fraction of every ring the threads cover, `α`.
     pub coverage: f64,
 }
 
-/// Splits the threads of every color among the phases.
+/// Splits `total` threads among the colors and the phases.
 ///
-/// * `colors`: per-color counts, totals, widths and opacities.
+/// * `colors`: per-color counts, widths and opacities.
 /// * `ring_pixels`: pixels of each ring.
 /// * `lengths`: flat `n * n` matrix indexed as `lengths[phase * n + ring]`,
 ///   mean length in pixels of a segment of each phase in each ring (see
 ///   [`super::chord_lengths`]).
+/// * `total`: threads of all the colors.
 ///
 /// # Panics
 /// If the lengths of the arguments do not agree.
@@ -58,6 +70,7 @@ pub(crate) fn allocate(
     colors: &[ColorInput<'_>],
     ring_pixels: &[u64],
     lengths: &[f64],
+    total: u32,
 ) -> Allocation {
     let n = ring_pixels.len();
     assert_eq!(lengths.len(), n * n, "n * n matrix of lengths");
@@ -70,17 +83,9 @@ pub(crate) fn allocate(
         colors,
         ring_pixels,
         lengths,
-        widths: colors
-            .iter()
-            .map(|c| f64::from(c.width.max(f32::MIN_POSITIVE)))
-            .collect(),
-        opacities: colors
-            .iter()
-            .map(|c| f64::from(c.opacity).clamp(MIN_OPACITY, 1.))
-            .collect(),
     };
 
-    let target: f64 = colors.iter().map(|c| f64::from(c.total)).sum();
+    let target = f64::from(total);
     let mut coverage = 0.;
     let mut threads = vec![vec![0.; n]; colors.len()];
     if target > 0. {
@@ -98,36 +103,20 @@ pub(crate) fn allocate(
         threads = model.threads(coverage);
     }
 
-    let quotas = colors
-        .iter()
-        .enumerate()
-        .map(|(c, input)| {
-            let row = &threads[c];
-            let sum: f64 = row.iter().sum();
-            let shares: Vec<u64> = if sum > 0. {
-                row.iter().map(|&t| (t / sum * SCALE) as u64).collect()
-            } else {
-                // The model gives the color nothing (no segments reach its
-                // pixels): follow its pixels, or any phase with segments.
-                let fallback: Vec<u64> = (0..n)
-                    .map(|k| {
-                        if lengths[k * n + k] > 0. {
-                            input.ring_counts[k]
-                        } else {
-                            0
-                        }
-                    })
-                    .collect();
-                if fallback.iter().any(|&v| v > 0) {
-                    fallback
-                } else {
-                    (0..n)
-                        .map(|k| u64::from(lengths[k * n + k] > 0. || k == 0))
-                        .collect()
-                }
-            };
-            quotas(&shares, input.total)
-        })
+    let mut shares: Vec<f64> = threads.into_iter().flatten().collect();
+    if shares.iter().sum::<f64>() <= 0. {
+        // No segment reaches the pixels of any color: spread the threads over
+        // the phases that have segments.
+        shares = split(colors, total)
+            .into_iter()
+            .flat_map(|t| {
+                (0..n).map(move |k| f64::from(t) * f64::from(u8::from(lengths[k * n + k] > 0.)))
+            })
+            .collect();
+    }
+    let quotas = quotas(&shares, total)
+        .chunks(n)
+        .map(<[u32]>::to_vec)
         .collect();
     Allocation { quotas, coverage }
 }
@@ -136,8 +125,6 @@ struct Model<'a> {
     colors: &'a [ColorInput<'a>],
     ring_pixels: &'a [u64],
     lengths: &'a [f64],
-    widths: Vec<f64>,
-    opacities: Vec<f64>,
 }
 
 impl Model<'_> {
@@ -175,8 +162,7 @@ impl Model<'_> {
                 }
                 let mut layer = 0.;
                 for c in 0..num_colors {
-                    let per_thread = length * self.widths[c] / area;
-                    absorb[c] = threads[c][k] * per_thread * self.opacities[c];
+                    absorb[c] = threads[c][k] * length * self.colors[c].strength() / area;
                     layer += absorb[c];
                 }
                 if layer <= 0. {
@@ -211,9 +197,8 @@ impl Model<'_> {
                 continue;
             }
             for c in 0..num_colors {
-                let per_thread = own_length * self.widths[c] / area;
-                let absorbed = own * missing[c] / sum;
-                threads[c][j] = absorbed / (per_thread * self.opacities[c]);
+                let per_thread = own_length * self.colors[c].strength() / area;
+                threads[c][j] = own * missing[c] / sum / per_thread;
             }
         }
         threads
@@ -240,57 +225,51 @@ mod tests {
         out
     }
 
-    fn inputs<'a>(
-        pixels: &'a [Vec<u64>],
-        totals: &[u32],
-        width: f32,
-        opacity: f32,
-    ) -> Vec<ColorInput<'a>> {
+    fn inputs(pixels: &[Vec<u64>], width: f32, opacity: f32) -> Vec<ColorInput<'_>> {
         pixels
             .iter()
-            .zip(totals)
-            .map(|(ring_counts, &total)| ColorInput {
+            .map(|ring_counts| ColorInput {
                 ring_counts,
-                total,
                 width,
                 opacity,
             })
             .collect()
     }
 
-    fn run(pixels: &[Vec<u64>], totals: &[u32], width: f32, opacity: f32) -> Allocation {
-        run_on(pixels, totals, 1000, width, opacity)
-    }
-
     fn run_on(
         pixels: &[Vec<u64>],
-        totals: &[u32],
+        total: u32,
         ring_pixels: u64,
         width: f32,
         opacity: f32,
     ) -> Allocation {
         let n = pixels[0].len();
         allocate(
-            &inputs(pixels, totals, width, opacity),
+            &inputs(pixels, width, opacity),
             &vec![ring_pixels; n],
             &lengths(n),
+            total,
         )
     }
 
+    fn of_color(allocation: &Allocation, color: usize) -> u32 {
+        allocation.quotas[color].iter().sum()
+    }
+
     #[test]
-    fn rows_sum_to_the_totals() {
+    fn everything_sums_to_the_total() {
         let pixels = vec![vec![600, 300, 500, 100], vec![400, 700, 500, 900]];
-        let out = run(&pixels, &[700, 1300], 1., 1.);
-        assert_eq!(out.quotas[0].iter().sum::<u32>(), 700);
-        assert_eq!(out.quotas[1].iter().sum::<u32>(), 1300);
+        let out = run_on(&pixels, 2000, 1000, 1., 1.);
+        assert_eq!(of_color(&out, 0) + of_color(&out, 1), 2000);
         assert!(out.coverage > 0. && out.coverage < 1.);
     }
 
     #[test]
     fn a_center_color_only_draws_in_the_center() {
         let pixels = vec![vec![0, 0, 0, 1000], vec![1000, 1000, 1000, 0]];
-        let out = run(&pixels, &[100, 300], 1., 1.);
-        assert_eq!(out.quotas[0], [0, 0, 0, 100]);
+        let out = run_on(&pixels, 400, 1000, 1., 1.);
+        assert_eq!(out.quotas[0][..3], [0, 0, 0]);
+        assert!(out.quotas[0][3] > 0);
         assert_eq!(out.quotas[1][3], 0);
     }
 
@@ -300,7 +279,7 @@ mod tests {
     #[test]
     fn one_color_does_not_depend_on_hiding() {
         let pixels = vec![vec![20_000; 4]];
-        let split = |width: f32| run_on(&pixels, &[2000], 20_000, width, 1.).quotas;
+        let split = |width: f32| run_on(&pixels, 2000, 20_000, width, 1.).quotas;
         assert_eq!(split(0.1), split(1.));
     }
 
@@ -312,9 +291,9 @@ mod tests {
     fn hiding_moves_threads_outwards() {
         let pixels = vec![vec![10_000, 20_000], vec![10_000, 0]];
         let outer_share = |width: f32, opacity: f32| {
-            let out = run_on(&pixels, &[1500, 500], 20_000, width, opacity);
+            let out = run_on(&pixels, 2000, 20_000, width, opacity);
             assert!(out.coverage < 0.99, "{}", out.coverage);
-            f64::from(out.quotas[0][0]) / 1500.
+            f64::from(out.quotas[0][0]) / f64::from(of_color(&out, 0))
         };
         let thin = outer_share(0.1, 1.);
         let thick = outer_share(1., 1.);
@@ -324,38 +303,40 @@ mod tests {
     }
 
     #[test]
-    fn translucent_colors_need_more_threads_per_ring() {
-        // Two colors, same pixels everywhere: the translucent one must show
-        // as much, so the model asks it for more threads before rescaling.
-        let pixels = vec![vec![500, 500], vec![500, 500]];
-        let colors = vec![
-            ColorInput {
-                ring_counts: &pixels[0],
-                total: 0,
-                width: 1.,
-                opacity: 1.,
-            },
-            ColorInput {
-                ring_counts: &pixels[1],
-                total: 0,
-                width: 1.,
-                opacity: 0.5,
-            },
-        ];
-        let model = Model {
-            colors: &colors,
-            ring_pixels: &[1000, 1000],
-            lengths: &lengths(2),
-            widths: vec![1., 1.],
-            opacities: vec![1., 0.5],
-        };
-        let threads = model.threads(0.5);
-        assert!(threads[1][1] > 1.9 * threads[0][1], "{threads:?}");
+    fn weak_threads_get_more_of_the_total() {
+        let pixels = [vec![500, 500], vec![500, 500]];
+        for (width, opacity) in [(1., 0.5), (0.5, 1.)] {
+            let mut colors = inputs(&pixels, 1., 1.);
+            colors[1].width = width;
+            colors[1].opacity = opacity;
+            let out = allocate(&colors, &[1000, 1000], &lengths(2), 60);
+            assert_eq!([of_color(&out, 0), of_color(&out, 1)], [20, 40]);
+        }
+    }
+
+    /// With one ring the model and the plain split are the same thing.
+    #[test]
+    fn one_ring_agrees_with_the_split() {
+        let pixels = [vec![700], vec![200], vec![100]];
+        let mut colors = inputs(&pixels, 1., 1.);
+        colors[1].opacity = 0.3;
+        colors[2].width = 2.5;
+        let out = allocate(&colors, &[1000], &lengths(1), 500);
+        assert_eq!(out.quotas.concat(), split(&colors, 500));
+    }
+
+    #[test]
+    fn pixels_out_of_reach_still_use_the_threads() {
+        // All the pixels in ring 1, but only phase 0 has segments.
+        let pixels = [vec![0, 1000]];
+        let colors = inputs(&pixels, 1., 1.);
+        let out = allocate(&colors, &[1000, 1000], &[20., 0., 0., 0.], 50);
+        assert_eq!(out.quotas, [vec![50, 0]]);
     }
 
     #[test]
     fn no_threads_no_coverage() {
-        let out = run(&[vec![10, 10]], &[0], 1., 1.);
+        let out = run_on(&[vec![10, 10]], 0, 1000, 1., 1.);
         assert_eq!(out.quotas, [vec![0, 0]]);
         assert_eq!(out.coverage, 0.);
     }

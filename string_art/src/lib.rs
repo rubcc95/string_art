@@ -86,7 +86,7 @@ pub use ellipse::Ellipse;
 #[cfg(feature = "monochrome")]
 pub use string_art_monochrome::Monochrome;
 #[cfg(feature = "multicolor")]
-pub use string_art_multicolor::select::{SelectOptions, effective_color, select_palette};
+pub use string_art_multicolor::select::{SelectOptions, select_palette};
 #[cfg(feature = "multicolor")]
 pub use string_art_multicolor::{Multicolor, MulticolorSchedule, Plan, RingPlane, Thread};
 #[cfg(feature = "serial")]

@@ -6,7 +6,6 @@ use string_art_core::{ActiveLayer, Board, Frac, Plane, Schedule};
 
 use crate::dither::{self, Rings as DitherRings};
 use crate::interleave::Interleave;
-use crate::quota::quotas;
 use crate::rings::{self, ColorInput, OUTSIDE};
 use crate::space::Selection;
 use crate::thread::Thread;
@@ -51,6 +50,8 @@ impl Plane for RingPlane {
 
 struct PreparedLayer<C> {
     thread: Thread<C>,
+    /// [`Thread::opacity`], in `(0, 1]`.
+    opacity: f32,
     weights: Vec<Frac>,
     ring_counts: Vec<u64>,
     total_pixels: u64,
@@ -89,6 +90,10 @@ impl<C> Multicolor<C> {
     /// concentric equal-area rings (skipping the membrane solver and chord
     /// scan when `rings == 1`), and builds the energy planes.
     ///
+    /// Neither the dithering nor the weights look at the opacity or the
+    /// thickness of the threads: they decide how much of every color must
+    /// show, and [`Self::plan`] how many threads that takes.
+    ///
     /// # Panics
     /// If `rings` is not in `1..=254`.
     pub fn new<I, B, S, W>(
@@ -112,6 +117,16 @@ impl<C> Multicolor<C> {
         }
         if palette.len() > 256 {
             return Err(dither::Error::PaletteTooLarge);
+        }
+        for (color, thread) in palette.iter().enumerate() {
+            let (opacity, thickness) = (thread.opacity(), thread.thickness);
+            // Written so that NaN fails too.
+            if !(opacity > 0. && opacity <= 1.) {
+                return Err(dither::Error::InvalidOpacity { color });
+            }
+            if !(thickness > 0. && thickness.is_finite()) {
+                return Err(dither::Error::InvalidThickness { color });
+            }
         }
 
         let rect = *image.rect();
@@ -150,6 +165,7 @@ impl<C> Multicolor<C> {
             .map(|((thread, weights), ring_counts)| {
                 let total_pixels = ring_counts.iter().sum();
                 PreparedLayer {
+                    opacity: thread.opacity(),
                     thread,
                     weights,
                     ring_counts,
@@ -204,33 +220,33 @@ impl<C> Multicolor<C> {
 
     /// Computes how `threads` would be allocated across colors and phases
     /// without consuming `self`.
+    ///
+    /// A color needs its pixels divided by the opacity and the thickness of its
+    /// thread. With several rings, also what the threads of the outer ones hide
+    /// counts.
     pub fn plan(&self, threads: u32) -> Plan {
-        let counts: Vec<u64> = self.layers.iter().map(|l| l.total_pixels).collect();
-        let color_quotas = quotas(&counts, threads);
+        let inputs: Vec<ColorInput<'_>> = self
+            .layers
+            .iter()
+            .map(|l| ColorInput {
+                ring_counts: &l.ring_counts,
+                width: l.thread.thickness,
+                opacity: l.opacity,
+            })
+            .collect();
 
         if self.ring_pixels.len() == 1 {
-            let phase_quotas = color_quotas.iter().map(|&q| vec![q]).collect();
+            let quotas = rings::split(&inputs, threads);
             return Plan {
-                quotas: color_quotas,
-                phase_quotas,
+                phase_quotas: quotas.iter().map(|&q| vec![q]).collect(),
+                quotas,
                 coverage: 0.,
             };
         }
 
-        let inputs: Vec<ColorInput<'_>> = self
-            .layers
-            .iter()
-            .zip(&color_quotas)
-            .map(|(l, &total)| ColorInput {
-                ring_counts: &l.ring_counts,
-                total,
-                width: l.thread.thickness,
-                opacity: l.thread.opacity,
-            })
-            .collect();
-        let allocation = rings::allocate(&inputs, &self.ring_pixels, &self.lengths);
+        let allocation = rings::allocate(&inputs, &self.ring_pixels, &self.lengths, threads);
         Plan {
-            quotas: color_quotas,
+            quotas: allocation.quotas.iter().map(|q| q.iter().sum()).collect(),
             phase_quotas: allocation.quotas,
             coverage: allocation.coverage,
         }
@@ -250,6 +266,7 @@ impl<C> Multicolor<C> {
             .zip(plan.phase_quotas)
             .map(|(l, phase_quotas)| Layer {
                 width: l.thread.thickness,
+                opacity: l.opacity,
                 plane: RingPlane {
                     weights: l.weights,
                     ring_of: ring_of.clone(),
@@ -275,6 +292,7 @@ impl<C> Multicolor<C> {
 
 struct Layer {
     width: f32,
+    opacity: f32,
     plane: RingPlane,
     phase_quotas: Vec<u32>,
 }
@@ -325,6 +343,11 @@ impl Schedule for MulticolorSchedule {
     #[inline]
     fn layers(&self) -> impl ExactSizeIterator<Item = (&RingPlane, f32)> {
         self.layers.iter().map(|l| (&l.plane, l.width))
+    }
+
+    #[inline]
+    fn opacity(&self, layer: usize) -> f32 {
+        self.layers[layer].opacity
     }
 
     fn next(
@@ -450,7 +473,7 @@ mod tests {
     }
 
     fn black_white() -> Vec<Thread<[f32; 3]>> {
-        vec![Thread::opaque([0.; 3]), Thread::opaque([1.; 3])]
+        vec![Thread::new([0.; 3], 1.), Thread::new([1.; 3], 1.)]
     }
 
     fn prepare<C: Color>(palette: Vec<Thread<C>>, rings: u8) -> Multicolor<C> {
@@ -544,10 +567,10 @@ mod tests {
     }
 
     #[test]
-    fn opacity_and_thickness_are_preserved() {
+    fn opacity_and_thickness_reach_the_schedule() {
         let palette = vec![
-            Thread::new([0.; 3], 0.3, 2.5),
-            Thread::new([1.; 3], 1., 0.5),
+            Thread::new([0., 0., 0., 0.3], 2.5),
+            Thread::new([1., 1., 1., 1.], 0.5),
         ];
         let multi = prepare(palette, 3);
         let plan = multi.plan(500);
@@ -555,5 +578,70 @@ mod tests {
         let schedule = multi.start(500);
         let widths: Vec<f32> = schedule.layers().map(|(_, w)| w).collect();
         assert_eq!(widths, [2.5, 0.5]);
+        assert_eq!([schedule.opacity(0), schedule.opacity(1)], [0.3, 1.]);
+    }
+
+    /// Threads of black and white over an image that is half and half.
+    fn split_half<C: Color>(black: Thread<C>, white: Thread<C>) -> Vec<u32> {
+        let side = SIDE;
+        let pixels = (0..side * side)
+            .map(|i| {
+                if i % side < side / 2 {
+                    [0u8; 3]
+                } else {
+                    [255; 3]
+                }
+            })
+            .collect();
+        let image = Image(unsafe { Grid::from_raw(pixels, Rect::new(side, side)) });
+        let board = TestBoard::circle();
+        let palette = vec![black, white];
+        let multi = Multicolor::new(&image, &board, palette, OkLab, Dithered, 1).unwrap();
+        assert_eq!(multi.pixel_count(0), multi.pixel_count(1));
+        multi.plan(1000).quotas
+    }
+
+    #[test]
+    fn weaker_threads_get_a_larger_quota() {
+        let black = Thread::new([0., 0., 0., 1.], 1.);
+        let white = |a: f32, thickness| Thread::new([1., 1., 1., a], thickness);
+        assert_eq!(split_half(black, white(1., 1.)), [500, 500]);
+        assert_eq!(split_half(black, white(0.5, 1.)), [333, 667]);
+        assert_eq!(split_half(black, white(1., 2.)), [667, 333]);
+        assert_eq!(split_half(black, white(0.5, 2.)), [500, 500]);
+    }
+
+    #[test]
+    fn bytes_and_floats_plan_the_same() {
+        let bytes = split_half(
+            Thread::new([0u8, 0, 0, 255], 1.),
+            Thread::new([255, 255, 255, 51], 1.),
+        );
+        let floats = split_half(
+            Thread::new([0f32, 0., 0., 1.], 1.),
+            Thread::new([1., 1., 1., 0.2], 1.),
+        );
+        assert_eq!(bytes, floats);
+    }
+
+    #[test]
+    fn invalid_threads_are_rejected() {
+        fn error<C: Color + Copy>(good: C, color: C, thickness: f32) -> Option<dither::Error> {
+            let palette = vec![Thread::new(good, 1.), Thread::new(color, thickness)];
+            let board = TestBoard::circle();
+            Multicolor::new(&image(), &board, palette, OkLab, Dithered, 1).err()
+        }
+        let opacity = Some(dither::Error::InvalidOpacity { color: 1 });
+        let thickness = Some(dither::Error::InvalidThickness { color: 1 });
+        let white = [1f32; 4];
+        for a in [0., -0.5, 1.5, f32::NAN] {
+            assert_eq!(error(white, [1., 1., 1., a], 1.), opacity, "{a}");
+        }
+        for t in [0., -1., f32::INFINITY, f32::NAN] {
+            assert_eq!(error(white, white, t), thickness, "{t}");
+        }
+        // The faintest thread a byte can hold is still a thread.
+        assert_eq!(error([255u8; 4], [255, 255, 255, 0], 1.), opacity);
+        assert_eq!(error([255u8; 4], [255, 255, 255, 1], 1.), None);
     }
 }

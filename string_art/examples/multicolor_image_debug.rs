@@ -34,12 +34,12 @@ fn main() {
     .resize_to_fill(SIZE, SIZE, image::imageops::FilterType::Lanczos3)
     .to_rgb8();
 
-    // Thread::new(color, opacity, width)
+    // Thread::new([r, g, b, opacity], width)
     let palette = vec![
-        Thread::new([1., 0., 0.], 0.8, WIDTH),          // red
-        Thread::new([1., 140. / 255., 0.], 0.8, WIDTH), // orange
-        Thread::new([1., 1., 1.], 0.9, WIDTH),          // white
-        Thread::new([0., 0., 0.], 0.9, WIDTH),          // black
+        Thread::new([1., 0., 0., 0.8], WIDTH),          // red
+        Thread::new([1., 140. / 255., 0., 0.8], WIDTH), // orange
+        Thread::new([1., 1., 1., 0.9], WIDTH),          // white
+        Thread::new([0., 0., 0., 0.9], WIDTH),          // black
     ];
 
     let image = Image::from(source);
@@ -89,12 +89,16 @@ fn main() {
     );
     for step in steps.iter().rev() {
         let thread = palette[step.layer];
-        let [r, g, b] = thread.color.map(|v| (v * 255.) as u8);
+        let [r, g, b, _] = thread.color.map(|v| (v * 255.) as u8);
         let Segment { start, end } = step.segment;
         svg += &format!(
             "<line x1='{}' y1='{}' x2='{}' y2='{}' stroke='rgb({r},{g},{b})' \
              stroke-opacity='{}' stroke-width='{WIDTH}'/>\n",
-            start.x, start.y, end.x, end.y, thread.opacity
+            start.x,
+            start.y,
+            end.x,
+            end.y,
+            thread.opacity()
         );
     }
     svg += "</svg>\n";

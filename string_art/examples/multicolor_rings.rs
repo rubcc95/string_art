@@ -41,9 +41,9 @@ fn main() {
 
     let image: Image<_> = test_image().into();
     let palette = vec![
-        Thread::new([0.8f32, 0.1, 0.1], 0.8, width),
-        Thread::new([0.05, 0.05, 0.05], 0.9, width),
-        Thread::new([0.95, 0.95, 0.95], 0.9, width),
+        Thread::new([0.8f32, 0.1, 0.1, 0.8], width),
+        Thread::new([0.05, 0.05, 0.05, 0.9], width),
+        Thread::new([0.95, 0.95, 0.95, 0.9], width),
     ];
     let board = Ellipse::new(
         Rect::new(SIZE as f32, SIZE as f32),
@@ -92,7 +92,7 @@ fn main() {
         let thread = palette[step.layer];
         rect.for_each_pixel_index_in_segment(&step.segment, |i| {
             for (c, &t) in canvas[i].iter_mut().zip(&thread.color) {
-                *c += (t - *c) * thread.opacity * 0.6;
+                *c += (t - *c) * thread.opacity() * 0.6;
             }
         });
     }

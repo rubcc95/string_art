@@ -38,6 +38,12 @@ pub enum Error {
     EmptyPalette,
     #[error("the palette has more than 256 colors")]
     PaletteTooLarge,
+    /// Only for the threads of a [`Multicolor`](crate::Multicolor).
+    #[error("the opacity of color {color} is not in (0, 1]")]
+    InvalidOpacity { color: usize },
+    /// Only for the threads of a [`Multicolor`](crate::Multicolor).
+    #[error("the thickness of color {color} is not positive")]
+    InvalidThickness { color: usize },
 }
 
 /// What a dithering leaves behind.

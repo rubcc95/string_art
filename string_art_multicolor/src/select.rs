@@ -68,31 +68,14 @@ impl Default for SelectOptions {
     }
 }
 
-/// The color a translucent thread shows over the board: `alpha · thread +
-/// (1 − alpha) · background`, mixed in linear light. All in sRGB `[0, 1]`.
-///
-/// Meant to turn the collection into the opaque candidates of
-/// [`select_palette`].
-pub fn effective_color<C, B>(thread: &C, alpha: f32, background: &B) -> [f32; 3]
-where
-    C: Color,
-    B: Color,
-{
-    let alpha = alpha.clamp(0., 1.);
-    let (t, b) = (srgb_of(thread), srgb_of(background));
-    let mix = |t: f32, b: f32| {
-        linear_to_srgb(alpha * srgb_to_linear(t) + (1. - alpha) * srgb_to_linear(b))
-    };
-    [
-        mix(t.0[0], b.0[0]),
-        mix(t.0[1], b.0[1]),
-        mix(t.0[2], b.0[2]),
-    ]
-}
-
-/// Picks, among `candidates` (sRGB, `[0, 1]`), the colors to paint `image`
+/// Picks, among `candidates`, the colors to paint `image`
 /// with, and returns their indices, in the order they were chosen (the first
 /// ones are the most important).
+///
+/// Only the color counts, as in the dithering: the alpha is ignored. Which
+/// thread to use of a color, thick or thin, opaque or translucent, is a choice
+/// between coverage and detail that this simulation cannot see. Of two
+/// candidates of the same color, the first one is picked.
 ///
 /// `background` is the color of the board: it is always available, costs no
 /// threads, and is not part of the result. Without it, at least one color is
@@ -484,20 +467,20 @@ mod tests {
     }
 
     #[test]
+    fn the_alpha_is_ignored() {
+        let image = picture(32, |_, _| ORANGE);
+        let [r, g, b] = ORANGE;
+        let candidates = [[0., 0.7, 0.1, 1.], [r, g, b, 0.2], [r, g, b, 1.]];
+        let options = SelectOptions::default();
+        let chosen = select_palette(&image, &candidates, None, &OkLab, &options).unwrap();
+        assert_eq!(chosen, [1]);
+    }
+
+    #[test]
     fn no_candidates_no_colors() {
         let image = picture(8, |_, _| WHITE);
         let none: [Rgb; 0] = [];
         assert!(run(&image, &none, Some(&BLACK), &SelectOptions::default()).is_empty());
-    }
-
-    #[test]
-    fn effective_color_mixes_in_linear_light() {
-        let close = |a: Rgb, b: Rgb| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
-        assert!(close(effective_color(&WHITE, 1., &BLACK), WHITE));
-        assert!(close(effective_color(&WHITE, 0., &BLACK), BLACK));
-        let half = effective_color(&WHITE, 0.5, &BLACK)[0];
-        // Half of the light is brighter than half of the sRGB value.
-        assert!((half - linear_to_srgb(0.5)).abs() < 1e-5);
     }
 
     #[test]
