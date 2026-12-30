@@ -8,7 +8,7 @@ use crate::dither::{self, Rings as DitherRings};
 use crate::interleave::Interleave;
 use crate::quota::quotas;
 use crate::rings::{self, ColorInput, OUTSIDE};
-use crate::space::{Channel, Selection, srgb_of};
+use crate::space::Selection;
 use crate::thread::Thread;
 use crate::weighting::{Weighting, weight_maps};
 
@@ -100,8 +100,8 @@ impl<C> Multicolor<C> {
         rings: u8,
     ) -> Result<Self, dither::Error>
     where
-        I: Color<Unit: Channel>,
-        C: Color<Unit: Channel>,
+        I: Color,
+        C: Color,
         B: Board,
         S: Selection,
         W: Weighting,
@@ -122,7 +122,7 @@ impl<C> Multicolor<C> {
             Vec::new()
         };
 
-        let colors: Vec<[f32; 3]> = palette.iter().map(|t| srgb_of(&t.color).0).collect();
+        let colors: Vec<&C> = palette.iter().map(|t| &t.color).collect();
         let out = dither::dither_in(
             image,
             &colors,
@@ -453,7 +453,7 @@ mod tests {
         vec![Thread::opaque([0.; 3]), Thread::opaque([1.; 3])]
     }
 
-    fn prepare<C: Color<Unit: Channel>>(palette: Vec<Thread<C>>, rings: u8) -> Multicolor<C> {
+    fn prepare<C: Color>(palette: Vec<Thread<C>>, rings: u8) -> Multicolor<C> {
         let board = TestBoard::circle();
         Multicolor::new(&image(), &board, palette, OkLab, Dithered, rings).unwrap()
     }

@@ -9,7 +9,7 @@ use string_art_color::{Color, Image};
 use string_art_core::Frac;
 
 use crate::dither::Ditherer;
-use crate::space::{Channel, Coords, Selection, srgb_of, srgb_to_linear};
+use crate::space::{Coords, Selection, srgb_of, srgb_to_linear};
 
 /// Most colors a palette can hold (the dithering stores indices as `u8`).
 const MAX_COLORS: usize = 256;
@@ -47,7 +47,7 @@ impl<I> Pixel<'_, I> {
     #[inline]
     pub fn srgb(&self) -> Coords
     where
-        I: Color<Unit: Channel>,
+        I: Color,
     {
         srgb_of(&self.image.buffer()[self.index])
     }
@@ -62,12 +62,7 @@ pub trait Weighting {
 
     /// Writes every element of `out`, one weight per color. They add up to at
     /// most one.
-    fn weights<I: Color<Unit: Channel>>(
-        &self,
-        prepared: &Self::Prepared,
-        pixel: Pixel<'_, I>,
-        out: &mut [Frac],
-    );
+    fn weights<I: Color>(&self, prepared: &Self::Prepared, pixel: Pixel<'_, I>, out: &mut [Frac]);
 }
 
 /// The assignment of the dithering: full weight on the color it chose, zero on
@@ -83,7 +78,7 @@ impl Weighting for Dithered {
     fn prepare(&self, _: &[Coords]) {}
 
     #[inline]
-    fn weights<I: Color<Unit: Channel>>(&self, _: &(), pixel: Pixel<'_, I>, out: &mut [Frac]) {
+    fn weights<I: Color>(&self, _: &(), pixel: Pixel<'_, I>, out: &mut [Frac]) {
         out.fill(Frac::ZERO);
         out[pixel.assigned()] = Frac::MAX;
     }
@@ -126,12 +121,7 @@ impl<S: Selection> Weighting for Soft<S> {
             .collect()
     }
 
-    fn weights<I: Color<Unit: Channel>>(
-        &self,
-        palette: &Vec<Coords>,
-        pixel: Pixel<'_, I>,
-        out: &mut [Frac],
-    ) {
+    fn weights<I: Color>(&self, palette: &Vec<Coords>, pixel: Pixel<'_, I>, out: &mut [Frac]) {
         let target = self.space.from_linear(pixel.srgb().map(srgb_to_linear));
         let mut distances = [0f32; MAX_COLORS];
         let distances = &mut distances[..palette.len()];
@@ -184,7 +174,7 @@ impl<A: Weighting, B: Weighting> Weighting for Mix<A, B> {
         (self.a.prepare(palette), self.b.prepare(palette))
     }
 
-    fn weights<I: Color<Unit: Channel>>(
+    fn weights<I: Color>(
         &self,
         (prepared_a, prepared_b): &Self::Prepared,
         pixel: Pixel<'_, I>,
@@ -210,8 +200,8 @@ pub fn weight_maps<I, C, W>(
     weighting: &W,
 ) -> Vec<Vec<Frac>>
 where
-    I: Color<Unit: Channel>,
-    C: Color<Unit: Channel>,
+    I: Color,
+    C: Color,
     W: Weighting,
 {
     assert!(palette.len() <= MAX_COLORS, "at most {MAX_COLORS} colors");

@@ -5,6 +5,9 @@
 //! can be chosen is the [`Selection`]: the space where the nearest palette
 //! color is looked for, by squared euclidean distance.
 
+pub use string_art_color::Channel;
+use string_art_color::Color;
+
 /// Three components of a color, in linear light or in the space of a
 /// [`Selection`]. Not necessarily RGB: in OkLab they are `[L, a, b]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -79,29 +82,10 @@ impl core::ops::Mul<f32> for Coords {
     }
 }
 
-/// Scale of a color channel, to bring it to `[0, 1]`.
-pub trait Channel: Copy {
-    fn to_unit(self) -> f32;
-}
-
-impl Channel for u8 {
-    #[inline]
-    fn to_unit(self) -> f32 {
-        f32::from(self) / 255.
-    }
-}
-
-impl Channel for f32 {
-    #[inline]
-    fn to_unit(self) -> f32 {
-        self
-    }
-}
-
 /// The channels of `color` scaled to `[0, 1]`. Only the scale changes: they
-/// are gamma-encoded sRGB because every [`Color`](string_art_color::Color) is.
+/// are gamma-encoded sRGB because every [`Color`] is.
 #[inline]
-pub fn srgb_of<C: string_art_color::Color<Unit: Channel>>(color: &C) -> Coords {
+pub fn srgb_of<C: Color>(color: &C) -> Coords {
     Coords([
         color.r().to_unit(),
         color.g().to_unit(),

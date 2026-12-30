@@ -10,7 +10,7 @@
 
 use string_art_color::{Color, Image};
 
-use crate::space::{Channel, Coords, Selection, srgb_of, srgb_to_linear};
+use crate::space::{Coords, Selection, srgb_of, srgb_to_linear};
 
 pub const OUTSIDE: u8 = crate::rings::OUTSIDE;
 
@@ -86,8 +86,8 @@ impl Ditherer {
 /// Dithers `image` over `palette`, choosing colors in the `select` space.
 pub fn dither<I, C, S>(image: &Image<I>, palette: &[C], select: &S) -> Result<DitherOutput, Error>
 where
-    I: Color<Unit: Channel>,
-    C: Color<Unit: Channel>,
+    I: Color,
+    C: Color,
     S: Selection,
 {
     dither_with_progress(image, palette, select, |_, _| {})
@@ -109,8 +109,8 @@ pub fn dither_with_progress<I, C, S>(
     progress: impl FnMut(usize, usize),
 ) -> Result<DitherOutput, Error>
 where
-    I: Color<Unit: Channel>,
-    C: Color<Unit: Channel>,
+    I: Color,
+    C: Color,
     S: Selection,
 {
     dither_in(image, palette, select, None, progress)
@@ -130,8 +130,8 @@ pub fn dither_in<I, C, S>(
     mut progress: impl FnMut(usize, usize),
 ) -> Result<DitherOutput, Error>
 where
-    I: Color<Unit: Channel>,
-    C: Color<Unit: Channel>,
+    I: Color,
+    C: Color,
     S: Selection,
 {
     if palette.is_empty() {

@@ -26,7 +26,7 @@ use string_art_core::geometry::Rect;
 use string_art_grid::Grid;
 
 use crate::dither::{self, dither};
-use crate::space::{Channel, Coords, Selection, linear_to_srgb, srgb_of, srgb_to_linear};
+use crate::space::{Coords, Selection, linear_to_srgb, srgb_of, srgb_to_linear};
 
 /// Tuning of [`select_palette`].
 #[derive(Clone, Debug)]
@@ -75,8 +75,8 @@ impl Default for SelectOptions {
 /// [`select_palette`].
 pub fn effective_color<C, B>(thread: &C, alpha: f32, background: &B) -> [f32; 3]
 where
-    C: Color<Unit: Channel>,
-    B: Color<Unit: Channel>,
+    C: Color,
+    B: Color,
 {
     let alpha = alpha.clamp(0., 1.);
     let (t, b) = (srgb_of(thread), srgb_of(background));
@@ -111,8 +111,8 @@ pub fn select_palette<I, C, S>(
     options: &SelectOptions,
 ) -> Result<Vec<usize>, dither::Error>
 where
-    I: Color<Unit: Channel>,
-    C: Color<Unit: Channel>,
+    I: Color,
+    C: Color,
     S: Selection,
 {
     for &index in &options.required {
@@ -248,8 +248,8 @@ impl<'a, S: Selection> Search<'a, S> {
         options: &SelectOptions,
     ) -> Self
     where
-        I: Color<Unit: Channel>,
-        C: Color<Unit: Channel>,
+        I: Color,
+        C: Color,
     {
         let (width, height, linear) = reduce(image, options.max_side.max(1));
         let kernel = gaussian(options.blur);
@@ -333,10 +333,7 @@ impl<'a, S: Selection> Search<'a, S> {
 
 /// Averages blocks of pixels, in linear light, until the longest side is at
 /// most `max_side`. Returns the new size and the pixels, row-major.
-fn reduce<I: Color<Unit: Channel>>(
-    image: &Image<I>,
-    max_side: usize,
-) -> (usize, usize, Vec<Coords>) {
+fn reduce<I: Color>(image: &Image<I>, max_side: usize) -> (usize, usize, Vec<Coords>) {
     let (width, height) = (image.width, image.height);
     let factor = width.max(height).div_ceil(max_side).max(1);
     let (w, h) = (width.div_ceil(factor), height.div_ceil(factor));
