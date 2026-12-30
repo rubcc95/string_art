@@ -163,6 +163,8 @@ pub struct Computation<B: Board, W, C: Criterion, S: Schedule, X> {
     criterion: C,
     schedule: S,
     decay: Decay,
+    /// The decay of every layer: `decay` scaled by the opacity of its thread.
+    decays: Vec<Decay>,
     /// The needle of every layer.
     anchors: Vec<B::Anchor>,
     /// The state of the criterion for every layer.
@@ -209,6 +211,7 @@ impl<B: Board, W, C: Criterion, S: Schedule, X> Computation<B, W, C, S, X> {
         self.used[id]
     }
 
+    /// The decay of an opaque thread.
     pub fn decay(&self) -> Decay {
         self.decay
     }
@@ -320,6 +323,9 @@ where
         let workers = exec.workers().max(1);
         let rect = schedule.rect();
         let layer_count = schedule.layers().len();
+        let decays: Vec<Decay> = (0..layer_count)
+            .map(|layer| decay.with_opacity(schedule.opacity(layer)))
+            .collect();
         let start = board.start();
         let mut anchors = vec![start; layer_count];
         let mut states = Vec::with_capacity(layer_count);
@@ -331,7 +337,7 @@ where
             if cancel.load(Ordering::Relaxed) {
                 return Err(Cancelled);
             }
-            let state = criterion.init(rect, plane, decay);
+            let state = criterion.init(rect, plane, decays[index]);
             if let Some(best) = search(
                 &exec,
                 &board,
@@ -361,6 +367,7 @@ where
             criterion,
             schedule,
             decay,
+            decays,
             anchors,
             states,
             used,
@@ -386,9 +393,9 @@ where
 
     fn next(&mut self) -> Option<Self::Item> {
         let rect = self.schedule.rect();
-        let (criterion, states, decay) = (&self.criterion, &mut self.states, self.decay);
+        let (criterion, states, decays) = (&self.criterion, &mut self.states, &self.decays);
         let active = self.schedule.next(|i, plane| {
-            states[i] = criterion.init(rect, plane, decay);
+            states[i] = criterion.init(rect, plane, decays[i]);
         })?;
         let layer = active.index;
         if layer >= self.anchors.len() {
@@ -421,7 +428,7 @@ where
             active.plane,
             &rect,
             active.width,
-            self.decay,
+            self.decays[layer],
             best.id,
         );
         Some(Ok(Step {
