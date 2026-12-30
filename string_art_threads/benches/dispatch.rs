@@ -34,7 +34,7 @@ impl Work<usize> for Busy {
     fn run(&self, _: usize, buffer: &mut usize) {
         let mut value = *buffer;
         for _ in 0..self.0 {
-            value = value.wrapping_mul(6364136223846793005).wrapping_add(1);
+            value = value.wrapping_mul(6364136223846793005u64 as usize).wrapping_add(1);
         }
         *buffer = value;
     }
