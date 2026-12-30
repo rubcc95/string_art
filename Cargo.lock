@@ -5248,6 +5248,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "string_art_pool"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "crossbeam-utils",
+ "string_art_executor",
+ "wasm_thread",
+]
+
+[[package]]
+name = "string_art_pool_tasks"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "concurrent-queue",
+ "crossbeam-utils",
+ "string_art_executor",
+ "string_art_pool",
+ "wasm_thread",
+]
+
+[[package]]
 name = "string_art_raster"
 version = "0.2.0-alpha.1"
 dependencies = [
