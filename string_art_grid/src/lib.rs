@@ -1,3 +1,4 @@
+use std::mem::MaybeUninit;
 use std::ops::Deref;
 use std::ptr::NonNull;
 use string_art_geometry::{Point, Rect};
@@ -6,17 +7,12 @@ use string_art_geometry::{Point, Rect};
 pub struct Grid<T> {
     rect: Rect<usize>,
     ptr: NonNull<T>,
-    cap: usize,
 }
 
 impl<T: Clone> Clone for Grid<T> {
     fn clone(&self) -> Self {
-        unsafe {
-            let vec = Vec::from_raw_parts(self.ptr.as_ptr(), self.area(), self.cap);
-            let cloned = vec.clone();
-            core::mem::forget(vec);
-            Self::from_raw(cloned, self.rect)
-        }
+        let cloned: Box<[T]> = self.buffer().into();
+        unsafe { Self::from_raw(cloned, self.rect) }
     }
 }
 
@@ -29,28 +25,26 @@ impl<T> Deref for Grid<T> {
 }
 
 impl<T> Grid<T> {
-    pub unsafe fn from_raw(mut pixels: Vec<T>, rect: Rect<usize>) -> Self {
-        // SAFETY: `Vec::as_mut_ptr` is always non-null (including empty/ZST vecs).
-        let ptr = unsafe { NonNull::new_unchecked(pixels.as_mut_ptr()) };
-        let cap = pixels.capacity();
-        core::mem::forget(pixels); // Prevent Vec from dropping the data
-        Self { rect, ptr, cap }
+    pub unsafe fn from_raw(pixels: Box<[T]>, rect: Rect<usize>) -> Self {
+        // SAFETY: `Box::into_raw` is always non-null and properly aligned
+        // (including empty/ZST slices).
+        let ptr = unsafe { NonNull::new_unchecked(Box::into_raw(pixels).cast::<T>()) };
+        Self { rect, ptr }
     }
 
     pub fn new(mut builder: impl FnMut(Point<usize>) -> T, rect: Rect<usize>) -> Self {
         let cap = rect.width * rect.height;
-        let mut pixels: Vec<T> = Vec::with_capacity(cap);
+        let mut pixels = Box::new_uninit_slice(cap);
+        let mut ptr = pixels.as_mut_ptr();
         unsafe {
             for x in 0..rect.width {
                 for y in 0..rect.height {
                     let p = Point { x, y };
-                    let data = builder(p);
-                    let len = pixels.len();
-                    pixels.as_mut_ptr().add(len).write(data);
-                    pixels.set_len(len + 1);
+                    ptr.write(MaybeUninit::new(builder(p)));
+                    ptr = ptr.add(1);
                 }
             }
-            Self::from_raw(pixels, rect)
+            Self::from_raw(pixels.assume_init(), rect)
         }
     }
 
@@ -94,11 +88,10 @@ unsafe impl<T: Sync> Sync for Grid<T> {}
 impl<T> Drop for Grid<T> {
     fn drop(&mut self) {
         unsafe {
-            drop(Vec::from_raw_parts(
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
                 self.ptr.as_ptr(),
                 self.area(),
-                self.cap,
-            ));
+            )));
         }
     }
 }

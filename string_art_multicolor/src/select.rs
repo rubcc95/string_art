@@ -431,7 +431,7 @@ mod tests {
                 pixels.push((r, g, b));
             }
         }
-        Image(unsafe { Grid::from_raw(pixels, Rect::new(side, side)) })
+        Image(unsafe { Grid::from_raw(pixels.into_boxed_slice(), Rect::new(side, side)) })
     }
 
     fn run(

@@ -333,7 +333,7 @@ where
         } = self;
 
         // SAFETY: `pixels` has `rect.area()` elements, row-major.
-        let image = Image(unsafe { Grid::from_raw(pixels, rect) });
+        let image = Image(unsafe { Grid::from_raw(pixels.into_boxed_slice(), rect) });
         let out = dither::dither_in(
             &image,
             &colors,

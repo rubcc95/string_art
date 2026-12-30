@@ -227,7 +227,7 @@ mod tests {
     fn flat(value: f32, side: usize) -> Image {
         Image(unsafe {
             Grid::from_raw(
-                vec![(value, value, value); side * side],
+                vec![(value, value, value); side * side].into_boxed_slice(),
                 Rect::new(side, side),
             )
         })
@@ -317,7 +317,10 @@ mod tests {
         // Pure blue against a black/white/red palette: must not blow up.
         let side = 64;
         let image = Image(unsafe {
-            Grid::from_raw(vec![(0., 0., 1.); side * side], Rect::new(side, side))
+            Grid::from_raw(
+                vec![(0., 0., 1.); side * side].into_boxed_slice(),
+                Rect::new(side, side),
+            )
         });
         let palette = [[0.; 3], [1.; 3], [1., 0., 0.]];
         let out = dither(&image, &palette, &OkLab, &LinearRgb).unwrap();
