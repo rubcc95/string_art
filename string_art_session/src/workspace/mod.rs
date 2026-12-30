@@ -280,8 +280,7 @@ impl Workspace {
                 }
                 failed
             }
-            Applied::Ready(mut computation) => {
-                prepare::apply_runtime_settings(&mut computation, self.settings);
+            Applied::Ready(computation) => {
                 if self.pending_tabs.is_empty() {
                     self.preparation.set_ready(computation);
                     return false;
@@ -331,8 +330,7 @@ impl Workspace {
         self.computations.push(ComputationTab::new(index + 1, settings));
 
         match ready {
-            Some(mut computation) => {
-                prepare::apply_runtime_settings(&mut computation, settings);
+            Some(computation) => {
                 self.computations[index].launch(computation, &self.pool);
                 self.schedule_current();
             }
@@ -451,10 +449,12 @@ impl ComputationTab {
     fn launch(&mut self, computation: PreparedComputation, pool: &Pool) {
         let rect = computation.rect();
         let thickness = self.settings.thread_width_px(rect.width, rect.height);
-        let total = computation.len();
+        let threads = self.settings.threads;
+        let total = threads as usize;
+        let decay = prepare::decay_from(self.settings);
         // Dropped before the message is made, which reports what is left.
         let started = Canvas::try_new(rect.width, rect.height)
-            .and_then(|canvas| Some((canvas, Run::start(pool, computation)?)));
+            .and_then(|canvas| Some((canvas, Run::start(pool, computation, decay, threads)?)));
         let Some((canvas, run)) = started else {
             let needed = Canvas::bytes(rect.width, rect.height) + Run::bytes(total);
             self.state = ComputationState::Failed(

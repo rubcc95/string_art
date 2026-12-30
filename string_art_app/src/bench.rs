@@ -26,7 +26,7 @@ pub fn run_timed<X: ComputationExecutor<BenchBoard, Clip, Mean>>(
     par: X,
 ) -> f64 {
     let image = test_image(SIZE);
-    let layers = Monochrome::layers_from_image(&image);
+    let schedule = Monochrome::from_image(&image, STEPS);
     let board = Ellipse::new(
         Rect::new(SIZE as f32, SIZE as f32),
         Circular(0.1),
@@ -34,15 +34,13 @@ pub fn run_timed<X: ComputationExecutor<BenchBoard, Clip, Mean>>(
         MIN_DISTANCE,
     )
     .expect("invalid board");
-    let rect = Rect::new(SIZE as usize, SIZE as usize);
 
     let computation = Computation::new(
         par,
         board,
-        Clip::new(rect),
+        Clip::new(),
         Mean,
-        layers,
-        Monochrome::new(STEPS),
+        schedule,
         Decay::Flat(Frac::from_num(0.2)),
     );
 

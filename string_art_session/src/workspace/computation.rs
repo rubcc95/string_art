@@ -18,7 +18,7 @@
 use std::marker::PhantomData;
 
 use string_art::{
-    Black, Board, Criterion, Decay, Monochrome, Walk,
+    Board, Criterion, Decay, Monochrome, Schedule, Walk,
     computation::{ComputationExecutor, Step, StepError},
     geometry::{Rect, Segment},
     nails::{Anchor, Link, NailShape},
@@ -112,58 +112,113 @@ impl Poison for PoolExec {
     }
 }
 
-/// A computation the app can run, whatever its nails, walker and criterion.
+/// A computation the app can run, whatever its nails, walker, criterion and
+/// schedule.
 ///
 /// `Send` because the driver moves it to a background task.
 pub trait Computation: Send {
     /// Computes the next line. `None` once the schedule is over.
     fn step(&mut self) -> Option<Result<Line, StepError>>;
 
-    /// Lines left.
-    fn len(&self) -> usize;
-
-    /// Size of the weight map, in computation pixels.
-    fn rect(&self) -> Rect<usize>;
-
     /// Whether a batch of the executor panicked.
     fn is_poisoned(&self) -> bool;
-
-    fn set_decay(&mut self, decay: Decay);
-
-    /// Number of lines the schedule yields from now on.
-    fn set_threads(&mut self, threads: u32);
 }
 
-impl<B, W, C, X> Computation for string_art::Computation<B, W, C, Monochrome, X, Black>
+impl<B, W, C, S, X> Computation for string_art::Computation<B, W, C, S, X>
 where
     B: Board<Anchor = Anchor>,
-    X: ComputationExecutor<B, W, C> + Poison,
     W: Walk,
     C: Criterion,
+    S: Schedule,
+    X: ComputationExecutor<B, W, C, S::Plane> + Poison,
     Self: Send,
 {
     fn step(&mut self) -> Option<Result<Line, StepError>> {
         Iterator::next(self).map(|step| step.and_then(Line::from_step))
     }
 
-    fn len(&self) -> usize {
-        self.remaining().unwrap_or(0)
-    }
-
-    fn rect(&self) -> Rect<usize> {
-        string_art::Computation::rect(self)
-    }
-
     fn is_poisoned(&self) -> bool {
         self.exec().is_poisoned()
     }
+}
 
-    fn set_decay(&mut self, decay: Decay) {
-        string_art::Computation::set_decay(self, decay);
+/// A prepared board, walker, criterion and schedule waiting for `decay` and
+/// `threads` to start running. Must be started on a worker thread.
+pub trait Startable: Send {
+    /// Size of the weight map, in computation pixels.
+    fn rect(&self) -> Rect<usize>;
+
+    /// Builds the runnable computation, consuming the prepared state.
+    fn start(self: Box<Self>, decay: Decay, threads: u32) -> Box<dyn Computation>;
+}
+
+/// A prepared schedule that can be turned into a runnable [`Schedule`] once
+/// `threads` is chosen.
+pub(crate) trait IntoSchedule: Send {
+    type Schedule: Schedule;
+
+    fn rect(&self) -> Rect<usize>;
+    fn into_schedule(self, threads: u32) -> Self::Schedule;
+}
+
+impl IntoSchedule for Monochrome {
+    type Schedule = Monochrome;
+
+    fn rect(&self) -> Rect<usize> {
+        Schedule::rect(self)
     }
 
-    fn set_threads(&mut self, threads: u32) {
-        self.schedule_mut().set_threads(threads);
+    fn into_schedule(self, threads: u32) -> Self::Schedule {
+        self.with_threads(threads)
+    }
+}
+
+#[cfg(feature = "multicolor")]
+impl<C: Send> IntoSchedule for string_art::Multicolor<C> {
+    type Schedule = string_art::MulticolorSchedule;
+
+    fn rect(&self) -> Rect<usize> {
+        string_art::Multicolor::rect(self)
+    }
+
+    fn into_schedule(self, threads: u32) -> Self::Schedule {
+        self.start(threads)
+    }
+}
+
+/// Everything a computation needs before `decay` and `threads` are chosen.
+pub(crate) struct Ready<B, W, C, P, X> {
+    pub exec: X,
+    pub board: B,
+    pub walk: W,
+    pub criterion: C,
+    pub prepared: P,
+}
+
+impl<B, W, C, P, X> Startable for Ready<B, W, C, P, X>
+where
+    B: Board<Anchor = Anchor> + 'static,
+    W: Walk + 'static,
+    C: Criterion + 'static,
+    P: IntoSchedule + 'static,
+    X: ComputationExecutor<B, W, C, <P::Schedule as Schedule>::Plane> + Poison + 'static,
+    Self: Send,
+    string_art::Computation<B, W, C, P::Schedule, X>: Computation,
+{
+    fn rect(&self) -> Rect<usize> {
+        self.prepared.rect()
+    }
+
+    fn start(self: Box<Self>, decay: Decay, threads: u32) -> Box<dyn Computation> {
+        let schedule = self.prepared.into_schedule(threads);
+        Box::new(string_art::Computation::new(
+            self.exec,
+            self.board,
+            self.walk,
+            self.criterion,
+            schedule,
+            decay,
+        ))
     }
 }
 

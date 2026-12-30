@@ -26,6 +26,7 @@ multithreaded = [
     "gpui_platform/multithreaded",
     "dep:wasm_thread",
 ]
+multicolor = ["string_art/multicolor"]
 
 [dependencies]
 string_art = { workspace = true, features = ["cached", "squared-error", "serial"] }

@@ -12,7 +12,7 @@
 //! correction folds away and the search only reads the table.
 
 use string_art_core::geometry::Rect;
-use string_art_core::{Coverage, Criterion, Decay, Frac, Scalar, scalar_from_frac};
+use string_art_core::{Coverage, Criterion, Decay, Frac, Plane, Scalar, scalar_from_frac};
 
 /// Reduction of the squared error: `Σ r² − f(r)²` along the line.
 ///
@@ -29,16 +29,16 @@ pub struct ReductionScores {
 }
 
 impl ReductionScores {
-    /// `Δ` of `pixel`, corrected for `coverage`. The weight is only read for a
+    /// `Δ` of `pixel`, corrected for `coverage`. The plane is only read for a
     /// pixel not covered whole: without anti-aliasing the search reads the
     /// table alone, with a single bounds check.
     #[inline(always)]
-    fn delta(&self, weights: &[Frac], pixel: usize, coverage: Coverage) -> Frac {
+    fn delta<P: Plane>(&self, plane: &P, pixel: usize, coverage: Coverage) -> Frac {
         let full = self.reductions[pixel];
         if coverage.is_full() {
             full
         } else {
-            correct(full, self.decay, weights[pixel], coverage)
+            correct(full, self.decay, plane.get(pixel), coverage)
         }
     }
 
@@ -53,23 +53,23 @@ impl Criterion for SquaredError {
     type Acc = Scalar;
     type Score = Scalar;
 
-    fn init(&self, _rect: Rect<usize>, weights: &[Frac], decay: Decay) -> ReductionScores {
+    fn init<P: Plane>(&self, _rect: Rect<usize>, plane: &P, decay: Decay) -> ReductionScores {
         ReductionScores {
-            reductions: reductions(weights, decay),
+            reductions: reductions(plane, decay),
             decay,
         }
     }
 
     #[inline(always)]
-    fn add(
+    fn add<P: Plane>(
         &self,
         scores: &ReductionScores,
         total: &mut Scalar,
-        weights: &[Frac],
+        plane: &P,
         pixel: usize,
         coverage: Coverage,
     ) {
-        *total += scalar_from_frac(scores.delta(weights, pixel, coverage));
+        *total += scalar_from_frac(scores.delta(plane, pixel, coverage));
     }
 
     #[inline(always)]
@@ -141,25 +141,25 @@ impl Criterion for SquaredErrorAlpha {
     /// Bits of a non-negative, finite `f64`, which sort like the value.
     type Score = u64;
 
-    fn init(&self, rect: Rect<usize>, weights: &[Frac], decay: Decay) -> AlphaScores {
+    fn init<P: Plane>(&self, rect: Rect<usize>, plane: &P, decay: Decay) -> AlphaScores {
         // A line visits at most one pixel per step along its major axis.
         let max_len = rect.width.max(rect.height);
         AlphaScores {
-            scores: SquaredError.init(rect, weights, decay),
+            scores: SquaredError.init(rect, plane, decay),
             factors: (0..=max_len).map(|len| self.factor(len)).collect(),
         }
     }
 
     #[inline(always)]
-    fn add(
+    fn add<P: Plane>(
         &self,
         state: &AlphaScores,
         acc: &mut AlphaAcc,
-        weights: &[Frac],
+        plane: &P,
         pixel: usize,
         coverage: Coverage,
     ) {
-        acc.total += scalar_from_frac(state.scores.delta(weights, pixel, coverage));
+        acc.total += scalar_from_frac(state.scores.delta(plane, pixel, coverage));
         acc.len += 1;
     }
 
@@ -205,9 +205,8 @@ fn correct(full: Frac, decay: Decay, weight: Frac, coverage: Coverage) -> Frac {
     Frac::from_bits(scalar_from_frac(full).saturating_sub(lost).to_bits() as u32)
 }
 
-fn reductions(weights: &[Frac], decay: Decay) -> Vec<Frac> {
-    weights
-        .iter()
-        .map(|&weight| reduction(decay, weight))
+fn reductions<P: Plane>(plane: &P, decay: Decay) -> Vec<Frac> {
+    (0..plane.len())
+        .map(|pixel| reduction(decay, plane.get(pixel)))
         .collect()
 }

@@ -282,6 +282,11 @@ impl<N: NailShape> Board for Ellipse<N> {
             }
         })
     }
+
+    #[inline]
+    fn contains(&self, point: geometry::Point<f32>) -> bool {
+        self.is_inside(point)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

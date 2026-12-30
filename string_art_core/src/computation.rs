@@ -7,24 +7,26 @@ use crate::board::{Board, SegmentId};
 use crate::criterion::Criterion;
 use crate::decay::Decay;
 use crate::geometry::{Rect, Segment};
-use crate::layer::Layers;
+use crate::num::Frac;
+use crate::plane::Plane;
 use crate::schedule::Schedule;
 use crate::walk::Walk;
 
 pub use search::{Best, Search, Slot};
 
 /// An executor that can run the search of a computation on board `B`, walker
-/// `W` and criterion `C`.
-pub trait ComputationExecutor<B: Board, W, C: Criterion>:
-    for<'a> Executor<Slot<B::Anchor, C::Score>, Search<'a, B, W, C>>
+/// `W`, criterion `C` and plane `P`.
+pub trait ComputationExecutor<B: Board, W, C: Criterion, P: Plane = Vec<Frac>>:
+    for<'a> Executor<Slot<B::Anchor, C::Score>, Search<'a, B, W, C, P>>
 {
 }
 
-impl<X, B, W, C> ComputationExecutor<B, W, C> for X
+impl<X, B, W, C, P> ComputationExecutor<B, W, C, P> for X
 where
     B: Board,
     C: Criterion,
-    X: for<'a> Executor<Slot<B::Anchor, C::Score>, Search<'a, B, W, C>>,
+    P: Plane,
+    X: for<'a> Executor<Slot<B::Anchor, C::Score>, Search<'a, B, W, C, P>>,
 {
 }
 
@@ -35,7 +37,9 @@ mod search {
     use crate::Work;
     use crate::board::{Board, SegmentId};
     use crate::criterion::Criterion;
+    use crate::geometry::Rect;
     use crate::num::Frac;
+    use crate::plane::Plane;
     use crate::walk::Walk;
 
     /// The best candidate of a batch.
@@ -51,21 +55,22 @@ mod search {
     pub type Slot<A, S> = Option<Best<A, S>>;
 
     /// The search of the best candidate from one anchor, split in batches.
-    pub struct Search<'a, B: Board, W, C: Criterion> {
+    pub struct Search<'a, B: Board, W, C: Criterion, P = Vec<Frac>> {
         pub(super) board: &'a B,
         pub(super) walk: &'a W,
         pub(super) criterion: &'a C,
         pub(super) used: &'a [bool],
         pub(super) anchor: &'a B::Anchor,
-        pub(super) weights: &'a [Frac],
+        pub(super) plane: &'a P,
         pub(super) state: &'a C::State,
+        pub(super) rect: Rect<usize>,
         pub(super) width: f32,
         pub(super) degree: usize,
         pub(super) per_batch: usize,
         pub(super) cancel: Option<&'a AtomicBool>,
     }
 
-    impl<B: Board, W, C: Criterion> Search<'_, B, W, C> {
+    impl<B: Board, W, C: Criterion, P> Search<'_, B, W, C, P> {
         /// The candidates of batch `index`.
         #[inline]
         fn range(&self, index: usize) -> Range<usize> {
@@ -74,11 +79,12 @@ mod search {
         }
     }
 
-    impl<B, W, C> Work<Slot<B::Anchor, C::Score>> for Search<'_, B, W, C>
+    impl<B, W, C, P> Work<Slot<B::Anchor, C::Score>> for Search<'_, B, W, C, P>
     where
         B: Board,
         W: Walk,
         C: Criterion,
+        P: Plane,
     {
         fn run(&self, index: usize, best: &mut Slot<B::Anchor, C::Score>) {
             *best = None;
@@ -88,17 +94,22 @@ mod search {
             {
                 return;
             }
-            let (criterion, state, weights) = (self.criterion, self.state, self.weights);
+            let (criterion, state, plane) = (self.criterion, self.state, self.plane);
             for candidate in self.board.neighbors(self.anchor, self.range(index)) {
                 if self.used[candidate.id] {
                     continue;
                 }
 
                 let mut acc = C::Acc::default();
-                self.walk
-                    .for_each(candidate.id, candidate.segment, self.width, |pixel, coverage| {
-                        criterion.add(state, &mut acc, weights, pixel, coverage);
-                    });
+                self.walk.for_each(
+                    &self.rect,
+                    candidate.id,
+                    candidate.segment,
+                    self.width,
+                    |pixel, coverage| {
+                        criterion.add(state, &mut acc, plane, pixel, coverage);
+                    },
+                );
                 let score = criterion.finish(state, acc);
 
                 let better = match best {
@@ -139,19 +150,18 @@ pub struct Step<A> {
 
 /// The step-by-step computation.
 ///
-/// It owns a board `B`, a walker `W`, a criterion `C`, the layers (of colors
-/// `K`) and the schedule `S` that picks them, and runs the search on `X`. It is
-/// the only one that knows all of them: it walks the candidates, feeds their
-/// pixels to the criterion, decays the drawn lines, keeps the drawn segments
-/// and the anchor of every layer, and rebuilds the state of the criterion
-/// whenever the weights change.
-pub struct Computation<B: Board, W, C: Criterion, S, X, K> {
+/// It owns a board `B`, a walker `W`, a criterion `C`, a schedule `S` (which
+/// owns the layers and their planes), and runs the search on `X`. It is the
+/// only one that knows all of them: it walks the candidates, feeds their pixels
+/// to the criterion, decays the drawn lines, keeps the drawn segments and the
+/// anchor of every layer, and rebuilds the state of the criterion whenever the
+/// schedule refreshes a layer.
+pub struct Computation<B: Board, W, C: Criterion, S: Schedule, X> {
     exec: X,
     board: B,
     walk: W,
     criterion: C,
     schedule: S,
-    layers: Layers<K>,
     decay: Decay,
     /// The needle of every layer.
     anchors: Vec<B::Anchor>,
@@ -162,7 +172,7 @@ pub struct Computation<B: Board, W, C: Criterion, S, X, K> {
     bufs: Vec<Slot<B::Anchor, C::Score>>,
 }
 
-impl<B: Board, W, C: Criterion, S, X, K> Computation<B, W, C, S, X, K> {
+impl<B: Board, W, C: Criterion, S: Schedule, X> Computation<B, W, C, S, X> {
     pub fn board(&self) -> &B {
         &self.board
     }
@@ -184,20 +194,9 @@ impl<B: Board, W, C: Criterion, S, X, K> Computation<B, W, C, S, X, K> {
         &self.schedule
     }
 
-    /// Mutable access to the schedule, for settings that only affect it (such
-    /// as the number of threads). It reaches the weights only through the
-    /// canvas of its next step.
-    pub fn schedule_mut(&mut self) -> &mut S {
-        &mut self.schedule
-    }
-
-    pub fn layers(&self) -> &Layers<K> {
-        &self.layers
-    }
-
-    /// The rectangle the layers cover.
+    /// The rectangle the schedule's planes cover.
     pub fn rect(&self) -> Rect<usize> {
-        self.layers.rect()
+        self.schedule.rect()
     }
 
     /// Where the needle of `layer` is.
@@ -213,62 +212,94 @@ impl<B: Board, W, C: Criterion, S, X, K> Computation<B, W, C, S, X, K> {
     pub fn decay(&self) -> Decay {
         self.decay
     }
-
-    /// Replaces the decay rule. Rebuilds the state of the criterion, which may
-    /// depend on it.
-    pub fn set_decay(&mut self, decay: Decay) {
-        self.decay = decay;
-        let rect = self.layers.rect();
-        for (layer, state) in self.states.iter_mut().enumerate() {
-            *state = self
-                .criterion
-                .init(rect, self.layers.weights(layer), decay);
-        }
-    }
-
-    /// Rebuilds the state of every layer that changed through a canvas.
-    fn refresh(&mut self) {
-        let rect = self.layers.rect();
-        for (layer, state) in self.states.iter_mut().enumerate() {
-            if self.layers.take_dirty(layer) {
-                *state = self
-                    .criterion
-                    .init(rect, self.layers.weights(layer), self.decay);
-            }
-        }
-    }
 }
 
-impl<B, W, C, S, X, K> Computation<B, W, C, S, X, K>
+/// The best candidate from `anchor` on `plane`.
+#[allow(clippy::too_many_arguments)]
+fn search<B, W, C, P, X>(
+    exec: &X,
+    board: &B,
+    walk: &W,
+    criterion: &C,
+    used: &[bool],
+    bufs: &mut [Slot<B::Anchor, C::Score>],
+    anchor: &B::Anchor,
+    state: &C::State,
+    plane: &P,
+    rect: Rect<usize>,
+    width: f32,
+    cancel: Option<&AtomicBool>,
+) -> Option<Best<B::Anchor, C::Score>>
+where
+    B: Board,
+    W: Walk,
+    C: Criterion,
+    P: Plane,
+    X: ComputationExecutor<B, W, C, P>,
+{
+    let degree = board.degree(anchor);
+    let work = Search {
+        board,
+        walk,
+        criterion,
+        used,
+        anchor,
+        plane,
+        state,
+        rect,
+        width,
+        degree,
+        per_batch: degree.div_ceil(bufs.len()),
+        cancel,
+    };
+    exec.for_each(bufs, work);
+    bufs.iter_mut()
+        .filter_map(Option::take)
+        .max_by(|a, b| (a.score, a.id).cmp(&(b.score, b.id)))
+}
+
+/// Draws segment `id` on `plane`: decays its pixels and keeps the criterion in
+/// sync with what the plane shows.
+#[allow(clippy::too_many_arguments)]
+fn draw<B, W, C, P>(
+    board: &B,
+    walk: &W,
+    criterion: &C,
+    state: &mut C::State,
+    plane: &mut P,
+    rect: &Rect<usize>,
+    width: f32,
+    decay: Decay,
+    id: SegmentId,
+) where
+    B: Board,
+    W: Walk,
+    C: Criterion,
+    P: Plane,
+{
+    let segment = board.segment(id);
+    walk.for_each(rect, id, segment, width, |pixel, coverage| {
+        let slot = plane.get_mut(pixel);
+        let weight = decay.apply(*slot, coverage);
+        *slot = weight;
+        let visible = plane.get(pixel);
+        criterion.update(state, pixel, visible);
+    });
+}
+
+impl<B, W, C, S, X> Computation<B, W, C, S, X>
 where
     B: Board,
     W: Walk,
     C: Criterion,
     S: Schedule,
-    X: ComputationExecutor<B, W, C>,
+    X: ComputationExecutor<B, W, C, S::Plane>,
 {
     /// Starts the computation: every layer starts at the start of the board
     /// and moves to the end of its best line, without drawing it.
-    pub fn new(
-        exec: X,
-        board: B,
-        walk: W,
-        criterion: C,
-        layers: Layers<K>,
-        schedule: S,
-        decay: Decay,
-    ) -> Self {
+    pub fn new(exec: X, board: B, walk: W, criterion: C, schedule: S, decay: Decay) -> Self {
         static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
-        match Self::new_with_cancel(
-            exec,
-            board,
-            walk,
-            criterion,
-            layers,
-            schedule,
-            decay,
-            &NEVER_CANCEL,
-        ) {
+        match Self::new_with_cancel(exec, board, walk, criterion, schedule, decay, &NEVER_CANCEL) {
             Ok(this) => this,
             Err(Cancelled) => unreachable!("never cancelled"),
         }
@@ -282,121 +313,117 @@ where
         board: B,
         walk: W,
         criterion: C,
-        mut layers: Layers<K>,
-        mut schedule: S,
+        schedule: S,
         decay: Decay,
         cancel: &AtomicBool,
     ) -> Result<Self, Cancelled> {
-        schedule.prepare(&mut layers.canvas());
         let workers = exec.workers().max(1);
+        let rect = schedule.rect();
+        let layer_count = schedule.layers().len();
         let start = board.start();
-        let mut this = Self {
-            anchors: vec![start; layers.len()],
-            states: Vec::with_capacity(layers.len()),
-            used: vec![false; board.len()],
-            bufs: vec![None; workers],
+        let mut anchors = vec![start; layer_count];
+        let mut states = Vec::with_capacity(layer_count);
+        let used = vec![false; board.len()];
+        let mut bufs = vec![None; workers];
+
+        for (index, (plane, width)) in schedule.layers().enumerate() {
+            assert_eq!(plane.len(), rect.area(), "plane must cover schedule rect");
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Cancelled);
+            }
+            let state = criterion.init(rect, plane, decay);
+            if let Some(best) = search(
+                &exec,
+                &board,
+                &walk,
+                &criterion,
+                &used,
+                &mut bufs,
+                &anchors[index],
+                &state,
+                plane,
+                rect,
+                width,
+                Some(cancel),
+            ) {
+                anchors[index] = best.anchor;
+            }
+            states.push(state);
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Cancelled);
+            }
+        }
+
+        Ok(Self {
             exec,
             board,
             walk,
             criterion,
             schedule,
-            layers,
             decay,
-        };
-        let rect = this.layers.rect();
-        for layer in 0..this.layers.len() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Cancelled);
-            }
-            this.layers.take_dirty(layer);
-            let state = this
-                .criterion
-                .init(rect, this.layers.weights(layer), decay);
-            this.states.push(state);
-            if let Some(best) = this.best(layer, Some(cancel)) {
-                this.anchors[layer] = best.anchor;
-            }
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Cancelled);
-            }
-        }
-        Ok(this)
+            anchors,
+            states,
+            used,
+            bufs,
+        })
     }
 
     /// Steps left, if the schedule knows.
     pub fn remaining(&self) -> Option<usize> {
         self.schedule.remaining()
     }
-
-    /// The best candidate from the anchor of `layer`.
-    fn best(&mut self, layer: usize, cancel: Option<&AtomicBool>) -> Option<Best<B::Anchor, C::Score>> {
-        let anchor = &self.anchors[layer];
-        let degree = self.board.degree(anchor);
-        let work = Search {
-            board: &self.board,
-            walk: &self.walk,
-            criterion: &self.criterion,
-            used: &self.used,
-            anchor,
-            weights: self.layers.weights(layer),
-            state: &self.states[layer],
-            width: self.layers.width(layer),
-            degree,
-            per_batch: degree.div_ceil(self.bufs.len()),
-            cancel,
-        };
-        self.exec.for_each(&mut self.bufs, work);
-        self.bufs
-            .iter_mut()
-            .filter_map(Option::take)
-            .max_by(|a, b| (a.score, a.id).cmp(&(b.score, b.id)))
-    }
-
-    /// Draws segment `id` for `layer`: decays its pixels (and the hidden
-    /// energy of the layer) and keeps the criterion in sync.
-    fn draw(&mut self, layer: usize, id: SegmentId) {
-        let segment = self.board.segment(id);
-        let width = self.layers.width(layer);
-        let decay = self.decay;
-        let (criterion, state) = (&self.criterion, &mut self.states[layer]);
-        let (weights, reserve) = self.layers.planes_mut(layer);
-        self.walk.for_each(id, segment, width, |pixel, coverage| {
-            let weight = decay.apply(weights[pixel], coverage);
-            weights[pixel] = weight;
-            criterion.update(state, pixel, weight);
-        });
-        // The energy the layer keeps hidden wears out too.
-        if let Some(reserve) = reserve {
-            self.walk.for_each(id, segment, width, |pixel, coverage| {
-                reserve[pixel] = decay.apply(reserve[pixel], coverage);
-            });
-        }
-    }
 }
 
-impl<B, W, C, S, X, K> Iterator for Computation<B, W, C, S, X, K>
+impl<B, W, C, S, X> Iterator for Computation<B, W, C, S, X>
 where
     B: Board,
     W: Walk,
     C: Criterion,
     S: Schedule,
-    X: ComputationExecutor<B, W, C>,
+    X: ComputationExecutor<B, W, C, S::Plane>,
 {
     type Item = Result<Step<B::Anchor>, StepError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let layer = self.schedule.next(&mut self.layers.canvas())?;
-        self.refresh();
-        if layer >= self.layers.len() {
+        let rect = self.schedule.rect();
+        let (criterion, states, decay) = (&self.criterion, &mut self.states, self.decay);
+        let active = self.schedule.next(|i, plane| {
+            states[i] = criterion.init(rect, plane, decay);
+        })?;
+        let layer = active.index;
+        if layer >= self.anchors.len() {
             return Some(Err(StepError));
         }
-        let best = self.best(layer, None)?;
+        let best = search(
+            &self.exec,
+            &self.board,
+            &self.walk,
+            &self.criterion,
+            &self.used,
+            &mut self.bufs,
+            &self.anchors[layer],
+            &self.states[layer],
+            active.plane,
+            rect,
+            active.width,
+            None,
+        )?;
         match self.used.get_mut(best.id) {
             Some(used) => *used = true,
             None => return Some(Err(StepError)),
         }
         let anchor = core::mem::replace(&mut self.anchors[layer], best.anchor);
-        self.draw(layer, best.id);
+        draw(
+            &self.board,
+            &self.walk,
+            &self.criterion,
+            &mut self.states[layer],
+            active.plane,
+            &rect,
+            active.width,
+            self.decay,
+            best.id,
+        );
         Some(Ok(Step {
             layer,
             anchor,

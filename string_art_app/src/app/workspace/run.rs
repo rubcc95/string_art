@@ -23,6 +23,7 @@ use crate::memory::{self, Lease};
 use async_channel::Sender;
 use gpui::BackgroundExecutor;
 use rtrb::{Consumer, RingBuffer};
+use string_art::Decay;
 
 pub(crate) use super::computation::Line;
 use super::computation::LineLegend;
@@ -76,10 +77,12 @@ impl Run {
     /// memory budget.
     pub(crate) fn start(
         exec: &BackgroundExecutor,
-        mut computation: PreparedComputation,
+        prepared: PreparedComputation,
+        decay: Decay,
+        threads: u32,
     ) -> Option<Self> {
-        let total = computation.len();
-        let legend = computation.legend().clone();
+        let total = threads as usize;
+        let legend = prepared.legend().clone();
         let lease = memory::try_lease(Self::bytes(total))?;
         let (mut producer, lines) = RingBuffer::new(total);
         let control = Arc::new(Control {
@@ -91,6 +94,15 @@ impl Run {
         let driver = control.clone();
         exec.spawn(async move {
             let control = driver;
+            let on_panic = || control.status.store(FAILED, Ordering::Release);
+            let Ok(mut computation) = guard::guarded(on_panic, || prepared.start(decay, threads))
+            else {
+                return;
+            };
+            if computation.is_poisoned() {
+                control.status.store(FAILED, Ordering::Release);
+                return;
+            }
             loop {
                 if control.paused.load(Ordering::Relaxed) {
                     // A stale resume left in the channel only causes one more
@@ -275,7 +287,14 @@ mod tests {
     #[test]
     fn a_run_publishes_every_line_and_finishes() {
         let exec = executor();
-        let mut run = Run::start(&exec, computation(&exec, 300)).unwrap();
+        let settings = test_settings(300);
+        let mut run = Run::start(
+            &exec,
+            computation_with(&exec, settings),
+            super::super::prepare::decay_from(settings),
+            300,
+        )
+        .unwrap();
         assert_eq!(run.total(), 300);
         wait_until(|| run.status() != DriverStatus::Running);
         assert_eq!(run.status(), DriverStatus::Finished);
@@ -311,7 +330,13 @@ mod tests {
                 settings.criterion = criterion;
                 settings.alpha = alpha;
 
-                let run = Run::start(&exec, computation_with(&exec, settings)).unwrap();
+                let run = Run::start(
+                    &exec,
+                    computation_with(&exec, settings),
+                    super::super::prepare::decay_from(settings),
+                    settings.threads,
+                )
+                .unwrap();
                 wait_until(|| run.status() != DriverStatus::Running);
                 assert_eq!(
                     run.status(),
@@ -326,7 +351,14 @@ mod tests {
     #[test]
     fn a_paused_run_publishes_nothing_until_resumed() {
         let exec = executor();
-        let run = Run::start(&exec, computation(&exec, 20_000)).unwrap();
+        let settings = test_settings(20_000);
+        let run = Run::start(
+            &exec,
+            computation_with(&exec, settings),
+            super::super::prepare::decay_from(settings),
+            20_000,
+        )
+        .unwrap();
         wait_until(|| run.published() > 0);
         run.pause();
 
@@ -344,7 +376,14 @@ mod tests {
     #[test]
     fn a_stopped_run_ends_and_keeps_its_lines() {
         let exec = executor();
-        let mut run = Run::start(&exec, computation(&exec, 20_000)).unwrap();
+        let settings = test_settings(20_000);
+        let mut run = Run::start(
+            &exec,
+            computation_with(&exec, settings),
+            super::super::prepare::decay_from(settings),
+            20_000,
+        )
+        .unwrap();
         wait_until(|| run.published() > 0);
         run.stop();
         wait_until(|| run.status() != DriverStatus::Running);

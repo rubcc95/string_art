@@ -17,17 +17,18 @@
 
 use crate::board::SegmentId;
 use crate::coverage::Coverage;
-use crate::geometry::Segment;
+use crate::geometry::{Rect, Segment};
 
 /// Hands out the pixels of a segment.
 pub trait Walk {
     /// Visits the flat index and the coverage of every pixel of `segment`
-    /// covered by a thread `width` pixels wide.
+    /// covered by a thread `width` pixels wide inside `rect`.
     ///
     /// `id` identifies the segment on its board, and `segment` is its
     /// geometry: a walker may use either.
     fn for_each(
         &self,
+        rect: &Rect<usize>,
         id: SegmentId,
         segment: &Segment<f32>,
         width: f32,

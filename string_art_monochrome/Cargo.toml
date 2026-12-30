@@ -15,7 +15,6 @@ publish.workspace = true
 
 [dependencies]
 string_art_core = { workspace = true }
-string_art_color = { workspace = true }
 image = { workspace = true, optional = true }
 
 

@@ -18,18 +18,18 @@
 //! Both walkers take a [`walk::Raster`]: [`walk::Line`] or, to anti-alias a
 //! thread of any width, [`walk::Strip`].
 //!
-//! A computation puts together a [`Board`], a [`Walk`], a [`Criterion`], the
-//! [`Layers`] to draw and the [`Schedule`] that picks them; none of those
-//! traits knows about the others.
+//! A computation puts together a [`Board`], a [`Walk`], a [`Criterion`] and the
+//! [`Schedule`] that owns the layers and picks them; none of those traits knows
+//! about the others.
 //!
 //! `image` adds the conversions from images, and `serde` the serialization.
 #![forbid(unsafe_code)]
 
 pub use string_art_color as color;
 pub use string_art_core::{
-    Candidate, Canvas, Coverage, Criterion, Decay, Executor, Frac, Layer, Layers, RectAreaError,
-    Scalar, Schedule, SegmentId, Sequence, Walk, Work, board, computation, coverage, geometry,
-    layer, scalar_from_frac, schedule,
+    ActiveLayer, Candidate, Coverage, Criterion, Decay, Executor, Frac, Plane, Scalar, Schedule,
+    SegmentId, Walk, Work, board, computation, coverage, geometry, plane, scalar_from_frac,
+    schedule,
 };
 #[cfg(feature = "ellipse")]
 pub use string_art_ellipse as ellipse;
@@ -84,13 +84,11 @@ pub use criterion::{SquaredError, SquaredErrorAlpha};
 #[cfg(feature = "ellipse")]
 pub use ellipse::Ellipse;
 #[cfg(feature = "monochrome")]
-pub use string_art_monochrome::{Black, Monochrome};
-#[cfg(feature = "multicolor")]
-pub use string_art_multicolor::rings::RingOptions;
+pub use string_art_monochrome::Monochrome;
 #[cfg(feature = "multicolor")]
 pub use string_art_multicolor::select::{SelectOptions, effective_color, select_palette};
 #[cfg(feature = "multicolor")]
-pub use string_art_multicolor::{Multicolor, MulticolorSchedule, Thread};
+pub use string_art_multicolor::{Multicolor, MulticolorSchedule, Plan, RingPlane, Thread};
 #[cfg(feature = "serial")]
 pub use string_art_serial::SerialExec;
 #[cfg(feature = "threads")]

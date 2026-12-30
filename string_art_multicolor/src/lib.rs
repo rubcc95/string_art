@@ -5,12 +5,11 @@ pub mod interleave;
 mod multicolor;
 pub mod quota;
 pub mod ring_chords;
-pub mod rings;
+mod rings;
 pub mod select;
 pub mod space;
 mod thread;
 pub mod weighting;
 
-pub use multicolor::{Multicolor, MulticolorSchedule, RectMismatch};
-pub use rings::RingOptions;
+pub use multicolor::{Multicolor, MulticolorSchedule, Plan, RingPlane};
 pub use thread::Thread;

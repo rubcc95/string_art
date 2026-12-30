@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::geometry::Segment;
+use crate::geometry::{Point, Segment};
 
 /// Identity of a segment of a [`Board`]: its position in `0..board.len()`.
 pub type SegmentId = usize;
@@ -56,6 +56,12 @@ pub trait Board {
     fn segments(&self) -> impl ExactSizeIterator<Item = &Segment<f32>> + Clone {
         (0..self.len()).map(move |id| self.segment(id))
     }
+
+    /// Whether `point` lies on the board.
+    #[inline]
+    fn contains(&self, _point: Point<f32>) -> bool {
+        true
+    }
 }
 
 impl<B: Board + ?Sized> Board for &B {
@@ -88,5 +94,10 @@ impl<B: Board + ?Sized> Board for &B {
         range: Range<usize>,
     ) -> impl Iterator<Item = Candidate<'a, Self::Anchor>> + 'a {
         (**self).neighbors(from, range)
+    }
+
+    #[inline]
+    fn contains(&self, point: Point<f32>) -> bool {
+        (**self).contains(point)
     }
 }

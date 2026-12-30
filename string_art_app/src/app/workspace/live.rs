@@ -121,7 +121,9 @@ impl ComputationTab {
     pub(super) fn launch(&mut self, computation: PreparedComputation, exec: &BackgroundExecutor) {
         let rect = computation.rect();
         let thickness = self.settings.thread_width_px(rect.width, rect.height);
-        let total = computation.len();
+        let threads = self.settings.threads;
+        let total = threads as usize;
+        let decay = super::prepare::decay_from(self.settings);
         let out_of_memory = || {
             let needed = Canvas::bytes(rect.width, rect.height) + Run::bytes(total);
             ComputationState::Failed(
@@ -138,7 +140,7 @@ impl ComputationTab {
             self.state = out_of_memory();
             return;
         };
-        let Some(run) = Run::start(exec, computation) else {
+        let Some(run) = Run::start(exec, computation, decay, threads) else {
             drop(canvas);
             self.state = out_of_memory();
             return;

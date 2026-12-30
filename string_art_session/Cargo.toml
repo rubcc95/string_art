@@ -15,6 +15,10 @@ rust-version = "1.88"
 # Not publishable: wasm_thread is a git dependency.
 publish = false
 
+[features]
+default = []
+multicolor = ["string_art/multicolor"]
+
 [dependencies]
 string_art = { workspace = true, features = ["cached", "squared-error"] }
 image = { workspace = true, features = [

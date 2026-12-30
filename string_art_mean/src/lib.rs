@@ -1,5 +1,5 @@
 use string_art_core::geometry::Rect;
-use string_art_core::{Coverage, Criterion, Decay, Frac, Scalar, scalar_from_frac};
+use string_art_core::{Coverage, Criterion, Decay, Plane, Scalar, scalar_from_frac};
 
 /// Mean remaining energy of the line, weighed by coverage.
 ///
@@ -27,11 +27,11 @@ impl Criterion for Mean {
     type Score = Scalar;
 
     #[inline]
-    fn init(&self, _rect: Rect<usize>, _weights: &[Frac], _decay: Decay) {}
+    fn init<P: Plane>(&self, _rect: Rect<usize>, _plane: &P, _decay: Decay) {}
 
     #[inline(always)]
-    fn add(&self, _: &(), acc: &mut MeanAcc, weights: &[Frac], pixel: usize, coverage: Coverage) {
-        acc.total += scalar_from_frac(coverage.weigh(weights[pixel]));
+    fn add<P: Plane>(&self, _: &(), acc: &mut MeanAcc, plane: &P, pixel: usize, coverage: Coverage) {
+        acc.total += scalar_from_frac(coverage.weigh(plane.get(pixel)));
         acc.len += 1;
         acc.uncovered += scalar_from_frac(coverage.uncovered());
     }

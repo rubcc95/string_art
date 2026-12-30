@@ -20,6 +20,7 @@ use std::sync::{
 use std::time::Duration;
 
 use rtrb::{Consumer, Producer, RingBuffer};
+use string_art::Decay;
 use web_time::Instant;
 
 use crate::guard;
@@ -28,7 +29,7 @@ use crate::pool::{Pool, lock};
 
 pub use super::computation::Line;
 use super::computation::LineLegend;
-use super::prepare::PreparedComputation;
+use super::prepare::{PreparedComputation, RunningComputation};
 
 /// What the driver is doing, as far as it can tell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +68,7 @@ struct Control {
 
 /// The computation and the ring it fills.
 struct Driver {
-    computation: PreparedComputation,
+    computation: RunningComputation,
     lines: Producer<Line>,
 }
 
@@ -152,9 +153,14 @@ impl Run {
 
     /// Starts computing on `pool`. `None` if the ring does not fit in the
     /// memory budget.
-    pub fn start(pool: &Pool, computation: PreparedComputation) -> Option<Self> {
-        let total = computation.len();
-        let legend = computation.legend().clone();
+    pub fn start(
+        pool: &Pool,
+        prepared: PreparedComputation,
+        decay: Decay,
+        threads: u32,
+    ) -> Option<Self> {
+        let total = threads as usize;
+        let legend = prepared.legend().clone();
         let lease = memory::try_lease(Self::bytes(total))?;
         let (producer, lines) = RingBuffer::new(total);
         let control = Arc::new(Control {
@@ -162,11 +168,23 @@ impl Run {
             status: AtomicU8::new(RUNNING),
             parked: Mutex::new(None),
         });
-        let driver = Driver {
-            computation,
-            lines: producer,
-        };
-        driver.launch(pool, &control);
+        let (owned, worker_control) = (pool.clone(), control.clone());
+        pool.spawn(move || {
+            let on_panic = || worker_control.status.store(FAILED, Ordering::Release);
+            let Ok(computation) = guard::guarded(on_panic, || prepared.start(decay, threads))
+            else {
+                return;
+            };
+            if computation.is_poisoned() {
+                worker_control.status.store(FAILED, Ordering::Release);
+                return;
+            }
+            let driver = Driver {
+                computation,
+                lines: producer,
+            };
+            driver.drive(&owned, &worker_control);
+        });
 
         Some(Self {
             control,
@@ -260,12 +278,6 @@ mod tests {
     use super::super::prepare::{ImageKey, build_computation, prepare_image};
     use crate::units::LengthUnit;
 
-    /// A computation of `threads` lines on a gradient, built on
-    /// this thread.
-    fn computation(pool: &Pool, threads: u32) -> PreparedComputation {
-        computation_with(pool, test_settings(threads))
-    }
-
     fn test_settings(threads: u32) -> Settings {
         let mut settings = Settings::default();
         settings.nail_count = 256;
@@ -299,10 +311,20 @@ mod tests {
         }
     }
 
+    fn start_test(pool: &Pool, threads: u32) -> Option<Run> {
+        let settings = test_settings(threads);
+        Run::start(
+            pool,
+            computation_with(pool, settings),
+            super::super::prepare::decay_from(settings),
+            threads,
+        )
+    }
+
     #[test]
     fn a_run_publishes_every_line_and_finishes() {
         let pool = Pool::new();
-        let mut run = Run::start(&pool, computation(&pool, 300)).unwrap();
+        let mut run = start_test(&pool, 300).unwrap();
         assert_eq!(run.total(), 300);
         wait_until(|| run.status() != DriverStatus::Running);
         assert_eq!(run.status(), DriverStatus::Finished);
@@ -338,7 +360,13 @@ mod tests {
                 settings.criterion = criterion;
                 settings.alpha = alpha;
 
-                let run = Run::start(&pool, computation_with(&pool, settings)).unwrap();
+                let run = Run::start(
+                    &pool,
+                    computation_with(&pool, settings),
+                    super::super::prepare::decay_from(settings),
+                    settings.threads,
+                )
+                .unwrap();
                 wait_until(|| run.status() != DriverStatus::Running);
                 assert_eq!(
                     run.status(),
@@ -353,7 +381,7 @@ mod tests {
     #[test]
     fn a_paused_run_publishes_nothing_until_resumed() {
         let pool = Pool::new();
-        let run = Run::start(&pool, computation(&pool, 20_000)).unwrap();
+        let run = start_test(&pool, 20_000).unwrap();
         wait_until(|| run.published() > 0);
         run.pause();
 
@@ -371,7 +399,7 @@ mod tests {
     #[test]
     fn a_stopped_run_ends_and_keeps_its_lines() {
         let pool = Pool::new();
-        let mut run = Run::start(&pool, computation(&pool, 20_000)).unwrap();
+        let mut run = start_test(&pool, 20_000).unwrap();
         wait_until(|| run.published() > 0);
         run.stop();
         wait_until(|| run.status() != DriverStatus::Running);
@@ -387,7 +415,7 @@ mod tests {
     #[test]
     fn pausing_and_resuming_at_once_never_loses_the_driver() {
         let pool = Pool::new();
-        let run = Run::start(&pool, computation(&pool, 2_000)).unwrap();
+        let run = start_test(&pool, 2_000).unwrap();
         while run.status() == DriverStatus::Running {
             run.pause();
             run.resume();
@@ -400,7 +428,7 @@ mod tests {
     #[test]
     fn stopping_a_paused_run_stops_it() {
         let pool = Pool::new();
-        let run = Run::start(&pool, computation(&pool, 20_000)).unwrap();
+        let run = start_test(&pool, 20_000).unwrap();
         run.pause();
         std::thread::sleep(Duration::from_millis(100));
         run.stop();

@@ -15,7 +15,6 @@ use thiserror::Error;
 /// so the width may change without rebuilding the cache.
 #[derive(Clone, Debug)]
 pub struct Cached<R: Raster = Line> {
-    rect: Rect<usize>,
     raster: R,
     offsets: Vec<u32>,
     lengths: Vec<u32>,
@@ -115,7 +114,6 @@ impl<R: Raster> Cached<R> {
         }
 
         Ok(Self {
-            rect,
             raster,
             offsets,
             lengths,
@@ -146,10 +144,6 @@ impl<R: Raster> Cached<R> {
             + (self.offsets.len() + self.lengths.len()) * size_of::<u32>()
     }
 
-    pub fn rect(&self) -> Rect<usize> {
-        self.rect
-    }
-
     pub fn raster(&self) -> &R {
         &self.raster
     }
@@ -167,6 +161,7 @@ impl<R: Raster> Walk for Cached<R> {
     #[inline(always)]
     fn for_each(
         &self,
+        _rect: &Rect<usize>,
         id: SegmentId,
         segment: &Segment<f32>,
         width: f32,

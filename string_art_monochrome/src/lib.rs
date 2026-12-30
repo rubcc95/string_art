@@ -1,19 +1,45 @@
 //! The single-color schedule: one black layer drawn a fixed number of times.
 
-use string_art_color::Color;
 use string_art_core::geometry::Rect;
-use string_art_core::{Canvas, Frac, Layer, Layers, RectAreaError, Schedule, frac_from_u8};
+use string_art_core::{ActiveLayer, Frac, Schedule, frac_from_u8};
 
-/// Draws the only layer `threads` times.
-#[derive(Clone, Copy, Debug)]
+/// Draws a single layer of pixel energies `threads` times.
+#[derive(Clone, Debug)]
 pub struct Monochrome {
+    rect: Rect<usize>,
+    weights: Vec<Frac>,
+    width: f32,
     threads: u32,
 }
 
 impl Monochrome {
+    /// Builds a monochrome schedule covering `rect` with `weights`.
+    ///
+    /// # Panics
+    /// If `weights.len() != rect.area()`.
     #[inline]
-    pub fn new(threads: u32) -> Self {
-        Self { threads }
+    pub fn new(rect: Rect<usize>, weights: Vec<Frac>, threads: u32) -> Self {
+        assert_eq!(weights.len(), rect.area(), "weights must cover rect");
+        Self {
+            rect,
+            weights,
+            width: 1.0,
+            threads,
+        }
+    }
+
+    /// The same schedule, drawn with a thread `width` pixels wide.
+    #[inline]
+    pub fn with_width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// The same schedule, yielding `threads` steps.
+    #[inline]
+    pub fn with_threads(mut self, threads: u32) -> Self {
+        self.threads = threads;
+        self
     }
 
     /// Number of threads the schedule yields from now on.
@@ -21,20 +47,21 @@ impl Monochrome {
         self.threads = threads;
     }
 
+    #[inline]
     pub fn threads(&self) -> u32 {
         self.threads
     }
 
-    /// The black layer of `weights`.
+    /// Remaining energy of every pixel, row-major.
     #[inline]
-    pub fn layer(weights: Vec<Frac>) -> Layer<Black> {
-        Layer::new(Black, weights)
+    pub fn weights(&self) -> &[Frac] {
+        &self.weights
     }
 
-    /// The layers of a monochrome computation: the black layer of `weights`,
-    /// which must cover `rect`.
-    pub fn layers(rect: Rect<usize>, weights: Vec<Frac>) -> Result<Layers<Black>, RectAreaError> {
-        Layers::new(rect, [Self::layer(weights)])
+    /// Width of the thread, in pixels.
+    #[inline]
+    pub fn width(&self) -> f32 {
+        self.width
     }
 
     /// Inverted luma of every pixel, in row-major order.
@@ -63,26 +90,45 @@ impl Monochrome {
         Ok(weights)
     }
 
-    /// The layers of `image`, inverted luma, row-major.
+    /// Builds a monochrome schedule from `image`, inverted luma, row-major.
     #[cfg(feature = "image")]
-    pub fn layers_from_image(
+    pub fn from_image(
         image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
-    ) -> Layers<Black> {
+        threads: u32,
+    ) -> Self {
         let (width, height) = image.dimensions();
-        Self::layers(
+        Self::new(
             Rect::new(height as usize, width as usize),
             Self::weights_from_image(image),
+            threads,
         )
-        .expect("an image covers its own rectangle")
     }
 }
 
 impl Schedule for Monochrome {
+    type Plane = Vec<Frac>;
+
     #[inline]
-    fn next(&mut self, _: &mut Canvas<'_>) -> Option<usize> {
-        self.threads.checked_sub(1).map(|threads| {
-            self.threads = threads;
-            0
+    fn rect(&self) -> Rect<usize> {
+        self.rect
+    }
+
+    #[inline]
+    fn layers(&self) -> impl ExactSizeIterator<Item = (&Vec<Frac>, f32)> {
+        core::iter::once((&self.weights, self.width))
+    }
+
+    #[inline]
+    fn next(
+        &mut self,
+        _: impl FnMut(usize, &Vec<Frac>),
+    ) -> Option<ActiveLayer<'_, Vec<Frac>>> {
+        let threads = self.threads.checked_sub(1)?;
+        self.threads = threads;
+        Some(ActiveLayer {
+            index: 0,
+            width: self.width,
+            plane: &mut self.weights,
         })
     }
 
@@ -99,31 +145,6 @@ fn weight_of<P: image::Pixel<Subpixel = u8>>(mut pixel: P) -> Frac {
     pixel.invert();
     let [luma] = pixel.to_luma().0;
     frac_from_u8(luma)
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Black;
-
-impl Color for Black {
-    type Unit = u8;
-    #[inline]
-    fn r(&self) -> u8 {
-        0
-    }
-    #[inline]
-    fn g(&self) -> u8 {
-        0
-    }
-    #[inline]
-    fn b(&self) -> u8 {
-        0
-    }
-}
-
-impl core::fmt::Display for Black {
-    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        Ok(())
-    }
 }
 
 #[cfg(all(test, feature = "image"))]

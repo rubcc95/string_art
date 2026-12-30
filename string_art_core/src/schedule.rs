@@ -1,45 +1,45 @@
 //! Which layer is drawn next.
 
-use crate::layer::Canvas;
+use crate::geometry::Rect;
+use crate::plane::Plane;
 
-/// Decides which layer the computation draws next.
+/// The layer a [`Schedule`] hands to the computation for one step.
+pub struct ActiveLayer<'a, P> {
+    pub index: usize,
+    pub width: f32,
+    pub plane: &'a mut P,
+}
+
+/// Owns the energy planes of a computation and decides which layer is drawn
+/// next.
 ///
-/// It knows nothing of boards, walkers or criteria: it only picks layers by
-/// their position in the [`Layers`](crate::Layers) and, if it needs to, changes
-/// their weights through the [`Canvas`] it receives.
-///
-/// [`Sequence`] turns any iterator of positions into a schedule.
+/// It knows nothing of boards, walkers or criteria: it only exposes the grid
+/// rectangle, its layers for initialization/decay updates, and the active layer
+/// for each step. If it changes what a layer's [`Plane::get`] yields outside
+/// of drawing, it calls the `refresh` callback with that layer's index and
+/// updated plane so the computation can rebuild its criterion state.
 pub trait Schedule {
-    /// Called once, before the computation looks at the weights for the first
-    /// time. Nothing by default.
-    #[inline]
-    fn prepare(&mut self, _canvas: &mut Canvas<'_>) {}
+    /// Plane type stored by the schedule.
+    type Plane: Plane;
 
-    /// The position of the next layer to draw, or `None` once it is over.
-    fn next(&mut self, canvas: &mut Canvas<'_>) -> Option<usize>;
+    /// The pixel rectangle the planes cover.
+    fn rect(&self) -> Rect<usize>;
 
-    /// Number of layers left, if known.
+    /// Read-only view of every layer's plane and thread width, in index order.
+    fn layers(&self) -> impl ExactSizeIterator<Item = (&Self::Plane, f32)>;
+
+    /// The next layer to draw, or `None` once it is over.
+    ///
+    /// Call `refresh(layer, plane)` for any layer whose visible values changed
+    /// outside of drawing.
+    fn next(
+        &mut self,
+        refresh: impl FnMut(usize, &Self::Plane),
+    ) -> Option<ActiveLayer<'_, Self::Plane>>;
+
+    /// Number of steps left, if known.
     #[inline]
     fn remaining(&self) -> Option<usize> {
         None
-    }
-}
-
-/// A fixed sequence of layer positions.
-#[derive(Clone, Debug)]
-pub struct Sequence<I>(pub I);
-
-impl<I: Iterator<Item = usize>> Schedule for Sequence<I> {
-    #[inline]
-    fn next(&mut self, _: &mut Canvas<'_>) -> Option<usize> {
-        self.0.next()
-    }
-
-    #[inline]
-    fn remaining(&self) -> Option<usize> {
-        match self.0.size_hint() {
-            (lower, Some(upper)) if lower == upper => Some(lower),
-            _ => None,
-        }
     }
 }

@@ -66,7 +66,7 @@ where
     let ellipse = Ellipse::new(Rect::new(size as f32, size as f32), Circular(0.1), nails, min)
         .expect("board");
     let rect = Rect::new(size, size);
-    let layers = Monochrome::layers(rect, weights(size)).expect("layers");
+    let schedule = Monochrome::new(rect, weights(size), steps);
     let setup = Instant::now();
     let walk = make_walk(&ellipse, rect);
     let computation = Computation::new(
@@ -74,8 +74,7 @@ where
         ellipse,
         walk,
         criterion,
-        layers,
-        Monochrome::new(steps),
+        schedule,
         Decay::Flat(Frac::from_num(0.2)),
     );
     let setup = setup.elapsed().as_secs_f64();
@@ -125,7 +124,7 @@ fn main() {
         }};
     }
 
-    let clip = |_: &BenchBoard, rect| Clip::new(rect);
+    let clip = |_: &BenchBoard, _rect| Clip::new();
     let cached = |b: &BenchBoard, rect| {
         Cached::from_segments(b.segments(), rect, usize::MAX).expect("cache")
     };

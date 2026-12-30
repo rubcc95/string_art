@@ -1,11 +1,10 @@
 //! Concentric rings, to draw the threads from the border towards the center.
 //!
-//! 1. [`Layout`]: the board is split in rings of equal area, following its own
-//!    shape: the depth of a pixel is the height of a membrane fixed to the
-//!    border of the board and inflated with uniform pressure.
-//! 2. [`ChordStats`]: every segment of the board belongs to the phase of the
-//!    deepest ring it touches, and the mean length a segment of each phase
-//!    runs in each ring is measured.
+//! 1. [`layout`]: the board is split in rings of equal area, following its own
+//!    shape (skipping the membrane solver when there is only one ring).
+//! 2. [`chord_lengths`]: every segment belongs to the phase of the deepest ring
+//!    it touches, and the mean length a segment of each phase runs in each ring
+//!    is measured.
 //! 3. [`allocate`]: the threads of every color are split among the phases so
 //!    that what shows in each ring follows the dithering, knowing that the
 //!    threads of the outer phases, laid first, hide the ones that pass below.
@@ -17,20 +16,6 @@ mod allocation;
 mod chords;
 mod layout;
 
-pub use allocation::{Allocation, allocate};
-pub use chords::ChordStats;
-pub use layout::{Layout, OUTSIDE};
-
-/// How the rings are formed and filled.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RingOptions {
-    /// Number of rings, in `1..=254`. One ring only restricts the threads to
-    /// the board.
-    pub count: u8,
-}
-
-impl Default for RingOptions {
-    fn default() -> Self {
-        Self { count: 1 }
-    }
-}
+pub(crate) use allocation::{ColorInput, allocate};
+pub(crate) use chords::chord_lengths;
+pub(crate) use layout::{OUTSIDE, layout};

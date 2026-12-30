@@ -30,7 +30,7 @@ const MIN_DISTANCE: usize = 2;
 const STEPS: u32 = 60;
 
 type TestBoard = Ellipse<Circular>;
-type TestComputation<C, W> = Computation<TestBoard, W, C, Monochrome, Serial, Black>;
+type TestComputation<C, W> = Computation<TestBoard, W, C, Monochrome, Serial>;
 
 fn ellipse() -> Ellipse<Circular> {
     Ellipse::new(
@@ -62,6 +62,7 @@ fn rect() -> Rect<usize> {
 /// from it.
 fn computation<C: Criterion, W: Walk>(
     criterion: C,
+    decay: Decay,
     walk: impl FnOnce(&TestBoard) -> W,
 ) -> TestComputation<C, W> {
     let board = ellipse();
@@ -71,14 +72,13 @@ fn computation<C: Criterion, W: Walk>(
         board,
         walk,
         criterion,
-        Monochrome::layers(rect(), weights()).expect("invalid map"),
-        Monochrome::new(STEPS),
-        DECAYS[0],
+        Monochrome::new(rect(), weights(), STEPS),
+        decay,
     )
 }
 
 fn clip(_: &TestBoard) -> Clip {
-    Clip::new(rect())
+    Clip::new()
 }
 
 fn cached(board: &TestBoard) -> Cached {
@@ -112,10 +112,11 @@ fn reduce_line(
     weights: &[Frac],
     decay: Decay,
 ) -> (Scalar, u32) {
-    let clip = Clip::new(rect());
+    let r = rect();
+    let clip = Clip::new();
     let mut total = Scalar::ZERO;
     let mut len = 0u32;
-    clip.for_each(key, segment, 1.0, |index, _| {
+    clip.for_each(&r, key, segment, 1.0, |index, _| {
         total += Scalar::from_bits(u64::from(reduction(decay, weights[index]).to_bits()));
         len += 1;
     });
@@ -130,10 +131,11 @@ fn reduce_strip(
     weights: &[Frac],
     decay: Decay,
 ) -> (Scalar, u32) {
-    let clip = Clip::with_raster(rect(), Strip::new(3.0));
+    let r = rect();
+    let clip = Clip::with_raster(Strip::new(3.0));
     let mut total = Scalar::ZERO;
     let mut len = 0u32;
-    clip.for_each(key, segment, 1.0, |index, coverage| {
+    clip.for_each(&r, key, segment, 1.0, |index, coverage| {
         total += Scalar::from_bits(u64::from(
             reduction_covered(decay, weights[index], coverage).to_bits(),
         ));
@@ -182,23 +184,19 @@ fn naive_best(
 }
 
 /// Runs `computation` step by step, checking every step against the naive
-/// search. Halfway through it changes the decay.
+/// search.
 fn check_against_naive<W: Walk, C: Criterion>(
     mut computation: TestComputation<C, W>,
-    decays: [Decay; 2],
     alpha: Option<f64>,
     reduce: Reduce,
 ) {
     for step in 0..STEPS {
-        if step == STEPS / 2 {
-            computation.set_decay(decays[1]);
-        }
         let decay = computation.decay();
         let expected = naive_best(
             computation.board(),
             |id| computation.is_used(id),
             computation.anchor(0),
-            computation.layers().weights(0),
+            computation.schedule().weights(),
             decay,
             alpha,
             reduce,
@@ -229,42 +227,48 @@ const DECAYS: [Decay; 2] = [
 
 #[test]
 fn squared_error_matches_naive_search_clip() {
-    let computation = computation(SquaredError, clip);
-    check_against_naive(computation, DECAYS, None, reduce_line);
+    for decay in DECAYS {
+        let computation = computation(SquaredError, decay, clip);
+        check_against_naive(computation, None, reduce_line);
+    }
 }
 
 #[test]
 fn squared_error_matches_naive_search_cached() {
-    let computation = computation(SquaredError, cached);
-    check_against_naive(computation, DECAYS, None, reduce_line);
+    for decay in DECAYS {
+        let computation = computation(SquaredError, decay, cached);
+        check_against_naive(computation, None, reduce_line);
+    }
 }
 
 #[test]
 fn squared_error_alpha_matches_naive_search() {
-    for alpha in [0.3, 1.0] {
-        let computation = computation(SquaredErrorAlpha::new(alpha), cached);
-        check_against_naive(computation, DECAYS, Some(alpha), reduce_line);
+    for decay in DECAYS {
+        for alpha in [0.3, 1.0] {
+            let computation = computation(SquaredErrorAlpha::new(alpha), decay, cached);
+            check_against_naive(computation, Some(alpha), reduce_line);
+        }
     }
 }
 
 #[test]
 fn alpha_zero_picks_like_squared_error() {
-    let plain = computation(SquaredError, clip);
-    let alpha = computation(SquaredErrorAlpha::new(0.), clip);
+    let plain = computation(SquaredError, DECAYS[0], clip);
+    let alpha = computation(SquaredErrorAlpha::new(0.), DECAYS[0], clip);
     assert_eq!(trace(plain), trace(alpha));
 }
 
 #[test]
 fn explicit_mean_matches_default_constructor() {
-    let default = computation(Mean, clip);
-    let explicit = computation(Mean, clip);
+    let default = computation(Mean, DECAYS[0], clip);
+    let explicit = computation(Mean, DECAYS[0], clip);
     assert_eq!(trace(default), trace(explicit));
 }
 
 #[test]
 fn squared_error_differs_from_mean() {
-    let mean = computation(Mean, clip);
-    let squared = computation(SquaredError, clip);
+    let mean = computation(Mean, DECAYS[0], clip);
+    let squared = computation(SquaredError, DECAYS[0], clip);
     assert_ne!(trace(mean), trace(squared));
 }
 
@@ -280,7 +284,7 @@ fn reduction_stays_in_range() {
 }
 
 fn strip_clip(_: &TestBoard) -> Clip<Strip> {
-    Clip::with_raster(rect(), Strip::new(3.0))
+    Clip::with_raster(Strip::new(3.0))
 }
 
 fn strip_cached(board: &TestBoard) -> Cached<Strip> {
@@ -292,25 +296,29 @@ fn strip_cached(board: &TestBoard) -> Cached<Strip> {
 /// computes them from the weights, which the decay scales by the coverage.
 #[test]
 fn squared_error_matches_naive_search_with_a_strip() {
-    let clip = computation(SquaredError, strip_clip);
-    check_against_naive(clip, DECAYS, None, reduce_strip);
+    for decay in DECAYS {
+        let clip = computation(SquaredError, decay, strip_clip);
+        check_against_naive(clip, None, reduce_strip);
 
-    let cached = computation(SquaredError, strip_cached);
-    check_against_naive(cached, DECAYS, None, reduce_strip);
+        let cached = computation(SquaredError, decay, strip_cached);
+        check_against_naive(cached, None, reduce_strip);
+    }
 }
 
 #[test]
 fn squared_error_alpha_matches_naive_search_with_a_strip() {
-    for alpha in [0.3, 1.0] {
-        let computation = computation(SquaredErrorAlpha::new(alpha), strip_cached);
-        check_against_naive(computation, DECAYS, Some(alpha), reduce_strip);
+    for decay in DECAYS {
+        for alpha in [0.3, 1.0] {
+            let computation = computation(SquaredErrorAlpha::new(alpha), decay, strip_cached);
+            check_against_naive(computation, Some(alpha), reduce_strip);
+        }
     }
 }
 
 #[test]
 fn anti_aliased_mean_and_squared_error_run_and_differ() {
-    let mean = computation(Mean, strip_clip);
-    let squared = computation(SquaredError, strip_clip);
+    let mean = computation(Mean, DECAYS[0], strip_clip);
+    let squared = computation(SquaredError, DECAYS[0], strip_clip);
     assert_ne!(trace(mean), trace(squared));
 }
 

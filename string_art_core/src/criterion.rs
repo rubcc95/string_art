@@ -19,11 +19,12 @@
 use crate::coverage::Coverage;
 use crate::decay::Decay;
 use crate::geometry::Rect;
+use crate::plane::Plane;
 use crate::num::Frac;
 
 /// Scores candidate lines from their pixels.
 pub trait Criterion {
-    /// State kept per layer, built from its weights.
+    /// State kept per layer, built from its plane.
     type State;
 
     /// What is accumulated over the pixels of one candidate.
@@ -33,24 +34,24 @@ pub trait Criterion {
     /// id.
     type Score: Copy + Ord + Default;
 
-    /// Builds the state of a layer whose weights cover `rect`. Called at the
-    /// start, whenever the decay changes and whenever the weights change from
-    /// outside the computation.
-    fn init(&self, rect: Rect<usize>, weights: &[Frac], decay: Decay) -> Self::State;
+    /// Builds the state of a layer whose plane covers `rect`. Called at the
+    /// start, whenever the decay changes and whenever the schedule refreshes
+    /// the layer.
+    fn init<P: Plane>(&self, rect: Rect<usize>, plane: &P, decay: Decay) -> Self::State;
 
     /// Adds a pixel of the candidate: its index and how much of it the thread
-    /// covers. Its weight is `weights[pixel]`.
+    /// covers. Its energy is `plane.get(pixel)`.
     ///
-    /// The weight is read here, not by the caller, so a criterion that does
+    /// The energy is read here, not by the caller, so a criterion that does
     /// not need it reads nothing: for a pixel covered whole
     /// ([`Coverage::is_full`]) the squared error only reads its own table. An
     /// unused read still costs its bounds check, and in wasm that one extra
     /// live value in the hottest loop is enough to make Cranelift spill.
-    fn add(
+    fn add<P: Plane>(
         &self,
         state: &Self::State,
         acc: &mut Self::Acc,
-        weights: &[Frac],
+        plane: &P,
         pixel: usize,
         coverage: Coverage,
     );
@@ -58,8 +59,8 @@ pub trait Criterion {
     /// The score of the candidate whose pixels were added to `acc`.
     fn finish(&self, state: &Self::State, acc: Self::Acc) -> Self::Score;
 
-    /// The weight of `pixel` is now `weight` (the decay of a drawn line).
-    /// Nothing to do by default.
+    /// The visible energy of `pixel` is now `weight` (after the decay of a
+    /// drawn line). Nothing to do by default.
     #[inline(always)]
     fn update(&self, _state: &mut Self::State, _pixel: usize, _weight: Frac) {}
 }

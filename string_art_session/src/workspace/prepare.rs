@@ -29,9 +29,9 @@ use std::time::Duration;
 use image::{GenericImageView, Luma, Pixel as _, Rgba, RgbaImage, imageops};
 use rust_i18n::t;
 use string_art::{
-    Black, Board, Cached, Clip, Color, Criterion, Decay, Ellipse, Frac, Layers, Mean, Monochrome,
+    Board, Cached, Clip, Criterion, Decay, Ellipse, Frac, Mean, Monochrome,
     SquaredError, SquaredErrorAlpha, Walk,
-    computation::{Cancelled, ComputationExecutor},
+    computation::ComputationExecutor,
     ellipse,
     geometry::Rect,
     nails::{Anchor, Circular, NailShape, Point},
@@ -45,7 +45,7 @@ use crate::memory::{self, Lease};
 use crate::settings::{SelectionCriterion, Settings};
 
 use super::ellipse::EllipseFrame;
-use super::computation::{Computation, LineLegend, NailLegend};
+use super::computation::{Computation, LineLegend, NailLegend, Ready, Startable};
 
 /// Wait after the last request before starting a build.
 const PREPARE_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -61,11 +61,12 @@ macro_rules! prep_log {
     };
 }
 
-/// A ready-to-run computation together with the share of the memory budget its
-/// board, weights and line cache hold. The leases are returned when the
-/// computation is dropped.
+/// A prepared board, walker, criterion and schedule together with the share of
+/// the memory budget they hold. Turning it into a [`RunningComputation`] via
+/// [`Self::start`] consumes the prepared state and keeps the leases alive for
+/// the duration of the run.
 pub struct PreparedComputation {
-    computation: Box<dyn Computation>,
+    startable: Box<dyn Startable>,
     /// What the indices of its lines mean.
     legend: Arc<dyn LineLegend>,
     _lease: Lease<'static>,
@@ -74,12 +75,43 @@ pub struct PreparedComputation {
 }
 
 impl PreparedComputation {
+    pub fn rect(&self) -> Rect<usize> {
+        self.startable.rect()
+    }
+
+    pub fn legend(&self) -> &Arc<dyn LineLegend> {
+        &self.legend
+    }
+
+    /// Starts the computation on a worker thread with the final `decay` and
+    /// `threads`.
+    pub fn start(self, decay: Decay, threads: u32) -> RunningComputation {
+        RunningComputation {
+            computation: self.startable.start(decay, threads),
+            legend: self.legend,
+            _lease: self._lease,
+            _cache_lease: self._cache_lease,
+        }
+    }
+}
+
+/// A running computation together with the memory leases inherited from its
+/// [`PreparedComputation`].
+pub struct RunningComputation {
+    computation: Box<dyn Computation>,
+    legend: Arc<dyn LineLegend>,
+    _lease: Lease<'static>,
+    _cache_lease: Option<Lease<'static>>,
+}
+
+impl RunningComputation {
+    #[allow(dead_code)]
     pub fn legend(&self) -> &Arc<dyn LineLegend> {
         &self.legend
     }
 }
 
-impl Deref for PreparedComputation {
+impl Deref for RunningComputation {
     type Target = dyn Computation;
 
     fn deref(&self) -> &Self::Target {
@@ -87,7 +119,7 @@ impl Deref for PreparedComputation {
     }
 }
 
-impl DerefMut for PreparedComputation {
+impl DerefMut for RunningComputation {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut *self.computation
     }
@@ -321,14 +353,8 @@ where
     weights.extend_from_slice(&image.weights);
 
     let rect = Rect::new(image.height, image.width);
-    let layers = Monochrome::layers(rect, weights)
-        .map_err(|error| PrepareError::Message(error.to_string()))?;
-    let colors = layers
-        .colors()
-        .iter()
-        .map(|color| [color.r(), color.g(), color.b()])
-        .collect();
-    let legend: Arc<dyn LineLegend> = Arc::new(NailLegend::<N>::new(colors));
+    let schedule = Monochrome::new(rect, weights, settings.threads);
+    let legend: Arc<dyn LineLegend> = Arc::new(NailLegend::<N>::new(vec![[0, 0, 0]]));
 
     let mut cache_lease = None;
     let walk = if settings.cached {
@@ -351,24 +377,15 @@ where
     let parts = Parts {
         exec,
         board: ellipse,
-        layers,
-        schedule: Monochrome::new(settings.threads),
-        decay: Decay::Flat(frac(settings.decay)),
-        cancel,
+        schedule,
     };
-    let computation = match walk {
-        Some(cached) => parts.with_walk(&settings, cached)?,
-        None => parts.with_walk(&settings, Clip::new(rect))?,
+    let startable = match walk {
+        Some(cached) => parts.with_walk(&settings, cached),
+        None => parts.with_walk(&settings, Clip::new()),
     };
-
-    // With abort, a batch that panicked on another thread does not reach
-    // this one: the executor is poisoned and the first line is garbage.
-    if computation.is_poisoned() {
-        return Err(internal_error());
-    }
 
     Ok(PreparedComputation {
-        computation,
+        startable,
         legend,
         _lease: lease,
         _cache_lease: cache_lease,
@@ -377,21 +394,18 @@ where
 
 /// Everything a computation needs except the walker and the criterion, which
 /// pick its type, together with the nails.
-struct Parts<'a, B> {
+struct Parts<B> {
     exec: PoolExec,
     board: B,
-    layers: Layers<Black>,
     schedule: Monochrome,
-    decay: Decay,
-    cancel: &'a AtomicBool,
 }
 
-impl<B> Parts<'_, B>
+impl<B> Parts<B>
 where
     B: Board<Anchor = Anchor> + Send + Sync + 'static,
 {
     /// Picks the criterion of `settings` for `walk`.
-    fn with_walk<W>(self, settings: &Settings, walk: W) -> Result<Box<dyn Computation>, PrepareError>
+    fn with_walk<W>(self, settings: &Settings, walk: W) -> Box<dyn Startable>
     where
         W: Walk + Send + Sync + 'static,
     {
@@ -406,32 +420,26 @@ where
         }
     }
 
-    fn finish<W, C>(self, walk: W, criterion: C) -> Result<Box<dyn Computation>, PrepareError>
+    fn finish<W, C>(self, walk: W, criterion: C) -> Box<dyn Startable>
     where
         W: Walk + 'static,
         C: Criterion + 'static,
         PoolExec: ComputationExecutor<B, W, C>,
-        string_art::Computation<B, W, C, Monochrome, PoolExec, Black>: Computation,
+        Ready<B, W, C, Monochrome, PoolExec>: Startable,
     {
-        let computation = string_art::Computation::new_with_cancel(
-            self.exec,
-            self.board,
+        Box::new(Ready {
+            exec: self.exec,
+            board: self.board,
             walk,
             criterion,
-            self.layers,
-            self.schedule,
-            self.decay,
-            self.cancel,
-        )
-        .map_err(|Cancelled| PrepareError::Cancelled)?;
-        Ok(Box::new(computation))
+            prepared: self.schedule,
+        })
     }
 }
 
-/// Applies the settings that do not need a rebuild of the board.
-pub fn apply_runtime_settings(computation: &mut PreparedComputation, settings: Settings) {
-    computation.set_decay(Decay::Flat(frac(settings.decay)));
-    computation.set_threads(settings.threads);
+/// Decay rule corresponding to `settings`.
+pub fn decay_from(settings: Settings) -> Decay {
+    Decay::Flat(frac(settings.decay))
 }
 
 fn frac(value: f32) -> Frac {

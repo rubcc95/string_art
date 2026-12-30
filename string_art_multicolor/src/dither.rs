@@ -10,7 +10,7 @@
 
 use string_art_color::{Color, Image};
 
-use crate::rings::OUTSIDE;
+pub const OUTSIDE: u8 = crate::rings::OUTSIDE;
 use crate::space::{Channel, Coords, Diffusion, Selection, srgb_of, srgb_to_linear};
 
 /// Neighbours receiving the error, as `(dx, dy, weight)` when travelling to

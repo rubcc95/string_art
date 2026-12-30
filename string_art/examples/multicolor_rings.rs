@@ -45,17 +45,6 @@ fn main() {
         Thread::new([0.05, 0.05, 0.05], 0.9, width),
         Thread::new([0.95, 0.95, 0.95], 0.9, width),
     ];
-    let multicolor = Multicolor::from_image(
-        &image,
-        palette.clone(),
-        THREADS,
-        OkLab,
-        LinearRgb,
-        Dithered,
-        RingOptions { count: rings },
-    )
-    .expect("palette");
-
     let board = Ellipse::new(
         Rect::new(SIZE as f32, SIZE as f32),
         nails::Circular(0.1),
@@ -66,25 +55,37 @@ fn main() {
     let rect = Rect::new(SIZE as usize, SIZE as usize);
 
     let start = Instant::now();
-    let (layers, schedule) = multicolor.for_board(|p| board.is_inside(p), board.segments());
+    let prepared = Multicolor::new(
+        &image,
+        &board,
+        palette.clone(),
+        OkLab,
+        LinearRgb,
+        Dithered,
+        rings,
+    )
+    .expect("palette");
+    let plan = prepared.plan(THREADS);
+    let counts: Vec<u64> = (0..prepared.num_colors())
+        .map(|c| prepared.pixel_count(c))
+        .collect();
+    let schedule = prepared.start(THREADS);
     let mut computation = Computation::new(
         SerialExec,
         board,
-        Clip::new(rect),
+        Clip::new(),
         Mean,
-        layers,
         schedule,
         Decay::Percentage(Frac::from_num(0.5)),
     );
     let prepared = start.elapsed();
 
-    let schedule = computation.schedule();
     println!("rings: {rings}, width: {width}, prepared in {prepared:?}");
-    println!("pixels per color: {:?}", schedule.counts());
-    println!("threads per color: {:?}", schedule.quotas());
-    println!("coverage: {:.3}", schedule.coverage());
-    for (color, row) in schedule.phase_quotas().iter().enumerate() {
-        println!("  color {color}, threads per phase (outer first): {row:?}");
+    println!("pixels per color: {counts:?}");
+    println!("threads per color: {:?}", plan.quotas);
+    println!("coverage: {:.3}", plan.coverage);
+    for (color, pq) in plan.phase_quotas.iter().enumerate() {
+        println!("  color {color}, threads per phase (outer first): {pq:?}");
     }
 
     let steps: Vec<_> = computation

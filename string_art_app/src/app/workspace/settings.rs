@@ -247,8 +247,7 @@ impl Workspace {
             .push(super::ComputationTab::new(index + 1, settings));
 
         match ready {
-            Some(mut computation) => {
-                super::prepare::apply_runtime_settings(&mut computation, settings);
+            Some(computation) => {
                 self.computations[index].launch(computation, cx.background_executor());
                 self.ensure_polling(cx);
                 self.schedule_current();

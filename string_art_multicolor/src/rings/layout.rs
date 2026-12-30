@@ -1,6 +1,7 @@
 //! Which ring every pixel belongs to.
 
 use std::f32::consts::PI;
+use std::sync::Arc;
 
 use string_art_core::geometry::{Point, Rect};
 
@@ -13,75 +14,59 @@ const MAX_SWEEPS: usize = 100_000;
 /// highest one in a sweep. Only the order of the depths matters.
 const TOLERANCE: f32 = 1e-5;
 
-/// Ring of every pixel of a `rect`, row-major.
-#[derive(Clone, Debug)]
-pub struct Layout {
+/// Splits the pixels whose center `inside` accepts in `count` rings of
+/// (almost) the same number of pixels, by depth.
+///
+/// Returns `(ring_of, ring_pixels)`: `ring_of` has one ring index per pixel
+/// (`0..count` or [`OUTSIDE`]), row-major; `ring_pixels` has the pixel count of
+/// each ring.
+///
+/// When `count == 1`, skips the membrane solver and only masks the board.
+///
+/// # Panics
+/// If `count` is not in `1..=254`.
+pub(crate) fn layout(
     rect: Rect<usize>,
     count: u8,
-    ring_of: Vec<u8>,
-    pixels: Vec<u64>,
-}
+    inside: impl Fn(Point<f32>) -> bool,
+) -> (Arc<[u8]>, Vec<u64>) {
+    assert!((1..OUTSIDE).contains(&count), "rings in 1..=254");
+    let (width, height) = (rect.width, rect.height);
+    let mut ring_of = vec![OUTSIDE; width * height];
 
-impl Layout {
-    /// Splits the pixels whose center `inside` accepts in `count` rings of
-    /// (almost) the same number of pixels, by depth.
-    ///
-    /// # Panics
-    /// If `count` is not in `1..=254`.
-    pub fn new(rect: Rect<usize>, count: u8, inside: impl Fn(Point<f32>) -> bool) -> Self {
-        assert!((1..OUTSIDE).contains(&count), "rings in 1..=254");
-        let (width, height) = (rect.width, rect.height);
-        let mut members = Vec::new();
+    if count == 1 {
+        let mut inside_count = 0u64;
         for y in 0..height {
             for x in 0..width {
                 if inside(Point::new(x as f32 + 0.5, y as f32 + 0.5)) {
-                    members.push(y * width + x);
+                    ring_of[y * width + x] = 0;
+                    inside_count += 1;
                 }
             }
         }
-        let depth = membrane(rect, &members);
+        return (Arc::from(ring_of), vec![inside_count]);
+    }
 
-        let mut order: Vec<usize> = (0..members.len()).collect();
-        order.sort_by(|&a, &b| depth[a].total_cmp(&depth[b]).then(a.cmp(&b)));
-        let mut ring_of = vec![OUTSIDE; width * height];
-        let mut pixels = vec![0u64; usize::from(count)];
-        let total = members.len();
-        for (rank, &member) in order.iter().enumerate() {
-            let ring = rank * usize::from(count) / total;
-            ring_of[members[member]] = ring as u8;
-            pixels[ring] += 1;
-        }
-        Self {
-            rect,
-            count,
-            ring_of,
-            pixels,
+    let mut members = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            if inside(Point::new(x as f32 + 0.5, y as f32 + 0.5)) {
+                members.push(y * width + x);
+            }
         }
     }
+    let depth = membrane(rect, &members);
 
-    pub fn rect(&self) -> Rect<usize> {
-        self.rect
+    let mut order: Vec<usize> = (0..members.len()).collect();
+    order.sort_by(|&a, &b| depth[a].total_cmp(&depth[b]).then(a.cmp(&b)));
+    let mut pixels = vec![0u64; usize::from(count)];
+    let total = members.len();
+    for (rank, &member) in order.iter().enumerate() {
+        let ring = rank * usize::from(count) / total;
+        ring_of[members[member]] = ring as u8;
+        pixels[ring] += 1;
     }
-
-    /// Number of rings.
-    pub fn count(&self) -> u8 {
-        self.count
-    }
-
-    /// Ring of every pixel, row-major; [`OUTSIDE`] off the board.
-    pub fn ring_of(&self) -> &[u8] {
-        &self.ring_of
-    }
-
-    /// Pixels in every ring.
-    pub fn pixels(&self) -> &[u64] {
-        &self.pixels
-    }
-
-    /// Pixels on the board.
-    pub fn area(&self) -> u64 {
-        self.pixels.iter().sum()
-    }
+    (Arc::from(ring_of), pixels)
 }
 
 /// Height of a membrane fixed at zero outside of `members` (row-major indices
@@ -144,19 +129,18 @@ mod tests {
     #[test]
     fn rings_have_the_same_pixels() {
         let rect = Rect::new(60, 90);
-        let layout = Layout::new(rect, 5, |p| ellipse(p, 90., 60.));
-        let pixels = layout.pixels();
+        let (ring_of, pixels) = layout(rect, 5, |p| ellipse(p, 90., 60.));
         let (min, max) = (pixels.iter().min().unwrap(), pixels.iter().max().unwrap());
         assert!(max - min <= 1, "{pixels:?}");
-        let inside = layout.ring_of().iter().filter(|&&r| r != OUTSIDE).count();
-        assert_eq!(inside as u64, layout.area());
+        let inside = ring_of.iter().filter(|&&r| r != OUTSIDE).count();
+        assert_eq!(inside as u64, pixels.iter().sum::<u64>());
     }
 
     #[test]
     fn rings_grow_towards_the_center() {
         let (w, h) = (90, 60);
-        let layout = Layout::new(Rect::new(h, w), 4, |p| ellipse(p, w as f32, h as f32));
-        let ring = |x: usize, y: usize| layout.ring_of()[y * w + x];
+        let (ring_of, _) = layout(Rect::new(h, w), 4, |p| ellipse(p, w as f32, h as f32));
+        let ring = |x: usize, y: usize| ring_of[y * w + x];
         assert_eq!(ring(0, 0), OUTSIDE, "corner is off the board");
         assert_eq!(ring(w / 2, h / 2), 3, "center is innermost");
         assert_eq!(ring(1, h / 2), 0, "border is outermost");
@@ -171,8 +155,7 @@ mod tests {
     fn concave_shapes_keep_the_inner_rings_inside() {
         let side = 80;
         let inside = |p: Point<f32>| p.x < 30. || p.y > 50.;
-        let layout = Layout::new(Rect::new(side, side), 4, inside);
-        let ring_of = layout.ring_of();
+        let (ring_of, _) = layout(Rect::new(side, side), 4, inside);
         for y in 0..side {
             for x in 0..side {
                 let ring = ring_of[y * side + x];
@@ -192,8 +175,8 @@ mod tests {
 
     #[test]
     fn one_ring_is_the_board() {
-        let layout = Layout::new(Rect::new(10, 10), 1, |p| p.x < 5.);
-        assert_eq!(layout.pixels(), [50]);
-        assert!(layout.ring_of().iter().all(|&r| r == 0 || r == OUTSIDE));
+        let (ring_of, pixels) = layout(Rect::new(10, 10), 1, |p| p.x < 5.);
+        assert_eq!(pixels, [50]);
+        assert!(ring_of.iter().all(|&r| r == 0 || r == OUTSIDE));
     }
 }

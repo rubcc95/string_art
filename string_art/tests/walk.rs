@@ -5,8 +5,8 @@ use string_art::geometry::Rect;
 use string_art::nails::Circular;
 use string_art::walk::{Cached, Clip, Strip};
 use string_art::{
-    Black, Board, Computation, Coverage, Decay, Ellipse, Executor, Frac, Layer, Layers, Mean,
-    Monochrome, Scalar, Walk, Work, scalar_from_frac,
+    Board, Computation, Coverage, Decay, Ellipse, Executor, Frac, Mean, Monochrome, Scalar, Walk,
+    Work, scalar_from_frac,
 };
 
 /// Minimal single-threaded backend, so the test does not need `string_art_serial`.
@@ -74,12 +74,13 @@ fn strip_cache(board: &TestBoard, rect: Rect<usize>, max_bytes: usize) -> Cached
 /// The index and the coverage of every pixel `walk` visits.
 fn pixels<W: Walk>(
     walk: &W,
+    rect: &Rect<usize>,
     key: usize,
     segment: &string_art::geometry::Segment<f32>,
     width: f32,
 ) -> Vec<(usize, Coverage)> {
     let mut out = Vec::new();
-    walk.for_each(key, segment, width, |index, coverage| {
+    walk.for_each(rect, key, segment, width, |index, coverage| {
         out.push((index, coverage))
     });
     out
@@ -88,13 +89,14 @@ fn pixels<W: Walk>(
 /// `Σ coverage.weigh(value)` along `segment`.
 fn sum<W: Walk>(
     walk: &W,
+    rect: &Rect<usize>,
     key: usize,
     segment: &string_art::geometry::Segment<f32>,
     width: f32,
     values: &[Frac],
 ) -> Scalar {
     let mut total = Scalar::ZERO;
-    walk.for_each(key, segment, width, |index, coverage| {
+    walk.for_each(rect, key, segment, width, |index, coverage| {
         total += scalar_from_frac(coverage.weigh(values[index]));
     });
     total
@@ -108,11 +110,11 @@ fn clip_and_cached_visit_the_same_pixels() {
     let rect = Rect::new(SIZE, SIZE);
     let segments = segments(&board);
 
-    let clip = Clip::new(rect);
+    let clip = Clip::new();
     let cached = cache(&board, rect, usize::MAX);
 
     for (key, segment) in &segments {
-        let visited = pixels(&clip, *key, segment, 1.0);
+        let visited = pixels(&clip, &rect, *key, segment, 1.0);
         assert!(
             visited
                 .iter()
@@ -120,7 +122,7 @@ fn clip_and_cached_visit_the_same_pixels() {
         );
         assert_eq!(
             visited,
-            pixels(&cached, *key, segment, 1.0),
+            pixels(&cached, &rect, *key, segment, 1.0),
             "segment {key} visits other pixels"
         );
     }
@@ -143,7 +145,7 @@ fn cached_computation_matches_clip() {
     let rect = Rect::new(SIZE, SIZE);
     let decay = Decay::Flat(Frac::from_num(0.2));
 
-    let layers = || Monochrome::layers(rect, weights()).expect("invalid map");
+    let schedule = || Monochrome::new(rect, weights(), STEPS);
     let trace = |steps: Vec<string_art::computation::Step<string_art::nails::Anchor>>| {
         steps
             .into_iter()
@@ -161,25 +163,16 @@ fn cached_computation_matches_clip() {
     let clip = Computation::new(
         Serial,
         ellipse(),
-        Clip::new(rect),
+        Clip::new(),
         Mean,
-        layers(),
-        Monochrome::new(STEPS),
+        schedule(),
         decay,
     );
     let clip_steps: Vec<_> = clip.map(|step| step.expect("step failed")).collect();
 
     let board = ellipse();
     let walk = cache(&board, rect, 64 * 1024 * 1024);
-    let cached = Computation::new(
-        Serial,
-        board,
-        walk,
-        Mean,
-        layers(),
-        Monochrome::new(STEPS),
-        decay,
-    );
+    let cached = Computation::new(Serial, board, walk, Mean, schedule(), decay);
     let cached_steps: Vec<_> = cached.map(|step| step.expect("step failed")).collect();
 
     assert_eq!(clip_steps.len(), cached_steps.len());
@@ -201,7 +194,7 @@ type StripCached = Cached<Strip>;
 
 fn strip_walkers(board: &TestBoard, rect: Rect<usize>) -> (StripClip, StripCached) {
     (
-        Clip::with_raster(rect, strip()),
+        Clip::with_raster(strip()),
         strip_cache(board, rect, usize::MAX),
     )
 }
@@ -212,13 +205,13 @@ fn only_the_strip_covers_in_part() {
     let rect = Rect::new(SIZE, SIZE);
     let segments = segments(&board);
     let (clip, _) = strip_walkers(&board, rect);
-    let line = Clip::new(rect);
+    let line = Clip::new();
 
     let mut line_partial = false;
     let mut strip_partial = false;
     for (key, segment) in &segments {
-        line.for_each(*key, segment, 2.0, |_, c| line_partial |= c != Coverage::FULL);
-        clip.for_each(*key, segment, 2.0, |_, c| strip_partial |= c != Coverage::FULL);
+        line.for_each(&rect, *key, segment, 2.0, |_, c| line_partial |= c != Coverage::FULL);
+        clip.for_each(&rect, *key, segment, 2.0, |_, c| strip_partial |= c != Coverage::FULL);
     }
     assert!(!line_partial);
     assert!(strip_partial);
@@ -233,7 +226,7 @@ fn strip_clip_and_cached_visit_the_same_pixels() {
 
     for width in WIDTHS {
         for (key, segment) in &segments {
-            let visited = pixels(&clip, *key, segment, width);
+            let visited = pixels(&clip, &rect, *key, segment, width);
             assert!(
                 visited
                     .iter()
@@ -241,7 +234,7 @@ fn strip_clip_and_cached_visit_the_same_pixels() {
             );
             assert_eq!(
                 visited,
-                pixels(&cached, *key, segment, width),
+                pixels(&cached, &rect, *key, segment, width),
                 "segment {key}, width {width}"
             );
         }
@@ -259,7 +252,7 @@ fn a_decay_never_raises_the_energy_and_a_thinner_thread_takes_less() {
     let (key, segment) = &segments[segments.len() / 2];
     let wear = |width: f32| {
         let mut weights = weights();
-        clip.for_each(*key, segment, width, |index, coverage| {
+        clip.for_each(&rect, *key, segment, width, |index, coverage| {
             weights[index] = decay.apply(weights[index], coverage);
         });
         weights
@@ -302,7 +295,7 @@ fn the_width_changes_the_result_without_rebuilding_the_cache() {
     let len = length(segment);
     let mut last = Scalar::ZERO;
     for width in [0.5f32, 1.0, 2.0, 3.0] {
-        let total = sum(&cached, *key, segment, width, &ones);
+        let total = sum(&cached, &rect, *key, segment, width, &ones);
         let expected = 0.5 * f64::from(width) * f64::from(len);
         let got: f64 = total.to_num();
         assert!(total > last, "a wider thread should weigh more");
@@ -323,18 +316,18 @@ fn the_line_ignores_the_width() {
     let board = board();
     let rect = Rect::new(SIZE, SIZE);
     let segments = segments(&board);
-    let clip = Clip::new(rect);
+    let clip = Clip::new();
     let cached = cache(&board, rect, usize::MAX);
 
     for (key, segment) in &segments {
         for width in [0.1f32, 3.0, 40.0] {
             assert_eq!(
-                pixels(&clip, *key, segment, width),
-                pixels(&clip, *key, segment, 1.0)
+                pixels(&clip, &rect, *key, segment, width),
+                pixels(&clip, &rect, *key, segment, 1.0)
             );
             assert_eq!(
-                pixels(&cached, *key, segment, width),
-                pixels(&cached, *key, segment, 1.0)
+                pixels(&cached, &rect, *key, segment, width),
+                pixels(&cached, &rect, *key, segment, 1.0)
             );
         }
     }
@@ -348,10 +341,8 @@ fn run<W: Walk>(width: f32, decay: Decay, walk: impl FnOnce(&TestBoard) -> W) ->
     let rect = Rect::new(SIZE, SIZE);
     let board = ellipse();
     let walk = walk(&board);
-    let layers: Layers<Black> =
-        Layers::new(rect, [Layer::new(Black, weights()).with_width(width)]).expect("invalid map");
-    let mut computation =
-        Computation::new(Serial, board, walk, Mean, layers, Monochrome::new(STEPS), decay);
+    let schedule = Monochrome::new(rect, weights(), STEPS).with_width(width);
+    let mut computation = Computation::new(Serial, board, walk, Mean, schedule, decay);
     let mut trace = Vec::new();
     for _ in 0..STEPS {
         let segment = computation
@@ -366,7 +357,7 @@ fn run<W: Walk>(width: f32, decay: Decay, walk: impl FnOnce(&TestBoard) -> W) ->
             segment.end.y,
         ));
     }
-    let weights = computation.layers().weights(0).to_vec();
+    let weights = computation.schedule().weights().to_vec();
     (trace, weights)
 }
 
@@ -377,9 +368,8 @@ const RUN_DECAYS: [Decay; 2] = [
 
 #[test]
 fn the_width_of_the_layer_reaches_the_strip() {
-    let rect = Rect::new(SIZE, SIZE);
     for decay in RUN_DECAYS {
-        let make = |_: &TestBoard| Clip::with_raster(rect, strip());
+        let make = |_: &TestBoard| Clip::with_raster(strip());
         let thin = run(0.4, decay, make);
         let thick = run(3.0, decay, make);
         assert_ne!(thin.1, thick.1, "the weights should depend on the width");
@@ -388,9 +378,8 @@ fn the_width_of_the_layer_reaches_the_strip() {
 
 #[test]
 fn the_width_of_the_layer_does_not_reach_the_line() {
-    let rect = Rect::new(SIZE, SIZE);
     for decay in RUN_DECAYS {
-        let make = |_: &TestBoard| Clip::new(rect);
+        let make = |_: &TestBoard| Clip::new();
         assert_eq!(run(0.4, decay, make), run(3.0, decay, make));
         assert_eq!(run(1.0, decay, make), run(7.5, decay, make));
     }
@@ -401,7 +390,7 @@ fn strip_computation_matches_between_clip_and_cached() {
     let rect = Rect::new(SIZE, SIZE);
     for decay in RUN_DECAYS {
         for width in [0.4f32, 1.0, 2.5] {
-            let clip = run(width, decay, |_| Clip::with_raster(rect, strip()));
+            let clip = run(width, decay, |_| Clip::with_raster(strip()));
             let cached = run(width, decay, |board| strip_cache(board, rect, 64 * 1024 * 1024));
             assert_eq!(clip, cached, "width {width}");
         }
@@ -430,17 +419,17 @@ fn a_strip_cache_serves_thinner_threads() {
     let rect = Rect::new(SIZE, SIZE);
     let segments = segments(&board);
     let cached = strip_cache(&board, rect, usize::MAX);
-    let clip = Clip::with_raster(rect, Strip::new(3.0));
+    let clip = Clip::with_raster(Strip::new(3.0));
     for width in [0.2f32, 0.7, 1.5] {
         for (key, segment) in &segments {
-            let visited = pixels(&cached, *key, segment, width);
+            let visited = pixels(&cached, &rect, *key, segment, width);
             assert!(
                 visited
                     .iter()
                     .all(|&(_, coverage)| coverage.mass() > Scalar::ZERO)
             );
             assert_eq!(
-                pixels(&clip, *key, segment, width),
+                pixels(&clip, &rect, *key, segment, width),
                 visited,
                 "segment {key}, width {width}"
             );

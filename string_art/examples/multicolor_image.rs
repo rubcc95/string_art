@@ -6,12 +6,11 @@
 //! cargo run --release -p string_art --features multicolor,serial --example multicolor_image
 //! ```
 
-use image::metadata::CicpTransferCharacteristics::Linear;
 use string_art::color::Image;
 use string_art::geometry::{Rect, Segment};
 use string_art::nails;
 use string_art::*;
-use string_art_multicolor::space::{LinearRgb, OkLab, Srgb};
+use string_art_multicolor::space::{OkLab, Srgb};
 use string_art_multicolor::weighting::{Dithered, Mix, Soft};
 
 const SIZE: u32 = 600;
@@ -39,17 +38,7 @@ fn main() {
         Thread::new([0., 0., 0.], 0.7, WIDTH),          // black
     ];
 
-    let pipeline = Multicolor::from_image(
-        &Image::from(source),
-        palette.clone(),
-        THREADS,
-        Srgb,
-        Srgb,
-        Mix::new(Dithered, Soft::new(OkLab, 0.05), Frac::from_num(0.5)),
-        RingOptions { count: 1 },
-    )
-    .expect("invalid palette");
-
+    let image = Image::from(source);
     let board = Ellipse::new(
         Rect::new(SIZE as f32, SIZE as f32),
         nails::Circular(0.1),
@@ -57,15 +46,23 @@ fn main() {
         MIN_DISTANCE,
     )
     .expect("invalid board");
-    let rect = Rect::new(SIZE as usize, SIZE as usize);
+    let schedule = Multicolor::new(
+        &image,
+        &board,
+        palette.clone(),
+        Srgb,
+        Srgb,
+        Mix::new(Dithered, Soft::new(OkLab, 0.05), Frac::from_num(0.5)),
+        1,
+    )
+    .expect("invalid palette")
+    .start(THREADS);
 
-    let (layers, schedule) = pipeline.for_board(|p| board.is_inside(p), board.segments());
     let computation = Computation::new(
         ThreadsExec::new(16),
         board,
-        Clip::new(rect),
+        Clip::new(),
         Mean,
-        layers,
         schedule,
         Decay::Percentage(Frac::from_num(0.1)),
     );

@@ -279,9 +279,7 @@ impl Workspace {
                 cx.notify();
             }
 
-            prepare::Applied::Ready(mut computation) => {
-                prepare::apply_runtime_settings(&mut computation, self.settings);
-
+            prepare::Applied::Ready(computation) => {
                 if let Some(index) = self.pending_tabs.first().copied() {
                     self.pending_tabs.remove(0);
                     if let Some(tab) = self.computations.get_mut(index) {

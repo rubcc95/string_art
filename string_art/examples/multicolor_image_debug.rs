@@ -42,17 +42,7 @@ fn main() {
         Thread::new([0., 0., 0.], 0.9, WIDTH),          // black
     ];
 
-    let pipeline = Multicolor::from_image(
-        &Image::from(source),
-        palette.clone(),
-        THREADS,
-        OkLab,
-        LinearRgb,
-        Dithered,
-        RingOptions { count: RINGS },
-    )
-    .expect("invalid palette");
-
+    let image = Image::from(source);
     let board = Ellipse::new(
         Rect::new(SIZE as f32, SIZE as f32),
         nails::Circular(0.1),
@@ -60,30 +50,43 @@ fn main() {
         MIN_DISTANCE,
     )
     .expect("invalid board");
-    let rect = Rect::new(SIZE as usize, SIZE as usize);
+    let prepared = Multicolor::new(
+        &image,
+        &board,
+        palette.clone(),
+        OkLab,
+        LinearRgb,
+        Dithered,
+        RINGS,
+    )
+    .expect("invalid palette");
 
-    let (layers, schedule) = pipeline.for_board(|p| board.is_inside(p), board.segments());
+    let plan = prepared.plan(THREADS);
+    println!("rings: {RINGS}, threads: {THREADS}");
+    let counts: Vec<u64> = (0..prepared.num_colors())
+        .map(|c| prepared.pixel_count(c))
+        .collect();
+    println!("pixels per color: {counts:?}");
+    println!("threads per color: {:?}", plan.quotas);
+    println!("coverage: {:.3}", plan.coverage);
+    for c in 0..prepared.num_colors() {
+        println!(
+            "color {c} pixels per ring (outer first): {:?}",
+            prepared.ring_counts(c)
+        );
+    }
+    for (c, pq) in plan.phase_quotas.iter().enumerate() {
+        println!("color {c} threads per phase (outer first): {pq:?}");
+    }
+
     let computation = Computation::new(
         SerialExec,
         board,
-        Clip::new(rect),
+        Clip::new(),
         Mean,
-        layers,
-        schedule,
+        prepared.start(THREADS),
         Decay::Percentage(Frac::from_num(0.1)),
     );
-
-    let p = computation.schedule();
-    println!("rings: {RINGS}, threads: {THREADS}");
-    println!("pixels per color: {:?}", p.counts());
-    println!("threads per color: {:?}", p.quotas());
-    println!("coverage: {:.3}", p.coverage());
-    for (c, r) in p.ring_counts().iter().enumerate() {
-        println!("color {c} pixels per ring (outer first): {r:?}");
-    }
-    for (c, r) in p.phase_quotas().iter().enumerate() {
-        println!("color {c} threads per phase (outer first): {r:?}");
-    }
 
     // One SVG line per thread. The first threads end on top, so they are
     // drawn last.
