@@ -12,7 +12,7 @@ use string_art::color::Image;
 use string_art::geometry::{Rect, Segment};
 use string_art::nails;
 use string_art::*;
-use string_art_multicolor::space::{LinearRgb, OkLab};
+use string_art_multicolor::space::OkLab;
 use string_art_multicolor::weighting::Dithered;
 
 const SIZE: u32 = 600;
@@ -50,16 +50,8 @@ fn main() {
         MIN_DISTANCE,
     )
     .expect("invalid board");
-    let prepared = Multicolor::new(
-        &image,
-        &board,
-        palette.clone(),
-        OkLab,
-        LinearRgb,
-        Dithered,
-        RINGS,
-    )
-    .expect("invalid palette");
+    let prepared = Multicolor::new(&image, &board, palette.clone(), OkLab, Dithered, RINGS)
+        .expect("invalid palette");
 
     let plan = prepared.plan(THREADS);
     println!("rings: {RINGS}, threads: {THREADS}");

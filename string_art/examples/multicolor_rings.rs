@@ -12,7 +12,7 @@ use string_art::color::Image;
 use string_art::geometry::Rect;
 use string_art::nails;
 use string_art::*;
-use string_art_multicolor::space::{LinearRgb, OkLab};
+use string_art_multicolor::space::OkLab;
 use string_art_multicolor::weighting::Dithered;
 
 const SIZE: u32 = 300;
@@ -55,16 +55,8 @@ fn main() {
     let rect = Rect::new(SIZE as usize, SIZE as usize);
 
     let start = Instant::now();
-    let prepared = Multicolor::new(
-        &image,
-        &board,
-        palette.clone(),
-        OkLab,
-        LinearRgb,
-        Dithered,
-        rings,
-    )
-    .expect("palette");
+    let prepared =
+        Multicolor::new(&image, &board, palette.clone(), OkLab, Dithered, rings).expect("palette");
     let plan = prepared.plan(THREADS);
     let counts: Vec<u64> = (0..prepared.num_colors())
         .map(|c| prepared.pixel_count(c))

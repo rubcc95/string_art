@@ -1,15 +1,11 @@
-//! Color spaces for the ditherer, split in the two roles they can play.
+//! Color spaces for the ditherer.
 //!
-//! * [`Diffusion`]: the space where the error is computed and spread. The
-//!   dithering preserves the mean of this space, so it decides what the counts
-//!   mean (linear light makes them follow the light the threads reflect).
-//! * [`Selection`]: the space where the nearest palette color is chosen, by
-//!   squared euclidean distance.
-//!
-//! Linear RGB is the common ground between both, so any selection space works
-//! with any diffusion space without a conversion for each pair.
+//! The error is always computed and spread in linear light, so the counts
+//! follow the light the threads reflect, which is what mixes in the eye. What
+//! can be chosen is the [`Selection`]: the space where the nearest palette
+//! color is looked for, by squared euclidean distance.
 
-/// Three components of a color in the working space of a [`Diffusion`] or a
+/// Three components of a color, in linear light or in the space of a
 /// [`Selection`]. Not necessarily RGB: in OkLab they are `[L, a, b]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Coords(pub [f32; 3]);
@@ -113,23 +109,6 @@ pub fn srgb_of<C: string_art_color::Color<Unit: Channel>>(color: &C) -> Coords {
     ])
 }
 
-/// Where the error is computed and spread.
-pub trait Diffusion {
-    /// sRGB (`[0, 1]` per channel, gamma encoded) to this space.
-    fn from_srgb(&self, srgb: Coords) -> Coords;
-
-    /// This space to linear RGB.
-    fn to_linear(&self, value: Coords) -> Coords;
-
-    /// Keeps a value, after receiving diffused error, in a range that makes
-    /// sense for the space. Without it, a palette that does not cover the image
-    /// makes the error grow without bound. Identity by default.
-    #[inline]
-    fn clamp(&self, value: Coords) -> Coords {
-        value
-    }
-}
-
 /// Where the nearest palette color is chosen.
 pub trait Selection {
     /// Linear RGB to this space.
@@ -140,11 +119,6 @@ pub trait Selection {
         let d = a - b;
         d.dot(d)
     }
-}
-
-#[inline]
-fn clamp_unit(value: Coords) -> Coords {
-    value.clamp([0.; 3], [1.; 3])
 }
 
 #[inline]
@@ -165,24 +139,9 @@ pub fn linear_to_srgb(v: f32) -> f32 {
     }
 }
 
-/// Plain gamma-encoded sRGB, untouched. What the legacy ditherer used.
+/// Gamma-encoded sRGB: a neutral choice.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Srgb;
-
-impl Diffusion for Srgb {
-    #[inline]
-    fn from_srgb(&self, srgb: Coords) -> Coords {
-        srgb
-    }
-    #[inline]
-    fn to_linear(&self, value: Coords) -> Coords {
-        value.map(srgb_to_linear)
-    }
-    #[inline]
-    fn clamp(&self, value: Coords) -> Coords {
-        clamp_unit(value)
-    }
-}
 
 impl Selection for Srgb {
     #[inline]
@@ -191,40 +150,13 @@ impl Selection for Srgb {
     }
 }
 
-/// Linear light. As a [`Diffusion`], the counts follow the proportion of light
-/// the threads reflect.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LinearRgb;
-
-impl Diffusion for LinearRgb {
-    #[inline]
-    fn from_srgb(&self, srgb: Coords) -> Coords {
-        srgb.map(srgb_to_linear)
-    }
-    #[inline]
-    fn to_linear(&self, value: Coords) -> Coords {
-        value
-    }
-    #[inline]
-    fn clamp(&self, value: Coords) -> Coords {
-        clamp_unit(value)
-    }
-}
-
-impl Selection for LinearRgb {
-    #[inline]
-    fn from_linear(&self, linear: Coords) -> Coords {
-        linear
-    }
-}
-
 /// [OkLab](https://bottosson.github.io/posts/oklab/): perceptually uniform.
-/// Components are `[L, a, b]`.
+/// Components are `[L, a, b]`. It favors vivid colors a little more than
+/// [`Srgb`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OkLab;
 
-// Björn Ottosson's matrices: linear sRGB → LMS, cube-rooted LMS → Lab, and
-// their inverses.
+// Björn Ottosson's matrices: linear sRGB → LMS and cube-rooted LMS → Lab.
 const LMS_FROM_LINEAR: Mat3 = [
     [0.412_221_47, 0.536_332_55, 0.051_445_995],
     [0.211_903_5, 0.680_699_5, 0.107_396_96],
@@ -235,34 +167,6 @@ const LAB_FROM_LMS: Mat3 = [
     [1.977_998_5, -2.428_592_2, 0.450_593_7],
     [0.025_904_037, 0.782_771_77, -0.808_675_77],
 ];
-const LMS_FROM_LAB: Mat3 = [
-    [1., 0.396_337_78, 0.215_803_76],
-    [1., -0.105_561_346, -0.063_854_17],
-    [1., -0.089_484_18, -1.291_485_5],
-];
-const LINEAR_FROM_LMS: Mat3 = [
-    [4.076_741_7, -3.307_711_6, 0.230_969_93],
-    [-1.268_438, 2.609_757_4, -0.341_319_4],
-    [-0.004_196_086_3, -0.703_418_6, 1.707_614_7],
-];
-
-impl Diffusion for OkLab {
-    #[inline]
-    fn from_srgb(&self, srgb: Coords) -> Coords {
-        self.from_linear(srgb.map(srgb_to_linear))
-    }
-    #[inline]
-    fn to_linear(&self, lab: Coords) -> Coords {
-        lab.transform(&LMS_FROM_LAB)
-            .map(|v| v * v * v)
-            .transform(&LINEAR_FROM_LMS)
-    }
-    #[inline]
-    fn clamp(&self, lab: Coords) -> Coords {
-        lab.clamp([0., -0.5, -0.5], [1., 0.5, 0.5])
-    }
-}
-
 impl Selection for OkLab {
     #[inline]
     fn from_linear(&self, linear: Coords) -> Coords {
@@ -278,12 +182,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oklab_roundtrips_through_linear() {
-        for srgb in [[0.1, 0.5, 0.9], [1., 0., 0.], [0.3, 0.3, 0.3], [0., 0., 0.]] {
-            let linear = Coords(srgb).map(srgb_to_linear);
-            let back = OkLab.to_linear(Selection::from_linear(&OkLab, linear));
-            for (a, b) in linear.0.iter().zip(back.0) {
-                assert!((a - b).abs() < 1e-3, "{linear:?} {back:?}");
+    fn oklab_matches_the_reference_values() {
+        for (linear, lab) in [
+            ([1., 1., 1.], [1., 0., 0.]),
+            ([1., 0., 0.], [0.628, 0.225, 0.126]),
+            ([0., 1., 0.], [0.866, -0.234, 0.179]),
+            ([0., 0., 1.], [0.452, -0.032, -0.312]),
+        ] {
+            let out = OkLab.from_linear(Coords(linear));
+            for (a, b) in out.0.iter().zip(lab) {
+                assert!((a - b).abs() < 1e-3, "{out:?} {lab:?}");
             }
         }
     }

@@ -7,7 +7,7 @@
 
 use string_art::color::Image;
 use string_art_multicolor::dither::dither;
-use string_art_multicolor::space::{LinearRgb, OkLab, Srgb};
+use string_art_multicolor::space::Srgb;
 
 const SIZE: u32 = 600;
 
@@ -27,8 +27,8 @@ fn main() {
         [0., 0., 0.],          // black
     ];
 
-    let output =
-        dither(&Image::from(source.clone()), &palette, &OkLab, &OkLab).expect("invalid palette");
+    // `OkLab` instead of `Srgb` gives a slightly more vivid result.
+    let output = dither(&Image::from(source.clone()), &palette, &Srgb).expect("invalid palette");
     println!("pixels per color: {:?}", output.counts);
 
     let indices = output.ditherer.indices();

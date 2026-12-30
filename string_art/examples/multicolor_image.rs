@@ -51,7 +51,6 @@ fn main() {
         &board,
         palette.clone(),
         Srgb,
-        Srgb,
         Mix::new(Dithered, Soft::new(OkLab, 0.05), Frac::from_num(0.5)),
         1,
     )

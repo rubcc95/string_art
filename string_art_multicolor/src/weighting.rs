@@ -240,7 +240,7 @@ where
 mod tests {
     use super::*;
     use crate::dither::dither;
-    use crate::space::{LinearRgb, OkLab};
+    use crate::space::OkLab;
     use string_art_geometry::Rect;
     use string_art_grid::Grid;
 
@@ -263,9 +263,7 @@ mod tests {
     const PALETTE: [[f32; 3]; 4] = [[0.; 3], [1.; 3], [1., 0., 0.], [1., 1., 0.]];
 
     fn ditherer(image: &Image) -> Ditherer {
-        dither(image, &PALETTE, &OkLab, &LinearRgb)
-            .unwrap()
-            .ditherer
+        dither(image, &PALETTE, &OkLab).unwrap().ditherer
     }
 
     #[test]
@@ -339,8 +337,8 @@ mod tests {
         let bytes = Image::from(source);
 
         let (a, b) = (
-            dither(&bytes, &PALETTE, &OkLab, &LinearRgb).unwrap(),
-            dither(&floats, &PALETTE, &OkLab, &LinearRgb).unwrap(),
+            dither(&bytes, &PALETTE, &OkLab).unwrap(),
+            dither(&floats, &PALETTE, &OkLab).unwrap(),
         );
         assert_eq!(a.counts, b.counts);
         assert_eq!(a.ditherer.indices(), b.ditherer.indices());

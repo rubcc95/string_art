@@ -26,9 +26,7 @@ use string_art_core::geometry::Rect;
 use string_art_grid::Grid;
 
 use crate::dither::{self, dither};
-use crate::space::{
-    Channel, Coords, Diffusion, Selection, linear_to_srgb, srgb_of, srgb_to_linear,
-};
+use crate::space::{Channel, Coords, Selection, linear_to_srgb, srgb_of, srgb_to_linear};
 
 /// Tuning of [`select_palette`].
 #[derive(Clone, Debug)]
@@ -100,24 +98,22 @@ where
 /// threads, and is not part of the result. Without it, at least one color is
 /// always picked.
 ///
-/// `select` and `diffuse` are the spaces of the dithering that will paint the
-/// image, so the simulation agrees with the pipeline.
+/// `select` is the space of the dithering that will paint the image, so the
+/// simulation agrees with the pipeline.
 ///
 /// # Panics
 /// If an index of `options.required` is not a candidate.
-pub fn select_palette<I, C, S, D>(
+pub fn select_palette<I, C, S>(
     image: &Image<I>,
     candidates: &[C],
     background: Option<&C>,
     select: &S,
-    diffuse: &D,
     options: &SelectOptions,
 ) -> Result<Vec<usize>, dither::Error>
 where
     I: Color<Unit: Channel>,
     C: Color<Unit: Channel>,
     S: Selection,
-    D: Diffusion,
 {
     for &index in &options.required {
         assert!(
@@ -132,7 +128,7 @@ where
         return Ok(Vec::new());
     }
 
-    let search = Search::new(image, candidates, background, select, diffuse, options);
+    let search = Search::new(image, candidates, background, select, options);
 
     let mut chosen: Vec<usize> = Vec::new();
     for &index in &options.required {
@@ -226,7 +222,7 @@ struct Eval {
 }
 
 /// The reduced image and everything about it that does not depend on the subset.
-struct Search<'a, S, D> {
+struct Search<'a, S> {
     image: Image<(f32, f32, f32)>,
     width: usize,
     height: usize,
@@ -241,16 +237,14 @@ struct Search<'a, S, D> {
     kernel: Vec<f32>,
     noise: f64,
     select: &'a S,
-    diffuse: &'a D,
 }
 
-impl<'a, S: Selection, D: Diffusion> Search<'a, S, D> {
+impl<'a, S: Selection> Search<'a, S> {
     fn new<I, C>(
         image: &Image<I>,
         candidates: &[C],
         background: Option<&C>,
         select: &'a S,
-        diffuse: &'a D,
         options: &SelectOptions,
     ) -> Self
     where
@@ -284,7 +278,6 @@ impl<'a, S: Selection, D: Diffusion> Search<'a, S, D> {
             kernel,
             noise: options.noise,
             select,
-            diffuse,
         }
     }
 
@@ -295,7 +288,7 @@ impl<'a, S: Selection, D: Diffusion> Search<'a, S, D> {
             .into_iter()
             .chain(subset.iter().map(|&i| self.candidates[i]))
             .collect();
-        let out = dither(&self.image, &palette, self.select, self.diffuse)?;
+        let out = dither(&self.image, &palette, self.select)?;
         let linear: Vec<Coords> = palette
             .iter()
             .map(|c| Coords(*c).map(srgb_to_linear))
@@ -411,7 +404,7 @@ fn blur(data: &[Coords], width: usize, height: usize, kernel: &[f32]) -> Vec<Coo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::space::{LinearRgb, OkLab};
+    use crate::space::OkLab;
 
     type Rgb = [f32; 3];
 
@@ -440,7 +433,7 @@ mod tests {
         background: Option<&Rgb>,
         options: &SelectOptions,
     ) -> Vec<usize> {
-        select_palette(image, candidates, background, &OkLab, &LinearRgb, options).unwrap()
+        select_palette(image, candidates, background, &OkLab, options).unwrap()
     }
 
     #[test]

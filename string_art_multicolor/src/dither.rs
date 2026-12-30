@@ -5,13 +5,14 @@
 //! pass to get the totals, and the assignment is kept so the weight maps can be
 //! derived from it without dithering again.
 //!
-//! Selection and diffusion happen in two independent spaces (see
-//! [`crate::space`]). Floyd–Steinberg, serpentine.
+//! The nearest color is chosen in a [`Selection`] space and the error is spread
+//! in linear light (see [`crate::space`]). Floyd–Steinberg, serpentine.
 
 use string_art_color::{Color, Image};
 
+use crate::space::{Channel, Coords, Selection, srgb_of, srgb_to_linear};
+
 pub const OUTSIDE: u8 = crate::rings::OUTSIDE;
-use crate::space::{Channel, Coords, Diffusion, Selection, srgb_of, srgb_to_linear};
 
 /// Neighbours receiving the error, as `(dx, dy, weight)` when travelling to
 /// the right. On reversed rows `dx` is mirrored.
@@ -21,6 +22,15 @@ const FLOYD_STEINBERG: [(i64, i64, f32); 4] = [
     (0, 1, 5. / 16.),
     (1, 1, 1. / 16.),
 ];
+
+/// Range of a channel, in linear light, once it receives error: one unit of
+/// room on each side of `[0, 1]`.
+///
+/// The [`Selection`] may pick a color far from the pixel in linear light, and
+/// the error has to leave `[0, 1]` to make up for it: cut there, the dithering
+/// gets stuck on that color. With no limit at all, the error of the colors the
+/// palette cannot reach piles up and spills as blotches elsewhere.
+const ERROR_RANGE: ([f32; 3], [f32; 3]) = ([-1.; 3], [2.; 3]);
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -44,7 +54,7 @@ pub struct DitherOutput {
 }
 
 /// The color assigned to every pixel by a dithering. It no longer depends on
-/// the spaces the dithering used.
+/// the space the dithering used.
 #[derive(Clone, Debug)]
 pub struct Ditherer {
     width: usize,
@@ -73,21 +83,14 @@ impl Ditherer {
     }
 }
 
-/// Dithers `image` over `palette` (sRGB, `[0, 1]` per channel), choosing colors
-/// in the `select` space and spreading the error in the `diffuse` space.
-pub fn dither<I, C, S, D>(
-    image: &Image<I>,
-    palette: &[C],
-    select: &S,
-    diffuse: &D,
-) -> Result<DitherOutput, Error>
+/// Dithers `image` over `palette`, choosing colors in the `select` space.
+pub fn dither<I, C, S>(image: &Image<I>, palette: &[C], select: &S) -> Result<DitherOutput, Error>
 where
     I: Color<Unit: Channel>,
     C: Color<Unit: Channel>,
     S: Selection,
-    D: Diffusion,
 {
-    dither_with_progress(image, palette, select, diffuse, |_, _| {})
+    dither_with_progress(image, palette, select, |_, _| {})
 }
 
 /// Rings for [`dither_in`]: the ring of every pixel, row-major, and how many
@@ -99,20 +102,18 @@ pub struct Rings<'a> {
 }
 
 /// Same as [`dither`], calling `progress(row, rows)` before each row.
-pub fn dither_with_progress<I, C, S, D>(
+pub fn dither_with_progress<I, C, S>(
     image: &Image<I>,
     palette: &[C],
     select: &S,
-    diffuse: &D,
     progress: impl FnMut(usize, usize),
 ) -> Result<DitherOutput, Error>
 where
     I: Color<Unit: Channel>,
     C: Color<Unit: Channel>,
     S: Selection,
-    D: Diffusion,
 {
-    dither_in(image, palette, select, diffuse, None, progress)
+    dither_in(image, palette, select, None, progress)
 }
 
 /// Same as [`dither_with_progress`], counting by ring. Pixels off the board
@@ -121,11 +122,10 @@ where
 ///
 /// # Panics
 /// If `rings` does not have one ring per pixel.
-pub fn dither_in<I, C, S, D>(
+pub fn dither_in<I, C, S>(
     image: &Image<I>,
     palette: &[C],
     select: &S,
-    diffuse: &D,
     rings: Option<Rings<'_>>,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<DitherOutput, Error>
@@ -133,7 +133,6 @@ where
     I: Color<Unit: Channel>,
     C: Color<Unit: Channel>,
     S: Selection,
-    D: Diffusion,
 {
     if palette.is_empty() {
         return Err(Error::EmptyPalette);
@@ -147,18 +146,15 @@ where
     }
     let ring_count = rings.map_or(1, |r| usize::from(r.count));
     let ring_at = |at: usize| rings.map_or(0, |r| r.ring_of[at]);
-    let diffused: Vec<Coords> = palette
+    let linear: Vec<Coords> = palette
         .iter()
-        .map(|c| diffuse.from_srgb(srgb_of(c)))
+        .map(|c| srgb_of(c).map(srgb_to_linear))
         .collect();
-    let selected: Vec<Coords> = palette
-        .iter()
-        .map(|c| select.from_linear(srgb_of(c).map(srgb_to_linear)))
-        .collect();
+    let selected: Vec<Coords> = linear.iter().map(|&c| select.from_linear(c)).collect();
     let mut work: Vec<Coords> = image
         .buffer()
         .iter()
-        .map(|c| diffuse.from_srgb(srgb_of(c)))
+        .map(|c| srgb_of(c).map(srgb_to_linear))
         .collect();
     let mut indices = vec![0u8; width * height];
     let mut ring_counts = vec![vec![0u64; ring_count]; palette.len()];
@@ -175,7 +171,7 @@ where
             }
             let value = work[at];
 
-            let target = select.from_linear(diffuse.to_linear(value));
+            let target = select.from_linear(value);
             let mut best = 0;
             let mut best_distance = f32::INFINITY;
             for (index, color) in selected.iter().enumerate() {
@@ -188,7 +184,7 @@ where
             indices[at] = best as u8;
             ring_counts[best][usize::from(ring)] += 1;
 
-            let error = value - diffused[best];
+            let error = value - linear[best];
             for (dx, dy, weight) in FLOYD_STEINBERG {
                 let dx = if reverse { -dx } else { dx };
                 let (nx, ny) = (x as i64 + dx, y as i64 + dy);
@@ -200,7 +196,7 @@ where
                     continue;
                 }
                 let neighbour = &mut work[next];
-                *neighbour = diffuse.clamp(*neighbour + error * weight);
+                *neighbour = (*neighbour + error * weight).clamp(ERROR_RANGE.0, ERROR_RANGE.1);
             }
         }
     }
@@ -220,7 +216,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::space::{LinearRgb, OkLab, Srgb};
+    use crate::space::{OkLab, Srgb};
     use string_art_geometry::Rect;
     use string_art_grid::Grid;
 
@@ -235,30 +231,39 @@ mod tests {
 
     const BW: [[f32; 3]; 2] = [[0.; 3], [1.; 3]];
 
-    fn white_ratio<S: Selection, D: Diffusion>(select: S, diffuse: D, value: f32) -> f64 {
-        let out = dither(&flat(value, 128), &BW, &select, &diffuse).unwrap();
+    fn white_ratio<S: Selection>(select: S, value: f32) -> f64 {
+        let out = dither(&flat(value, 128), &BW, &select).unwrap();
         assert_eq!(out.counts.iter().sum::<u64>(), 128 * 128);
         out.counts[1] as f64 / (128. * 128.)
     }
 
     #[test]
-    fn mid_gray_depends_on_the_diffusion_space() {
+    fn the_light_is_preserved_wherever_the_colors_are_selected() {
         // sRGB 128 is ~21 % of the light of white.
         let value = 128. / 255.;
-        assert!((white_ratio(Srgb, Srgb, value) - 0.502).abs() < 0.02);
-        assert!((white_ratio(LinearRgb, LinearRgb, value) - 0.216).abs() < 0.02);
-        // The diffusion space decides what is preserved: selecting elsewhere
-        // only moves it a few points (the decision threshold is not the mean,
-        // so the clamp discards some error).
-        assert!((white_ratio(OkLab, LinearRgb, value) - 0.216).abs() < 0.05);
-        assert!((white_ratio(Srgb, LinearRgb, value) - 0.216).abs() < 0.05);
-        // Diffusing in OkLab preserves perceptual lightness instead.
-        assert!(white_ratio(LinearRgb, OkLab, value) > 0.45);
+        for ratio in [white_ratio(Srgb, value), white_ratio(OkLab, value)] {
+            assert!((ratio - 0.216).abs() < 0.02, "{ratio}");
+        }
+    }
+
+    /// In OkLab the nearest color to a mid gray is the orange. The error must
+    /// be able to grow until black and white make up for it.
+    #[test]
+    fn gray_does_not_get_stuck_on_a_vivid_color() {
+        let palette = [[1., 0., 0.], [1., 140. / 255., 0.], [1.; 3], [0.; 3]];
+        let image = flat(0.5, 128);
+        for counts in [
+            dither(&image, &palette, &Srgb).unwrap().counts,
+            dither(&image, &palette, &OkLab).unwrap().counts,
+        ] {
+            let vivid = (counts[0] + counts[1]) as f64 / (128. * 128.);
+            assert!(vivid < 0.03, "{counts:?}");
+        }
     }
 
     #[test]
     fn indices_match_counts_and_weights() {
-        let out = dither(&flat(0.3, 33), &BW, &LinearRgb, &LinearRgb).unwrap();
+        let out = dither(&flat(0.3, 33), &BW, &Srgb).unwrap();
         let mut counted = [0u64; 2];
         for &i in out.ditherer.indices() {
             counted[usize::from(i)] += 1;
@@ -281,15 +286,7 @@ mod tests {
             ring_of: &ring_of,
             count: 2,
         };
-        let out = dither_in(
-            &flat(0.3, side),
-            &BW,
-            &LinearRgb,
-            &LinearRgb,
-            Some(rings),
-            |_, _| {},
-        )
-        .unwrap();
+        let out = dither_in(&flat(0.3, side), &BW, &Srgb, Some(rings), |_, _| {}).unwrap();
         let area = (side * side / 2) as u64;
         assert_eq!(out.counts.iter().sum::<u64>(), area);
         for ring in 0..2 {
@@ -299,7 +296,7 @@ mod tests {
         for (color, row) in out.ring_counts.iter().enumerate() {
             assert_eq!(row.iter().sum::<u64>(), out.counts[color]);
         }
-        // The board keeps the mean of the diffusion space.
+        // The board keeps the mean light.
         let white = out.counts[1] as f64 / area as f64;
         assert!((white - 0.073).abs() < 0.02, "{white}");
     }
@@ -307,7 +304,7 @@ mod tests {
     #[test]
     fn palette_errors() {
         let image = flat(0.5, 4);
-        let run = |palette: &[[f32; 3]]| dither(&image, palette, &Srgb, &Srgb).unwrap_err();
+        let run = |palette: &[[f32; 3]]| dither(&image, palette, &Srgb).unwrap_err();
         assert_eq!(run(&[]), Error::EmptyPalette);
         assert_eq!(run(&[[0.; 3]; 257]), Error::PaletteTooLarge);
     }
@@ -323,7 +320,7 @@ mod tests {
             )
         });
         let palette = [[0.; 3], [1.; 3], [1., 0., 0.]];
-        let out = dither(&image, &palette, &OkLab, &LinearRgb).unwrap();
+        let out = dither(&image, &palette, &OkLab).unwrap();
         assert_eq!(out.counts.iter().sum::<u64>(), (side * side) as u64);
     }
 }

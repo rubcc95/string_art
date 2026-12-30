@@ -8,7 +8,7 @@ use crate::dither::{self, Rings as DitherRings};
 use crate::interleave::Interleave;
 use crate::quota::quotas;
 use crate::rings::{self, ColorInput, OUTSIDE};
-use crate::space::{Channel, Diffusion, Selection, srgb_of};
+use crate::space::{Channel, Selection, srgb_of};
 use crate::thread::Thread;
 use crate::weighting::{Weighting, weight_maps};
 
@@ -91,13 +91,11 @@ impl<C> Multicolor<C> {
     ///
     /// # Panics
     /// If `rings` is not in `1..=254`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new<I, B, S, D, W>(
+    pub fn new<I, B, S, W>(
         image: &Image<I>,
         board: &B,
         palette: Vec<Thread<C>>,
         select: S,
-        diffuse: D,
         weighting: W,
         rings: u8,
     ) -> Result<Self, dither::Error>
@@ -106,7 +104,6 @@ impl<C> Multicolor<C> {
         C: Color<Unit: Channel>,
         B: Board,
         S: Selection,
-        D: Diffusion,
         W: Weighting,
     {
         assert!((1..OUTSIDE).contains(&rings), "rings in 1..=254");
@@ -130,7 +127,6 @@ impl<C> Multicolor<C> {
             image,
             &colors,
             &select,
-            &diffuse,
             Some(DitherRings {
                 ring_of: &ring_of,
                 count: rings,
@@ -373,7 +369,7 @@ impl Schedule for MulticolorSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::space::{LinearRgb, OkLab};
+    use crate::space::OkLab;
     use crate::weighting::Dithered;
     use string_art_core::Candidate;
     use string_art_core::geometry::{Point, Segment};
@@ -459,7 +455,7 @@ mod tests {
 
     fn prepare<C: Color<Unit: Channel>>(palette: Vec<Thread<C>>, rings: u8) -> Multicolor<C> {
         let board = TestBoard::circle();
-        Multicolor::new(&image(), &board, palette, OkLab, LinearRgb, Dithered, rings).unwrap()
+        Multicolor::new(&image(), &board, palette, OkLab, Dithered, rings).unwrap()
     }
 
     fn drain(schedule: &mut MulticolorSchedule) -> Vec<usize> {
@@ -478,7 +474,11 @@ mod tests {
         for c in 0..multi.num_colors() {
             assert_eq!(plan.phase_quotas[c].iter().sum::<u32>(), plan.quotas[c]);
         }
-        assert!(plan.coverage > 0. && plan.coverage < 1., "{}", plan.coverage);
+        assert!(
+            plan.coverage > 0. && plan.coverage < 1.,
+            "{}",
+            plan.coverage
+        );
 
         let schedule = multi.start(1000);
         assert_eq!(schedule.len(), 1000);
@@ -545,7 +545,10 @@ mod tests {
 
     #[test]
     fn opacity_and_thickness_are_preserved() {
-        let palette = vec![Thread::new([0.; 3], 0.3, 2.5), Thread::new([1.; 3], 1., 0.5)];
+        let palette = vec![
+            Thread::new([0.; 3], 0.3, 2.5),
+            Thread::new([1.; 3], 1., 0.5),
+        ];
         let multi = prepare(palette, 3);
         let plan = multi.plan(500);
         assert_eq!(plan.quotas.iter().sum::<u32>(), 500);
