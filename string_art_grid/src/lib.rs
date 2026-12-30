@@ -1,17 +1,18 @@
 use std::ops::Deref;
+use std::ptr::NonNull;
 use string_art_geometry::{Point, Rect};
 
 #[derive(Debug)]
 pub struct Grid<T> {
     rect: Rect<usize>,
-    ptr: *mut T,
+    ptr: NonNull<T>,
     cap: usize,
 }
 
 impl<T: Clone> Clone for Grid<T> {
     fn clone(&self) -> Self {
         unsafe {
-            let vec = Vec::from_raw_parts(self.ptr, self.area(), self.cap);
+            let vec = Vec::from_raw_parts(self.ptr.as_ptr(), self.area(), self.cap);
             let cloned = vec.clone();
             core::mem::forget(vec);
             Self::from_raw(cloned, self.rect)
@@ -29,7 +30,8 @@ impl<T> Deref for Grid<T> {
 
 impl<T> Grid<T> {
     pub unsafe fn from_raw(mut pixels: Vec<T>, rect: Rect<usize>) -> Self {
-        let ptr = pixels.as_mut_ptr();
+        // SAFETY: `Vec::as_mut_ptr` is always non-null (including empty/ZST vecs).
+        let ptr = unsafe { NonNull::new_unchecked(pixels.as_mut_ptr()) };
         let cap = pixels.capacity();
         core::mem::forget(pixels); // Prevent Vec from dropping the data
         Self { rect, ptr, cap }
@@ -57,11 +59,11 @@ impl<T> Grid<T> {
     }
 
     pub fn buffer(&self) -> &[T] {
-        unsafe { std::slice::from_raw_parts(self.ptr, self.area()) }
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.area()) }
     }
 
     pub fn buffer_mut(&mut self) -> &mut [T] {
-        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.area()) }
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.area()) }
     }
 
     pub fn get(&self, index: impl Index) -> Option<&T> {
@@ -92,7 +94,11 @@ unsafe impl<T: Sync> Sync for Grid<T> {}
 impl<T> Drop for Grid<T> {
     fn drop(&mut self) {
         unsafe {
-            drop(Vec::from_raw_parts(self.ptr, self.area(), self.cap));
+            drop(Vec::from_raw_parts(
+                self.ptr.as_ptr(),
+                self.area(),
+                self.cap,
+            ));
         }
     }
 }
@@ -117,11 +123,11 @@ impl Index for usize {
     }
 
     unsafe fn get_unchecked<T>(self, grid: &Grid<T>) -> &T {
-        unsafe { &*grid.ptr.add(self) }
+        unsafe { &*grid.ptr.as_ptr().add(self) }
     }
 
     unsafe fn get_unchecked_mut<T>(self, grid: &mut Grid<T>) -> &mut T {
-        unsafe { &mut *grid.ptr.add(self) }
+        unsafe { &mut *grid.ptr.as_ptr().add(self) }
     }
 }
 
