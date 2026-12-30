@@ -5,7 +5,7 @@
 //! `multicolor_rings_debug.svg`.
 //!
 //! ```sh
-//! cargo run --release -p string_art --features multicolor,serial --example multicolor_rings_debug
+//! cargo run --release -p string_art --features multicolor,serial --example multicolor_image_debug
 //! ```
 
 use string_art::color::Image;

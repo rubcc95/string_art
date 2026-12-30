@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+### Changed (multicolor)
+- The dithering always spreads the error in linear light, and lets it leave
+  `[0, 1]` by one unit. Clamped there, selecting in `OkLab` got stuck on vivid
+  colors: a mid gray came out orange. `Diffusion`, `LinearRgb` and the `diffuse`
+  parameter of `dither`, `Multicolor::new` and `select_palette` are gone; colors
+  are selected in `Srgb` (neutral) or `OkLab` (more vivid). Images that were
+  diffused in `Srgb` come out darker and more saturated.
+- The threads per color follow the opacity and the thickness: a color needs its
+  pixels divided by both. With several rings the totals come out of the
+  coverage model instead of being scaled back to the pixels, so they change
+  even if all the threads are alike.
+- The opacity of a thread scales the decay of its layer
+  (`Decay::with_opacity`, `Schedule::opacity`, 1 by default). `Monochrome` picks
+  the same threads as before.
+- `Thread` is a color, whose alpha is the opacity, and a thickness:
+  `Thread::new([1., 0., 0., 0.7], 0.2)`. `Thread::opaque` is gone: a color
+  without alpha is opaque. `Multicolor::new` rejects an opacity out of `(0, 1]`
+  and a thickness that is not positive.
+- `Color::Unit` is a `Channel`, which moved to `string_art_color` and has a
+  `MAX`. `quotas` takes `f64` shares.
+- `effective_color` is gone: `select_palette` only looks at the color.
+- A palette that mixes widths needs the `Strip` raster: `Line`, the default,
+  wears the pixels out the same whatever the width.
+
+### Added (multicolor)
+- `Color::a()`, straight and opaque by default. `[T; 4]`, `(T, T, T, T)` and
+  `image::Rgba<T>` are colors.
+
 ### Changed (trait redesign)
 - The traits of `string_art_core` no longer know about each other: each one
   only speaks the shared vocabulary (`Frac`, `Coverage`, `Decay`, `SegmentId`,
