@@ -476,7 +476,12 @@ impl ComputationTab {
             return;
         };
         self.run = Some(run);
-        self.preview = Some(Preview::new(canvas, thickness, self.settings.colors));
+        self.preview = Some(Preview::new(
+            canvas,
+            thickness,
+            self.settings.thread_opacity,
+            self.settings.colors,
+        ));
         self.state = ComputationState::Running;
     }
 

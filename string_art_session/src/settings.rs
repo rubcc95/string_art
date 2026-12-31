@@ -180,6 +180,8 @@ pub struct Settings {
     pub min_nail_distance: usize,
     pub nail_radius: Length,
     pub thread_width: Length,
+    /// How much of what lies below it the thread hides, in `(0, 1]`.
+    pub thread_opacity: f32,
     pub threads: u32,
     pub decay: f32,
     /// Physical size of the work.
@@ -219,6 +221,7 @@ impl Settings {
             min_nail_distance: 20,
             nail_radius: LengthSpec::radius(units).default_length(),
             thread_width: LengthSpec::thread(units).default_length(),
+            thread_opacity: 1.,
             threads: DEFAULT_THREADS,
             decay: DEFAULT_DECAY,
             width: size,
@@ -429,6 +432,7 @@ impl Settings {
             SettingField::ThreadWidth => {
                 self.thread_width = LengthSpec::thread(self.units).length(value)
             }
+            SettingField::ThreadOpacity => self.thread_opacity = round(value, 2) as f32,
             SettingField::Threads => self.threads = value.round() as u32,
             SettingField::Decay => self.decay = round(value, 2) as f32,
             SettingField::Alpha => self.alpha = round(value, 2) as f32,
@@ -484,6 +488,7 @@ pub enum SettingField {
     MinDistance,
     Radius,
     ThreadWidth,
+    ThreadOpacity,
     Threads,
     Decay,
     Width,
@@ -494,11 +499,12 @@ pub enum SettingField {
 }
 
 impl SettingField {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Nails,
         Self::MinDistance,
         Self::Radius,
         Self::ThreadWidth,
+        Self::ThreadOpacity,
         Self::Threads,
         Self::Decay,
         Self::Width,
@@ -522,6 +528,7 @@ impl SettingField {
             Self::MinDistance => t!("settings.min_distance.label"),
             Self::Radius => t!("settings.radius.label"),
             Self::ThreadWidth => t!("settings.thread_width.label"),
+            Self::ThreadOpacity => t!("settings.thread_opacity.label"),
             Self::Threads => t!("settings.threads.label"),
             Self::Decay => t!("settings.decay.label"),
             Self::Width => t!("settings.width.label"),
@@ -539,6 +546,7 @@ impl SettingField {
             Self::MinDistance => t!("settings.min_distance.hint"),
             Self::Radius => t!("settings.radius.hint"),
             Self::ThreadWidth => t!("settings.thread_width.hint"),
+            Self::ThreadOpacity => t!("settings.thread_opacity.hint"),
             Self::Threads => t!("settings.threads.hint"),
             Self::Decay => t!("settings.decay.hint"),
             Self::Width => t!("settings.width.hint"),
@@ -576,7 +584,7 @@ impl SettingField {
             | Self::Threads
             | Self::ResolutionWidth
             | Self::ResolutionHeight => 0,
-            Self::Decay | Self::Alpha => 2,
+            Self::ThreadOpacity | Self::Decay | Self::Alpha => 2,
             Self::Radius => LengthSpec::radius(units).decimals,
             Self::ThreadWidth => LengthSpec::thread(units).decimals,
             Self::Width | Self::Height => LengthSpec::size(units).decimals,
@@ -598,6 +606,7 @@ impl SettingField {
             Self::MinDistance => settings.min_nail_distance as f64,
             Self::Radius => length(settings.nail_radius),
             Self::ThreadWidth => length(settings.thread_width),
+            Self::ThreadOpacity => f64::from(settings.thread_opacity),
             Self::Threads => f64::from(settings.threads),
             Self::Decay => f64::from(settings.decay),
             Self::Width => length(settings.width),
@@ -616,6 +625,7 @@ impl SettingField {
                 (1., max as f64)
             }
             Self::Threads => (1., 100_000.),
+            Self::ThreadOpacity => (0.05, 1.),
             Self::Decay | Self::Alpha => (0., 1.),
             Self::Radius => LengthSpec::radius(settings.units).range(),
             Self::ThreadWidth => LengthSpec::thread(settings.units).range(),
@@ -677,10 +687,13 @@ mod tests {
         for field in [
             SettingField::Threads,
             SettingField::ThreadWidth,
+            SettingField::ThreadOpacity,
             SettingField::Decay,
         ] {
             let mut changed = settings;
-            changed.apply(field, field.value(&settings) + 5.);
+            let (min, _) = field.range(&settings);
+            changed.apply(field, min);
+            assert_ne!(changed, settings);
             assert_eq!(
                 changed.structural(),
                 structural,

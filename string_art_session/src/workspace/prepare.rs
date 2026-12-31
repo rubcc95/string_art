@@ -455,8 +455,10 @@ where
 }
 
 /// Decay rule corresponding to `settings`.
+/// What each thread wears out: its opacity scales the decay, and goes in here
+/// so that changing it does not rebuild the computation.
 pub fn decay_from(settings: Settings) -> Decay {
-    Decay::Flat(frac(settings.decay))
+    Decay::Flat(frac(settings.decay)).with_opacity(settings.thread_opacity)
 }
 
 fn frac(value: f32) -> Frac {

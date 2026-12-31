@@ -89,7 +89,8 @@ impl Canvas {
     }
 
     /// Draws `segment` (in computation pixels) under everything drawn so far,
-    /// `thickness` computation pixels wide, with area antialiasing.
+    /// `thickness` computation pixels wide, with area antialiasing. It hides
+    /// `opacity`, in `[0, 1]`, of what is under it.
     ///
     /// The line is walked along its major axis. Every column (or row, for
     /// steep lines) is crossed by a span of `thickness` measured
@@ -97,7 +98,13 @@ impl Canvas {
     /// Below one pixel of thickness this spreads the line over two pixels with
     /// a total coverage equal to its thickness, which is what a thin thread
     /// looks like from far away.
-    pub fn draw_under(&mut self, segment: &Segment<f32>, color: Rgb, thickness: f32) {
+    pub fn draw_under(
+        &mut self,
+        segment: &Segment<f32>,
+        color: Rgb,
+        thickness: f32,
+        opacity: f32,
+    ) {
         let scale = self.scale;
         let (x0, y0) = (segment.start.x * scale, segment.start.y * scale);
         let (x1, y1) = (segment.end.x * scale, segment.end.y * scale);
@@ -156,7 +163,7 @@ impl Canvas {
                 } else {
                     v * self.width + u
                 };
-                blend_under(&mut self.pixels[index], color, coverage);
+                blend_under(&mut self.pixels[index], color, coverage * opacity);
             }
         }
     }
@@ -259,7 +266,7 @@ mod tests {
     #[test]
     fn a_line_is_scaled_with_the_raster() {
         let mut canvas = Canvas::try_new(256, 256).unwrap();
-        canvas.draw_under(&segment(0., 100.3, 256., 100.3), [0.; 3], 0.5);
+        canvas.draw_under(&segment(0., 100.3, 256., 100.3), [0.; 3], 0.5, 1.);
         for x in [0, 500, 1023] {
             let column: f32 = (0..1024).map(|y| alpha(&canvas, x, y)).sum();
             assert!((column - 2.).abs() < 1e-3, "column {x}: {column}");
@@ -274,7 +281,7 @@ mod tests {
     fn a_horizontal_line_covers_its_thickness_per_column() {
         for thickness in [0.3, 1., 2.5] {
             let mut canvas = canvas(16, 16);
-            canvas.draw_under(&segment(0., 7.3, 16., 7.3), [0.; 3], thickness);
+            canvas.draw_under(&segment(0., 7.3, 16., 7.3), [0.; 3], thickness, 1.);
             for x in 0..16 {
                 let column: f32 = (0..16).map(|y| alpha(&canvas, x, y)).sum();
                 assert!(
@@ -288,7 +295,7 @@ mod tests {
     #[test]
     fn a_steep_line_is_drawn_along_its_rows() {
         let mut canvas = canvas(16, 16);
-        canvas.draw_under(&segment(4.5, 0., 5.5, 16.), [0.; 3], 1.);
+        canvas.draw_under(&segment(4.5, 0., 5.5, 16.), [0.; 3], 1., 1.);
         for y in 0..16 {
             let row: f32 = (0..16).map(|x| alpha(&canvas, x, y)).sum();
             assert!(row > 0.9 && row < 1.1, "row {y}: {row}");
@@ -300,8 +307,8 @@ mod tests {
         let mut canvas = canvas(4, 4);
         let red = [1., 0., 0.];
         let blue = [0., 0., 1.];
-        canvas.draw_under(&segment(0., 1.5, 4., 1.5), red, 1.);
-        canvas.draw_under(&segment(0., 1.5, 4., 1.5), blue, 1.);
+        canvas.draw_under(&segment(0., 1.5, 4., 1.5), red, 1., 1.);
+        canvas.draw_under(&segment(0., 1.5, 4., 1.5), blue, 1., 1.);
         let [r, _, b, a] = canvas.pixels[canvas.width + 2];
         assert!((r - 1.).abs() < 1e-6 && b.abs() < 1e-6 && (a - 1.).abs() < 1e-6);
     }
@@ -309,25 +316,35 @@ mod tests {
     #[test]
     fn half_covered_pixels_let_the_next_line_through() {
         let mut canvas = canvas(4, 4);
-        canvas.draw_under(&segment(0., 1.5, 4., 1.5), [1., 0., 0.], 0.5);
-        canvas.draw_under(&segment(0., 1.5, 4., 1.5), [0., 0., 1.], 1.);
+        canvas.draw_under(&segment(0., 1.5, 4., 1.5), [1., 0., 0.], 0.5, 1.);
+        canvas.draw_under(&segment(0., 1.5, 4., 1.5), [0., 0., 1.], 1., 1.);
         let [r, _, b, a] = canvas.pixels[canvas.width + 2];
         assert!((r - 0.5).abs() < 1e-6 && (b - 0.5).abs() < 1e-6 && (a - 1.).abs() < 1e-6);
     }
 
     #[test]
+    fn translucent_lines_let_the_next_one_through() {
+        let mut canvas = canvas(4, 4);
+        for color in [[1., 0., 0.], [0., 0., 1.]] {
+            canvas.draw_under(&segment(0., 1.5, 4., 1.5), color, 1., 0.5);
+        }
+        let [r, _, b, a] = canvas.pixels[canvas.width + 2];
+        assert!((r - 0.5).abs() < 1e-6 && (b - 0.25).abs() < 1e-6 && (a - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
     fn lines_outside_the_canvas_are_clipped() {
         let mut canvas = canvas(8, 8);
-        canvas.draw_under(&segment(-10., -10., 20., 20.), [0.; 3], 3.);
-        canvas.draw_under(&segment(-5., 100., 50., 100.), [0.; 3], 3.);
-        canvas.draw_under(&segment(f32::NAN, 0., 1., 1.), [0.; 3], 1.);
+        canvas.draw_under(&segment(-10., -10., 20., 20.), [0.; 3], 3., 1.);
+        canvas.draw_under(&segment(-5., 100., 50., 100.), [0.; 3], 3., 1.);
+        canvas.draw_under(&segment(f32::NAN, 0., 1., 1.), [0.; 3], 1., 1.);
         assert!(alpha(&canvas, 4, 4) > 0.);
     }
 
     #[test]
     fn the_image_composites_over_the_background_inside_the_board() {
         let mut canvas = canvas(8, 8);
-        canvas.draw_under(&segment(0., 4.5, 8., 4.5), [0.; 3], 1.);
+        canvas.draw_under(&segment(0., 4.5, 8., 4.5), [0.; 3], 1., 1.);
         let bytes = canvas.to_rgba([1., 0.5, 0.]).unwrap();
         let pixel = |x: usize, y: usize| &bytes[(y * 8 + x) * 4..][..4];
         // Corner: outside the board.

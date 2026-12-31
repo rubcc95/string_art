@@ -19,6 +19,7 @@ pub struct Monochrome {
     rect: Rect<usize>,
     weights: Vec<Frac>,
     width: f32,
+    opacity: f32,
     threads: u32,
 }
 
@@ -34,6 +35,7 @@ impl Monochrome {
             rect,
             weights,
             width: 1.0,
+            opacity: 1.0,
             threads,
         }
     }
@@ -42,6 +44,18 @@ impl Monochrome {
     #[inline]
     pub fn with_width(mut self, width: f32) -> Self {
         self.width = width;
+        self
+    }
+
+    /// The same schedule, drawn with a thread that hides `opacity`, in
+    /// `(0, 1]`, of what lies below it. The default, 1, is an opaque one.
+    ///
+    /// # Panics
+    /// If `opacity` is not in `(0, 1]`.
+    #[inline]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        assert!(opacity > 0. && opacity <= 1., "opacity in (0, 1]");
+        self.opacity = opacity;
         self
     }
 
@@ -72,6 +86,12 @@ impl Monochrome {
     #[inline]
     pub fn width(&self) -> f32 {
         self.width
+    }
+
+    /// How much of what lies below it the thread hides, in `(0, 1]`.
+    #[inline]
+    pub fn opacity(&self) -> f32 {
+        self.opacity
     }
 
     /// Energy of every pixel, row-major: its luma for [`Marks::Light`], the
@@ -132,6 +152,11 @@ impl Schedule for Monochrome {
     #[inline]
     fn layers(&self) -> impl ExactSizeIterator<Item = (&Vec<Frac>, f32)> {
         core::iter::once((&self.weights, self.width))
+    }
+
+    #[inline]
+    fn opacity(&self, _: usize) -> f32 {
+        self.opacity
     }
 
     #[inline]
@@ -220,5 +245,13 @@ mod tests {
             Monochrome::weights_from_image(&image, Marks::Light),
             Monochrome::weights_from_image(&negative, Marks::Dark)
         );
+    }
+
+    #[test]
+    fn the_opacity_reaches_the_schedule() {
+        let schedule = Monochrome::from_image(&sample(), Marks::Dark, 1);
+        assert_eq!(Schedule::opacity(&schedule, 0), 1.);
+        let schedule = schedule.with_opacity(0.4);
+        assert_eq!(Schedule::opacity(&schedule, 0), 0.4);
     }
 }

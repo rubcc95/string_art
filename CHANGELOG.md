@@ -11,6 +11,10 @@
   `DynamicImage`, `RgbaImage` and `Rgba32FImage` keep the alpha: they are
   `Image<[u8; 4]>` and `Image<[f32; 4]>`.
 
+### Added (monochrome)
+- `Monochrome::with_opacity`: a translucent thread, which wears the pixels out
+  less. Opaque by default, with the same threads as before.
+
 ### Changed (monochrome)
 - `Monochrome::from_image`, `weights_from_image` and `try_weights_from_image`
   take a `Marks`: `Dark`, as before, or `Light`, for a light thread on a dark

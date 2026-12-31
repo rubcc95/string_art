@@ -21,6 +21,8 @@ pub struct Preview {
     canvas: Option<Canvas>,
     /// Thread width, in computation pixels.
     thickness: f32,
+    /// How much of what is under it the thread hides.
+    opacity: f32,
     /// Colour of the thread.
     thread: Rgb,
     /// Colour of the board under the threads.
@@ -34,10 +36,11 @@ pub struct Preview {
 }
 
 impl Preview {
-    pub(super) fn new(canvas: Canvas, thickness: f32, colors: Colors) -> Self {
+    pub(super) fn new(canvas: Canvas, thickness: f32, opacity: f32, colors: Colors) -> Self {
         Self {
             canvas: Some(canvas),
             thickness,
+            opacity,
             thread: unit(colors.thread()),
             board: unit(colors.board()),
             drawn: 0,
@@ -71,10 +74,11 @@ impl Preview {
             return false;
         }
 
-        let (drawn, thickness, thread) = (self.drawn, self.thickness, self.thread);
+        let (drawn, thread) = (self.drawn, self.thread);
+        let (thickness, opacity) = (self.thickness, self.opacity);
         self.drawn = run.with_lines(|lines| {
             for line in lines.get(drawn..).unwrap_or_default() {
-                canvas.draw_under(&line.segment, thread, thickness);
+                canvas.draw_under(&line.segment, thread, thickness, opacity);
             }
             lines.len().max(drawn)
         });
