@@ -120,6 +120,23 @@ impl Multi {
         self.len += 1;
     }
 
+    /// Replaces the palette with `colors`, up to [`MAX_THREADS`]. The colors it
+    /// already had keep their style; the rest take the one of the selected
+    /// thread. Nothing changes without colors.
+    pub fn set_colors(&mut self, colors: &[[u8; 3]]) {
+        if colors.is_empty() {
+            return;
+        }
+        let before = *self;
+        self.len = colors.len().min(MAX_THREADS);
+        for (thread, &color) in self.threads.iter_mut().zip(colors) {
+            let same = before.threads().iter().find(|t| t.color == color);
+            let style = same.unwrap_or(before.thread()).style;
+            *thread = ThreadSettings { color, style };
+        }
+        self.selected = 0;
+    }
+
     pub fn can_remove(&self) -> bool {
         self.len > 1
     }
@@ -173,6 +190,22 @@ mod tests {
             assert!(multi.selected() < multi.threads().len());
         }
         assert_eq!(colors(&multi), [COLORS[0]]);
+    }
+
+    #[test]
+    fn new_colors_keep_the_style_of_the_ones_that_stay() {
+        let mut multi = Multi::new(UnitSystem::Metric);
+        multi.select(1);
+        multi.thread_mut().style.opacity = 0.5;
+        multi.select(2);
+        multi.thread_mut().style.opacity = 0.7;
+        multi.set_colors(&[]);
+        assert_eq!(multi.selected(), 2);
+        multi.set_colors(&[[1, 2, 3], COLORS[1], COLORS[0]]);
+        assert_eq!(colors(&multi), [[1, 2, 3], COLORS[1], COLORS[0]]);
+        let opacities: Vec<f32> = multi.threads().iter().map(|t| t.style.opacity).collect();
+        assert_eq!(opacities, [0.7, 0.5, 1.]);
+        assert_eq!(multi.selected(), 0);
     }
 
     #[test]

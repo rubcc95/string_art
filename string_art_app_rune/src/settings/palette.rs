@@ -3,7 +3,8 @@
 
 use rune::{Cursor, El, TextEdit, Tx, col, el, row};
 use rune_kit::{
-    ColorPicker, ColorPickerLabel, ControlSize, Hsv, IconButton, Kit, Placement, Popover, glyphs,
+    Button, ColorPicker, ColorPickerLabel, ControlSize, Hsv, IconButton, Kit, Placement, Popover,
+    glyphs,
 };
 use string_art_session::Workspace;
 use string_art_session::settings::{COLORS, SettingField};
@@ -98,6 +99,13 @@ pub fn section(
         .build(k)
         .key("remove-thread");
 
+    let suggest = Button::new(t!("settings.palette.suggest"))
+        .control_size(ControlSize::Regular)
+        .disabled(view.workspace.is_suggesting())
+        .on_press(move |s: &mut State, _: &mut Tx| edit(s, image, Workspace::suggest_colors))
+        .build(k)
+        .key("suggest-colors");
+
     let selected = col()
         .w_full()
         .gap(16.)
@@ -153,6 +161,7 @@ pub fn section(
                         .children(swatches)
                         .child(add),
                 )
+                .child(row().child(suggest))
                 .child(selected),
         )
 }

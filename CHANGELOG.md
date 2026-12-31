@@ -4,7 +4,8 @@
 
 ### Added (several threads in the application)
 - The rune application draws with several threads: the color of the board, the
-  palette, with a color picker, and the rings.
+  palette, with a color picker, and the rings. It can choose the colors by
+  itself.
 - `string_art::multicolor`: the whole multicolor crate, for the selections and
   the weightings.
 - `string_art_session` draws with several threads: `Settings::mode` and

@@ -54,7 +54,7 @@ mod job;
 mod multi;
 
 pub use build::PreparedComputation;
-pub use crop::{Content, ImageKey};
+pub use crop::{Content, ImageKey, Pixels, prepare_image};
 pub use job::Prepared;
 
 use crop::PreparedImage;

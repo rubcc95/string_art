@@ -223,6 +223,10 @@ fn the_palette_is_edited_with_several_threads() {
     window.click("thread-1");
     assert_eq!(multi(&window).selected(), 1);
 
+    window.click("suggest-colors");
+    window.wait(|s| !s.images[0].workspace.is_suggesting());
+    window.click("thread-1");
+
     // A suggested color for the thread and another one for the board.
     let before = multi(&window);
     window.click("thread-color");

@@ -5,6 +5,7 @@ mod ellipse;
 mod prepare;
 mod preview;
 mod run;
+mod suggest;
 
 use rust_i18n::t;
 
@@ -26,6 +27,7 @@ use preview::Preview;
 
 use prepare::{Applied, Content, ImageKey, Preparation, PreparedComputation};
 use run::{DriverStatus, Run};
+use suggest::Search;
 
 pub struct Workspace {
     pool: Pool,
@@ -38,6 +40,8 @@ pub struct Workspace {
     /// `None` shows the settings view. Computations are selected by index.
     active: Option<usize>,
     preparation: Preparation,
+    /// The search of the colors of the palette, if one is running.
+    search: Option<Search>,
     /// Tabs created while the board was still being built, in creation order.
     pending_tabs: Vec<usize>,
 }
@@ -77,6 +81,7 @@ impl Workspace {
             dragging_slider: false,
             computations: Vec::new(),
             active: None,
+            search: None,
             pending_tabs: Vec::new(),
         };
         workspace.commit_image();
@@ -171,6 +176,18 @@ impl Workspace {
     /// Removes the selected thread of the palette.
     pub fn remove_thread(&mut self) {
         self.change(|settings| settings.multi.remove());
+    }
+
+    /// Starts looking for the colors that suit the image, which replace the
+    /// palette when they are found.
+    pub fn suggest_colors(&mut self) {
+        let (rgba, frame) = (self.image.rgba.clone(), self.ellipse.frame);
+        let search = Search::start(&self.pool, rgba, frame, &self.settings.multi);
+        self.search = Some(search);
+    }
+
+    pub fn is_suggesting(&self) -> bool {
+        self.search.is_some()
     }
 
     pub fn set_units(&mut self, units: units::UnitSystem) {
@@ -411,6 +428,11 @@ impl Workspace {
             Some(prepared) => self.apply_prepared(prepared),
             None => false,
         };
+        if let Some(colors) = self.search.as_ref().and_then(Search::poll) {
+            self.search = None;
+            self.change(|settings| settings.multi.set_colors(&colors));
+            changed = true;
+        }
         for (index, tab) in self.computations.iter_mut().enumerate() {
             changed |= tab.poll(shown && self.active == Some(index));
         }
@@ -420,6 +442,7 @@ impl Workspace {
     /// Whether [`Self::tick`] has to be called again soon.
     pub fn needs_tick(&self) -> bool {
         self.preparation.is_busy()
+            || self.search.is_some()
             || self
                 .computations
                 .iter()
@@ -660,6 +683,23 @@ mod tests {
         let threads = workspace.settings().multi.threads();
         let shown = threads.iter().filter(|t| shows(t.color)).count();
         assert!(shown > 2, "{shown} colors");
+    }
+
+    #[test]
+    fn the_suggested_colors_replace_the_palette() {
+        let mut workspace = workspace(64, 48);
+        workspace.set_mode(Mode::Multi);
+        while workspace.settings().multi.can_remove() {
+            workspace.remove_thread();
+        }
+        workspace.set_thread_color([255, 205, 0]);
+        workspace.suggest_colors();
+        assert!(workspace.is_suggesting() && workspace.needs_tick());
+        tick_until(&mut workspace, |w| !w.is_suggesting());
+        // The image is almost black.
+        let palette = workspace.settings().palette();
+        let colors: Vec<[u8; 3]> = palette.iter().map(|t| t.color).collect();
+        assert_eq!(colors, [[0; 3]]);
     }
 
     #[test]
