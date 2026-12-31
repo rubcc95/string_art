@@ -8,8 +8,9 @@
 //! `1 − e^(−D)` of the room left, shared among its colors in proportion to
 //! what each one absorbs.
 //!
-//! Every ring is covered to the same fraction `α`, and in each one what shows
-//! of every color follows the dithering. Solved from the center outwards in
+//! In every ring the threads cover the same fraction `α` of the pixels that ask
+//! for them (all of it, unless the board keeps some), and what shows of every
+//! color follows the dithering. Solved from the center outwards in
 //! closed form for a given `α`; `α` is then searched so that the threads add
 //! up to the total. How many threads each color gets comes out of the model.
 
@@ -51,7 +52,7 @@ pub(crate) struct Allocation {
     /// Threads of every color in every phase, as `[color][phase]`. They add up
     /// to all the threads.
     pub quotas: Vec<Vec<u32>>,
-    /// Fraction of every ring the threads cover, `α`.
+    /// Fraction the threads cover of the pixels that ask for them, `α`.
     pub coverage: f64,
 }
 
@@ -134,8 +135,9 @@ impl Model<'_> {
 
     // Several arrays are indexed by color and by phase at once.
     #[allow(clippy::needless_range_loop)]
-    /// Threads of every color in every phase, `[color][phase]`, so that every
-    /// ring is covered to `coverage` with the colors of the dithering.
+    /// Threads of every color in every phase, `[color][phase]`, so that in
+    /// every ring they cover `coverage` of the pixels that ask for them, with
+    /// the colors of the dithering.
     fn threads(&self, coverage: f64) -> Vec<Vec<f64>> {
         let num_colors = self.colors.len();
         let n = self.ring_pixels.len();
@@ -150,6 +152,8 @@ impl Model<'_> {
             if area <= 0. || counted == 0 {
                 continue;
             }
+            // The board keeps the rest of the ring.
+            let coverage = coverage * (counted as f64 / area);
 
             // What shows of every color from the inner layers alone, as a
             // fraction of the ring, from the top layer down.
@@ -323,6 +327,16 @@ mod tests {
         colors[2].width = 2.5;
         let out = allocate(&colors, &[1000], &lengths(1), 500);
         assert_eq!(out.quotas.concat(), split(&colors, 500));
+    }
+
+    /// Threads that only have to cover a part of a ring saturate it sooner, so
+    /// they are fewer there.
+    #[test]
+    fn a_ring_left_to_the_board_gets_fewer_threads() {
+        let whole = run_on(&[vec![20_000, 20_000]], 2000, 20_000, 1., 1.);
+        let partial = run_on(&[vec![5_000, 20_000]], 2000, 20_000, 1., 1.);
+        assert!(partial.quotas[0][0] < whole.quotas[0][0]);
+        assert_eq!(of_color(&partial, 0), 2000);
     }
 
     #[test]

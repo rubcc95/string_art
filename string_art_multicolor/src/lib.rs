@@ -1,5 +1,6 @@
 //! Multicolor schedule for string_art.
 
+mod background;
 pub mod dither;
 pub mod interleave;
 mod multicolor;

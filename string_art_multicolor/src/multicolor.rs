@@ -4,6 +4,7 @@ use string_art_color::{Color, Image};
 use string_art_core::geometry::Rect;
 use string_art_core::{ActiveLayer, Board, Frac, Plane, Schedule};
 
+use crate::background::lay_over;
 use crate::dither::{self, Rings as DitherRings};
 use crate::interleave::Interleave;
 use crate::rings::{self, ColorInput, OUTSIDE};
@@ -94,12 +95,18 @@ impl<C> Multicolor<C> {
     /// thickness of the threads: they decide how much of every color must
     /// show, and [`Self::plan`] how many threads that takes.
     ///
+    /// `background` is the color of the board. The parts of the image that look
+    /// like it, and those where the image is transparent, are left to the board
+    /// and ask for no threads. Its alpha is ignored. Without it the board is
+    /// covered whole, and the alpha of the image is ignored too.
+    ///
     /// # Panics
     /// If `rings` is not in `1..=254`.
     pub fn new<I, B, S, W>(
         image: &Image<I>,
         board: &B,
         palette: Vec<Thread<C>>,
+        background: Option<C>,
         select: S,
         weighting: W,
         rings: u8,
@@ -115,7 +122,7 @@ impl<C> Multicolor<C> {
         if palette.is_empty() {
             return Err(dither::Error::EmptyPalette);
         }
-        if palette.len() > 256 {
+        if palette.len() + usize::from(background.is_some()) > 256 {
             return Err(dither::Error::PaletteTooLarge);
         }
         for (color, thread) in palette.iter().enumerate() {
@@ -129,6 +136,31 @@ impl<C> Multicolor<C> {
             }
         }
 
+        match background.as_ref().and_then(|b| lay_over(image, b)) {
+            Some(image) => {
+                Self::build(&image, board, palette, background, select, weighting, rings)
+            }
+            None => Self::build(image, board, palette, background, select, weighting, rings),
+        }
+    }
+
+    /// [`Self::new`] once the arguments are checked and `image` is opaque.
+    fn build<I, B, S, W>(
+        image: &Image<I>,
+        board: &B,
+        palette: Vec<Thread<C>>,
+        background: Option<C>,
+        select: S,
+        weighting: W,
+        rings: u8,
+    ) -> Result<Self, dither::Error>
+    where
+        I: Color,
+        C: Color,
+        B: Board,
+        S: Selection,
+        W: Weighting,
+    {
         let rect = *image.rect();
         let (ring_of, ring_pixels) = rings::layout(rect, rings, |p| board.contains(p));
         let lengths = if rings > 1 {
@@ -137,8 +169,13 @@ impl<C> Multicolor<C> {
             Vec::new()
         };
 
-        let colors: Vec<&C> = palette.iter().map(|t| &t.color).collect();
-        let out = dither::dither_in(
+        // The board competes for the pixels as one more color. It goes first,
+        // so it wins the ties: a thread of its color would be wasted.
+        let colors: Vec<&C> = background
+            .iter()
+            .chain(palette.iter().map(|t| &t.color))
+            .collect();
+        let mut out = dither::dither_in(
             image,
             &colors,
             &select,
@@ -150,6 +187,10 @@ impl<C> Multicolor<C> {
         )?;
 
         let mut weights = weight_maps(image, &colors, &out.ditherer, &weighting);
+        if background.is_some() {
+            weights.remove(0);
+            out.ring_counts.remove(0);
+        }
         for map in &mut weights {
             for (weight, &ring) in map.iter_mut().zip(ring_of.iter()) {
                 if ring == OUTSIDE {
@@ -477,8 +518,17 @@ mod tests {
     }
 
     fn prepare<C: Color>(palette: Vec<Thread<C>>, rings: u8) -> Multicolor<C> {
+        prepare_over(&image(), palette, None, rings)
+    }
+
+    fn prepare_over<I: Color, C: Color>(
+        image: &Image<I>,
+        palette: Vec<Thread<C>>,
+        background: Option<C>,
+        rings: u8,
+    ) -> Multicolor<C> {
         let board = TestBoard::circle();
-        Multicolor::new(&image(), &board, palette, OkLab, Dithered, rings).unwrap()
+        Multicolor::new(image, &board, palette, background, OkLab, Dithered, rings).unwrap()
     }
 
     fn drain(schedule: &mut MulticolorSchedule) -> Vec<usize> {
@@ -596,7 +646,7 @@ mod tests {
         let image = Image(unsafe { Grid::from_raw(pixels, Rect::new(side, side)) });
         let board = TestBoard::circle();
         let palette = vec![black, white];
-        let multi = Multicolor::new(&image, &board, palette, OkLab, Dithered, 1).unwrap();
+        let multi = Multicolor::new(&image, &board, palette, None, OkLab, Dithered, 1).unwrap();
         assert_eq!(multi.pixel_count(0), multi.pixel_count(1));
         multi.plan(1000).quotas
     }
@@ -624,12 +674,61 @@ mod tests {
         assert_eq!(bytes, floats);
     }
 
+    /// The board takes the pixels of its color, even from a thread of the same
+    /// one, and the threads go where they are needed.
+    #[test]
+    fn the_board_leaves_its_pixels_without_threads() {
+        for rings in [1, 4] {
+            let covered = prepare(black_white(), rings);
+            let multi = prepare_over(&image(), black_white(), Some([1.; 3]), rings);
+            assert_eq!(multi.num_colors(), 2);
+            assert_eq!(multi.pixel_count(0), covered.pixel_count(0));
+            assert_eq!(multi.pixel_count(1), 0);
+            assert_eq!(multi.plan(300).quotas, [300, 0]);
+
+            let (black, white) = (&multi.layers[0].weights, &multi.layers[1].weights);
+            assert_eq!(black, &covered.layers[0].weights);
+            assert!(white.iter().all(|&w| w == Frac::ZERO));
+        }
+    }
+
+    #[test]
+    fn an_image_like_the_board_needs_no_threads() {
+        for rings in [1, 4] {
+            let blank = Image(unsafe {
+                Grid::from_raw(vec![[1f32; 3]; SIDE * SIDE].into(), Rect::new(SIDE, SIDE))
+            });
+            let multi = prepare_over(&blank, black_white(), Some([1.; 3]), rings);
+            assert_eq!(multi.plan(300).quotas, [0, 0]);
+            assert!(drain(&mut multi.start(300)).is_empty());
+        }
+    }
+
+    /// The disc of [`image`] cut out, with black under what is transparent.
+    #[test]
+    fn transparent_pixels_are_left_to_the_board() {
+        let opaque = image();
+        let pixels = opaque.buffer().iter();
+        let cut = Image(unsafe {
+            Grid::from_raw(
+                pixels.map(|p| [0., 0., 0., 1. - p.0]).collect(),
+                *opaque.rect(),
+            )
+        });
+        for rings in [1, 4] {
+            let expected = prepare_over(&opaque, black_white(), Some([1.; 3]), rings);
+            let multi = prepare_over(&cut, black_white(), Some([1.; 3]), rings);
+            assert_eq!(multi.plan(300), expected.plan(300));
+            assert_eq!(multi.layers[0].weights, expected.layers[0].weights);
+        }
+    }
+
     #[test]
     fn invalid_threads_are_rejected() {
         fn error<C: Color + Copy>(good: C, color: C, thickness: f32) -> Option<dither::Error> {
             let palette = vec![Thread::new(good, 1.), Thread::new(color, thickness)];
             let board = TestBoard::circle();
-            Multicolor::new(&image(), &board, palette, OkLab, Dithered, 1).err()
+            Multicolor::new(&image(), &board, palette, None, OkLab, Dithered, 1).err()
         }
         let opacity = Some(dither::Error::InvalidOpacity { color: 1 });
         let thickness = Some(dither::Error::InvalidThickness { color: 1 });

@@ -55,8 +55,16 @@ fn main() {
     let rect = Rect::new(SIZE as usize, SIZE as usize);
 
     let start = Instant::now();
-    let prepared =
-        Multicolor::new(&image, &board, palette.clone(), OkLab, Dithered, rings).expect("palette");
+    let prepared = Multicolor::new(
+        &image,
+        &board,
+        palette.clone(),
+        None,
+        OkLab,
+        Dithered,
+        rings,
+    )
+    .expect("palette");
     let plan = prepared.plan(THREADS);
     let counts: Vec<u64> = (0..prepared.num_colors())
         .map(|c| prepared.pixel_count(c))

@@ -75,7 +75,8 @@ impl Monochrome {
     }
 
     /// Energy of every pixel, row-major: its luma for [`Marks::Light`], the
-    /// inverted one for [`Marks::Dark`].
+    /// inverted one for [`Marks::Dark`]. A transparent pixel shows the board, so
+    /// it asks for no thread.
     #[cfg(feature = "image")]
     pub fn weights_from_image(
         image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
@@ -160,8 +161,11 @@ fn weight_of<P: image::Pixel<Subpixel = u8>>(mut pixel: P, marks: Marks) -> Frac
     if marks == Marks::Dark {
         pixel.invert();
     }
-    let [luma] = pixel.to_luma().0;
-    frac_from_u8(luma)
+    let [luma, alpha] = pixel.to_luma_alpha().0;
+    match alpha {
+        u8::MAX => frac_from_u8(luma),
+        _ => frac_from_u8(luma) * frac_from_u8(alpha),
+    }
 }
 
 #[cfg(all(test, feature = "image"))]
@@ -192,6 +196,19 @@ mod tests {
             Monochrome::weights_from_image(&image, Marks::Dark),
             [255, 155, 0].map(frac_from_u8)
         );
+    }
+
+    #[test]
+    fn transparent_pixels_ask_for_no_thread() {
+        let image = image::RgbaImage::from_fn(3, 1, |x, _| {
+            image::Rgba([[0, 0, 0, 0], [255, 255, 255, 0], [0, 0, 0, 128]][x as usize])
+        });
+        for marks in [Marks::Dark, Marks::Light] {
+            let weights = Monochrome::weights_from_image(&image, marks);
+            assert_eq!(weights[..2], [Frac::ZERO; 2]);
+        }
+        let half = Monochrome::weights_from_image(&image, Marks::Dark)[2];
+        assert!((half.to_num::<f64>() - 128. / 255.).abs() < 1e-6);
     }
 
     #[test]

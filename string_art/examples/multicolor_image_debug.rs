@@ -50,8 +50,16 @@ fn main() {
         MIN_DISTANCE,
     )
     .expect("invalid board");
-    let prepared = Multicolor::new(&image, &board, palette.clone(), OkLab, Dithered, RINGS)
-        .expect("invalid palette");
+    let prepared = Multicolor::new(
+        &image,
+        &board,
+        palette.clone(),
+        None,
+        OkLab,
+        Dithered,
+        RINGS,
+    )
+    .expect("invalid palette");
 
     let plan = prepared.plan(THREADS);
     println!("rings: {RINGS}, threads: {THREADS}");

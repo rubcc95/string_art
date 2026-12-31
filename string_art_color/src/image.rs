@@ -3,8 +3,8 @@ use string_art_grid::Grid;
 
 /// The pixels of an image, row-major, in any [`Color`](crate::Color) type.
 ///
-/// Images of 8 bits per channel are kept as they are, `[u8; 3]`: whoever needs
-/// floats converts on read.
+/// Images of 8 bits per channel are kept as they are, `[u8; 3]`, or `[u8; 4]`
+/// if they may be transparent: whoever needs floats converts on read.
 #[derive(Clone, Debug, Deref, DerefMut, From)]
 pub struct Image<C = (f32, f32, f32)>(pub Grid<C>);
 
@@ -14,17 +14,11 @@ mod from_image {
     use image::*;
     use string_art_geometry::Rect;
 
-    impl From<DynamicImage> for Image<[u8; 3]> {
+    impl From<DynamicImage> for Image<[u8; 4]> {
         fn from(value: DynamicImage) -> Self {
             Self(unsafe {
                 Grid::from_raw(
-                    value
-                        .pixels()
-                        .map(|(_, _, pixel)| {
-                            let [r, g, b, _] = pixel.0;
-                            [r, g, b]
-                        })
-                        .collect(),
+                    value.pixels().map(|(_, _, pixel)| pixel.0).collect(),
                     Rect::new(value.height() as usize, value.width() as usize),
                 )
             })
@@ -42,17 +36,11 @@ mod from_image {
         }
     }
 
-    impl From<RgbaImage> for Image<[u8; 3]> {
+    impl From<RgbaImage> for Image<[u8; 4]> {
         fn from(value: RgbaImage) -> Self {
             Self(unsafe {
                 Grid::from_raw(
-                    value
-                        .pixels()
-                        .map(|pixel| {
-                            let [r, g, b, _] = pixel.0;
-                            [r, g, b]
-                        })
-                        .collect(),
+                    value.pixels().map(|pixel| pixel.0).collect(),
                     Rect::new(value.height() as usize, value.width() as usize),
                 )
             })
@@ -70,17 +58,11 @@ mod from_image {
         }
     }
 
-    impl From<Rgba32FImage> for Image {
+    impl From<Rgba32FImage> for Image<[f32; 4]> {
         fn from(value: Rgba32FImage) -> Self {
             Self(unsafe {
                 Grid::from_raw(
-                    value
-                        .pixels()
-                        .map(|pixel| {
-                            let [r, g, b, _] = pixel.0;
-                            (r, g, b)
-                        })
-                        .collect(),
+                    value.pixels().map(|pixel| pixel.0).collect(),
                     Rect::new(value.height() as usize, value.width() as usize),
                 )
             })

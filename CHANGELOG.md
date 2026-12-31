@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added (board)
+- `Multicolor::new` takes the color of the board, `None` to cover it whole as
+  before. The parts of the image that look like it ask for no threads, and
+  neither do the transparent ones.
+- Transparent images: `Monochrome` asks for no thread where the image is
+  transparent, and `select_palette` sees the background there. Images made from
+  `DynamicImage`, `RgbaImage` and `Rgba32FImage` keep the alpha: they are
+  `Image<[u8; 4]>` and `Image<[f32; 4]>`.
+
 ### Changed (monochrome)
 - `Monochrome::from_image`, `weights_from_image` and `try_weights_from_image`
   take a `Marks`: `Dark`, as before, or `Light`, for a light thread on a dark

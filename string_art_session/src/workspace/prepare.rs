@@ -212,7 +212,14 @@ pub fn prepare_image(
     // ~64 MB for a 4096 px crop). It also enlarges, close to a triangle
     // filter (see the tests).
     let cropped = imageops::crop_imm(rgba, x, y, width, height);
-    let luma = imageops::thumbnail(&LumaView(&*cropped), out_width, out_height);
+    let view = LumaView {
+        image: &*cropped,
+        board: match key.marks {
+            Marks::Dark => u8::MAX,
+            Marks::Light => 0,
+        },
+    };
+    let luma = imageops::thumbnail(&view, out_width, out_height);
     let weights = Monochrome::try_weights_from_image(&luma, key.marks)
         .map_err(|_| out_of_memory(peak))?;
     drop(luma);
@@ -226,19 +233,27 @@ pub fn prepare_image(
     })
 }
 
-/// Luma of an RGBA view, computed on every read so the rescale can work on the
-/// crop without converting it first.
-struct LumaView<'a, I>(&'a I);
+/// Luma of an RGBA view laid over the board, computed on every read so the
+/// rescale can work on the crop without converting it first.
+struct LumaView<'a, I> {
+    image: &'a I,
+    /// Luma of the board, which shows where the image is transparent: the one
+    /// that asks for no thread.
+    board: u8,
+}
 
 impl<I: GenericImageView<Pixel = Rgba<u8>>> GenericImageView for LumaView<'_, I> {
     type Pixel = Luma<u8>;
 
     fn dimensions(&self) -> (u32, u32) {
-        self.0.dimensions()
+        self.image.dimensions()
     }
 
     fn get_pixel(&self, x: u32, y: u32) -> Luma<u8> {
-        self.0.get_pixel(x, y).to_luma()
+        let pixel = self.image.get_pixel(x, y);
+        let (luma, alpha) = (u32::from(pixel.to_luma()[0]), u32::from(pixel[3]));
+        let over = luma * alpha + u32::from(self.board) * (255 - alpha);
+        Luma([((over + 127) / 255) as u8])
     }
 }
 
@@ -941,6 +956,23 @@ mod tests {
         let prepared = prepare_image(&image, key(EllipseFrame::FULL)).unwrap();
         assert_eq!(prepared.width * prepared.height, prepared.weights.len());
         assert!((prepared.width * prepared.height).abs_diff(1_048_576) < 2_048);
+    }
+
+    /// A PNG with the background cut out keeps any color under it.
+    #[test]
+    fn transparent_parts_ask_for_no_thread() {
+        let image = RgbaImage::from_fn(64, 64, |x, _| {
+            let hidden = if x % 2 == 0 { 0 } else { 255 };
+            image::Rgba([hidden, hidden, hidden, 0])
+        });
+        for marks in [Marks::Dark, Marks::Light] {
+            let key = ImageKey {
+                marks,
+                ..key(EllipseFrame::FULL)
+            };
+            let prepared = prepare_image(&image, key).unwrap();
+            assert!(prepared.weights.iter().all(|&w| w == Frac::ZERO));
+        }
     }
 
     #[test]

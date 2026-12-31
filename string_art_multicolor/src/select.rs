@@ -25,6 +25,7 @@ use string_art_color::{Color, Image};
 use string_art_core::geometry::Rect;
 use string_art_grid::Grid;
 
+use crate::background::lay_over;
 use crate::dither::{self, dither};
 use crate::space::{Coords, Selection, linear_to_srgb, srgb_of, srgb_to_linear};
 
@@ -78,8 +79,9 @@ impl Default for SelectOptions {
 /// candidates of the same color, the first one is picked.
 ///
 /// `background` is the color of the board: it is always available, costs no
-/// threads, and is not part of the result. Without it, at least one color is
-/// always picked.
+/// threads, and is not part of the result. It shows where the image is
+/// transparent. Without it, at least one color is always picked, and the alpha
+/// of the image is ignored.
 ///
 /// `select` is the space of the dithering that will paint the image, so the
 /// simulation agrees with the pipeline.
@@ -111,7 +113,10 @@ where
         return Ok(Vec::new());
     }
 
-    let search = Search::new(image, candidates, background, select, options);
+    let search = match background.and_then(|b| lay_over(image, b)) {
+        Some(image) => Search::new(&image, candidates, background, select, options),
+        None => Search::new(image, candidates, background, select, options),
+    };
 
     let mut chosen: Vec<usize> = Vec::new();
     for &index in &options.required {
