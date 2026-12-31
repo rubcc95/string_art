@@ -9,7 +9,7 @@ use string_art::{
     ActiveLayer, Board, Frac, Multicolor, MulticolorSchedule, RingPlane, Schedule, Thread,
 };
 
-use crate::settings::Settings;
+use crate::settings::{Settings, Tracing};
 
 use super::super::computation::IntoSchedule;
 
@@ -18,18 +18,22 @@ pub fn multicolor<B: Board>(
     image: &Image<[u8; 3]>,
     board: &B,
     settings: &Settings,
-) -> Result<Multicolor<[f32; 4]>, dither::Error> {
+) -> Result<Threads, dither::Error> {
     let mix = settings.multi.mix;
     let soft = Soft::new(OkLab, settings.multi.softness);
     // `Frac` cannot represent 1, so the ends are not a blend.
-    if mix <= 0. {
+    let threads = if mix <= 0. {
         weighted(image, board, settings, Dithered)
     } else if mix >= 1. {
         weighted(image, board, settings, soft)
     } else {
         let blend = Mix::new(soft, Dithered, Frac::from_num(mix));
         weighted(image, board, settings, blend)
-    }
+    };
+    Ok(Threads {
+        threads: threads?,
+        tracing: settings.tracing,
+    })
 }
 
 fn weighted<B: Board, W: Weighting>(
@@ -64,29 +68,40 @@ fn weighted<B: Board, W: Weighting>(
     )
 }
 
-impl<C: Send> IntoSchedule for Multicolor<C> {
+/// Several threads and how their lines become pixels.
+pub struct Threads {
+    threads: Multicolor<[f32; 4]>,
+    tracing: Tracing,
+}
+
+impl IntoSchedule for Threads {
     type Schedule = ByWidth;
 
     fn rect(&self) -> Rect<usize> {
-        Multicolor::rect(self)
+        self.threads.rect()
     }
 
     fn into_schedule(self, threads: u32) -> ByWidth {
-        ByWidth::new(self.start(threads))
+        ByWidth::new(self.threads.start(threads), self.tracing)
     }
 }
 
 /// Makes the thin threads wear the pixels out less than the widest one: the
 /// raster draws them all one pixel wide. The decay of the settings is the one
 /// of the widest thread.
+///
+/// With anti-aliasing the raster already draws each one as wide as it is, and
+/// they keep their opacity.
 pub struct ByWidth {
     schedule: MulticolorSchedule,
-    widest: f32,
+    /// `None` with anti-aliasing.
+    widest: Option<f32>,
 }
 
 impl ByWidth {
-    fn new(schedule: MulticolorSchedule) -> Self {
-        let widest = schedule.layers().map(|(_, width)| width).fold(0., f32::max);
+    fn new(schedule: MulticolorSchedule, tracing: Tracing) -> Self {
+        let widths = schedule.layers().map(|(_, width)| width);
+        let widest = (tracing == Tracing::Pixel).then(|| widths.fold(0., f32::max));
         Self { schedule, widest }
     }
 }
@@ -104,8 +119,12 @@ impl Schedule for ByWidth {
 
     /// Only read when the computation starts.
     fn opacity(&self, layer: usize) -> f32 {
+        let opacity = self.schedule.opacity(layer);
+        let Some(widest) = self.widest else {
+            return opacity;
+        };
         let width = self.schedule.layers().nth(layer).map_or(0., |(_, w)| w);
-        self.schedule.opacity(layer) * width / self.widest
+        opacity * width / widest
     }
 
     fn next(
@@ -190,5 +209,16 @@ mod tests {
         settings.apply(SettingField::ThreadWidth, width * 2.);
         let wear = wear(&settings);
         assert!((wear[0] - 0.5).abs() < 1e-6 && wear[1] == 0.5, "{wear:?}");
+    }
+
+    #[test]
+    fn with_antialiasing_the_width_does_not_change_the_wear() {
+        let mut settings = Settings::default();
+        settings.mode = Mode::Multi;
+        settings.tracing = Tracing::Antialiased;
+        settings.multi.set_colors(&[[0; 3], [255; 3]]);
+        settings.apply(SettingField::ThreadWidth, 1.);
+        settings.apply(SettingField::ThreadOpacity, 0.5);
+        assert_eq!(wear(&settings), [0.5, 1.]);
     }
 }

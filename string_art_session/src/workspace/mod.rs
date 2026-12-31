@@ -15,7 +15,7 @@ use crate::memory;
 use crate::pool::Pool;
 use crate::raster::Canvas;
 use crate::settings::{
-    Axis, Colors, DitherSpace, Mode, SelectionCriterion, SettingField, Settings,
+    Axis, Colors, DitherSpace, Mode, SelectionCriterion, SettingField, Settings, Tracing,
 };
 use crate::units;
 
@@ -142,6 +142,10 @@ impl Workspace {
 
     pub fn set_cached(&mut self, cached: bool) {
         self.change(|settings| settings.cached = cached);
+    }
+
+    pub fn set_tracing(&mut self, tracing: Tracing) {
+        self.change(|settings| settings.tracing = tracing);
     }
 
     pub fn set_criterion(&mut self, criterion: SelectionCriterion) {

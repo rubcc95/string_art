@@ -276,7 +276,7 @@ mod tests {
     use super::super::prepare::build::{build_computation, decay_from};
     use super::super::prepare::crop::{Content, ImageKey, prepare_image};
     use super::*;
-    use crate::settings::{Mode, SelectionCriterion, SettingField, Settings};
+    use crate::settings::{Mode, SelectionCriterion, SettingField, Settings, Tracing};
     use crate::units::LengthUnit;
 
     fn test_settings(threads: u32) -> Settings {
@@ -349,7 +349,14 @@ mod tests {
     #[test]
     fn every_walker_and_criterion_runs_to_the_end() {
         let pool = Pool::new();
-        for (cached, radius) in [(false, 0.5), (true, 0.5), (false, 0.), (true, 0.)] {
+        for (cached, radius, tracing) in [
+            (false, 0.5, Tracing::Pixel),
+            (true, 0.5, Tracing::Pixel),
+            (false, 0., Tracing::Pixel),
+            (true, 0., Tracing::Pixel),
+            (false, 0.5, Tracing::Antialiased),
+            (true, 0., Tracing::Antialiased),
+        ] {
             for (criterion, alpha) in [
                 (SelectionCriterion::Mean, 0.),
                 (SelectionCriterion::SquaredError, 0.),
@@ -359,6 +366,7 @@ mod tests {
                 settings.nail_count = 64;
                 settings.nail_radius = LengthUnit::Millimeter.length(radius);
                 settings.cached = cached;
+                settings.tracing = tracing;
                 settings.criterion = criterion;
                 settings.alpha = alpha;
 
@@ -373,7 +381,7 @@ mod tests {
                 assert_eq!(
                     run.status(),
                     DriverStatus::Finished,
-                    "cached={cached} radius={radius} {criterion:?} α={alpha}"
+                    "cached={cached} radius={radius} {tracing:?} {criterion:?} α={alpha}"
                 );
                 assert_eq!(run.published(), 50);
             }
@@ -383,11 +391,25 @@ mod tests {
     #[test]
     fn several_threads_run_with_every_walker_and_criterion() {
         let pool = Pool::new();
-        for (cached, criterion, rings) in [
-            (false, SelectionCriterion::Mean, 1),
-            (true, SelectionCriterion::Mean, 3),
-            (false, SelectionCriterion::SquaredError, 3),
-            (true, SelectionCriterion::SquaredError, 1),
+        for (cached, criterion, rings, tracing) in [
+            (false, SelectionCriterion::Mean, 1, Tracing::Pixel),
+            (false, SelectionCriterion::Mean, 1, Tracing::Antialiased),
+            (true, SelectionCriterion::Mean, 3, Tracing::Pixel),
+            (true, SelectionCriterion::Mean, 3, Tracing::Antialiased),
+            (false, SelectionCriterion::SquaredError, 3, Tracing::Pixel),
+            (
+                false,
+                SelectionCriterion::SquaredError,
+                3,
+                Tracing::Antialiased,
+            ),
+            (true, SelectionCriterion::SquaredError, 1, Tracing::Pixel),
+            (
+                true,
+                SelectionCriterion::SquaredError,
+                1,
+                Tracing::Antialiased,
+            ),
         ] {
             let mut settings = test_settings(200);
             settings.mode = Mode::Multi;
@@ -397,6 +419,7 @@ mod tests {
             // One thread thicker than the others.
             settings.apply(SettingField::ThreadWidth, 0.5);
             settings.cached = cached;
+            settings.tracing = tracing;
             settings.criterion = criterion;
 
             let mut run = Run::start(

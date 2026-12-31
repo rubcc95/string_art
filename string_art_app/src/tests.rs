@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rune::{Env, Key, KeyEvent, Runtime};
-use string_art_session::settings::{Colors, DitherSpace, Mode, SelectionCriterion, SettingField};
+use string_art_session::settings::{
+    Colors, DitherSpace, Mode, SelectionCriterion, SettingField, Tracing,
+};
 use string_art_session::workspace::{ComputationState, EllipseFrame};
 
 use crate::app::{ImageView, State};
@@ -255,6 +257,14 @@ fn the_advanced_options_are_applied() {
     let cached = window.image().workspace.settings().cached;
     window.click("cached");
     assert_ne!(window.image().workspace.settings().cached, cached);
+
+    let [x, y, w, h] = window.rect("tracing");
+    let antialiased = (x + w * 0.9, y + h / 2.);
+    window.drag(antialiased, antialiased);
+    assert_eq!(
+        window.image().workspace.settings().tracing,
+        Tracing::Antialiased
+    );
 
     let alpha = format!("field-{}", slot(SettingField::Alpha));
     assert!(!window.shows(&alpha));

@@ -14,11 +14,12 @@ use string_art::{
     ellipse,
     geometry::Rect,
     nails::{Circular, NailShape, Point},
+    walk::{Line, Raster, Strip},
 };
 
 use crate::memory::{self, Lease};
 use crate::pool::PoolExec;
-use crate::settings::{Mode, SelectionCriterion, Settings};
+use crate::settings::{Mode, SelectionCriterion, Settings, Tracing};
 
 use super::super::computation::{
     Computation, IntoSchedule, LineLegend, NailLegend, Ready, Startable,
@@ -202,7 +203,10 @@ where
                 .try_reserve_exact(source.len())
                 .map_err(|_| out_of_memory(bytes))?;
             weights.extend_from_slice(source);
-            let schedule = Monochrome::new(rect, weights, settings.threads);
+            let mut schedule = Monochrome::new(rect, weights, settings.threads);
+            if settings.tracing == Tracing::Antialiased {
+                schedule = schedule.with_width(widest_px(&settings, rect));
+            }
             let parts = Parts {
                 exec,
                 board: ellipse,
@@ -230,6 +234,15 @@ where
     })
 }
 
+/// The width of the widest thread of `settings`, in pixels of `rect`.
+fn widest_px(settings: &Settings, rect: Rect<usize>) -> f32 {
+    let palette = settings.palette();
+    let widths = palette
+        .iter()
+        .map(|thread| settings.thread_width_px(thread.style, rect.width, rect.height));
+    widths.fold(0., f32::max)
+}
+
 /// Everything a computation needs except the walker and the criterion, which
 /// pick its type, together with the nails and the schedule.
 struct Parts<B, P> {
@@ -246,23 +259,44 @@ where
     P::Schedule: Send,
     <P::Schedule as Schedule>::Plane: Send + Sync,
 {
-    /// Picks the walker of `settings`, with the budget share of its cache.
+    /// Picks the raster of `settings` and its walker, with the budget share of
+    /// its cache.
     fn walk(
         self,
         settings: &Settings,
         rect: Rect<usize>,
         cancel: &AtomicBool,
     ) -> Result<(Box<dyn Startable>, Option<Lease<'static>>), PrepareError> {
+        match settings.tracing {
+            Tracing::Pixel => self.with_raster(settings, rect, cancel, Line),
+            Tracing::Antialiased => {
+                let strip = Strip::new(widest_px(settings, rect));
+                self.with_raster(settings, rect, cancel, strip)
+            }
+        }
+    }
+
+    /// Picks the walker of `settings` for `raster`.
+    fn with_raster<R>(
+        self,
+        settings: &Settings,
+        rect: Rect<usize>,
+        cancel: &AtomicBool,
+        raster: R,
+    ) -> Result<(Box<dyn Startable>, Option<Lease<'static>>), PrepareError>
+    where
+        R: Raster<Hit: Send + Sync> + Send + Sync + 'static,
+    {
         if !settings.cached {
-            return Ok((self.with_walk(settings, Clip::new()), None));
+            return Ok((self.with_walk(settings, Clip::with_raster(raster)), None));
         }
         // `estimate` is an upper bound of the cache, known without building it.
-        let estimate = Cached::estimate(self.board.segments());
+        let estimate = Cached::estimate_with(&raster, self.board.segments());
         let mut lease = memory::try_lease(estimate).ok_or_else(|| cache_out_of_memory(estimate))?;
         if cancel.load(Ordering::Relaxed) {
             return Err(PrepareError::Cancelled);
         }
-        let walk = Cached::from_segments(self.board.segments(), rect, estimate)
+        let walk = Cached::from_segments_with(raster, self.board.segments(), rect, estimate)
             .map_err(|error| cache_out_of_memory(error.needed))?;
         lease.shrink_to(walk.bytes());
         Ok((self.with_walk(settings, walk), Some(lease)))

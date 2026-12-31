@@ -7,6 +7,7 @@ mod length;
 mod mono;
 mod multi;
 mod thread;
+mod tracing;
 
 use uom::si::f32::Length;
 use uom::si::length::millimeter;
@@ -19,6 +20,7 @@ pub use field::SettingField;
 pub use mono::{Colors, Mono};
 pub use multi::{COLORS, MAX_THREADS, Multi, ThreadSettings};
 pub use thread::ThreadStyle;
+pub use tracing::Tracing;
 
 use length::{LengthSpec, round};
 
@@ -73,6 +75,7 @@ pub struct Settings {
     pub lock_aspect: bool,
     /// Walk the lines through a precomputed pixel cache.
     pub cached: bool,
+    pub tracing: Tracing,
     pub criterion: SelectionCriterion,
     /// Exponent of the length in [`SelectionCriterion::SquaredError`].
     pub alpha: f32,
@@ -111,6 +114,7 @@ impl Settings {
             units,
             lock_aspect: true,
             cached: false,
+            tracing: Tracing::default(),
             criterion: SelectionCriterion::Mean,
             alpha: 0.,
             pixels: DEFAULT_PIXELS,
@@ -121,7 +125,8 @@ impl Settings {
 
 /// The settings that change the prebuilt computation. Everything else (decay,
 /// threads and, with one thread, its width, its opacity and the physical size
-/// if the nails are points) is applied when a computation starts.
+/// if the nails are points) is applied when a computation starts. With
+/// anti-aliasing the width and the size count too.
 ///
 /// The walker and the criterion are part of the computation's type, so
 /// changing them rebuilds it too.
@@ -133,7 +138,11 @@ pub struct StructuralSettings {
     /// The size of the work turns the radius and the widths of the palette into
     /// pixels. `None` without any of them.
     pub size: Option<(Length, Length)>,
+    /// Width of the only thread. `None` if it does not count: without
+    /// anti-aliasing, or with several threads, which go in `multi`.
+    pub thread_width: Option<Length>,
     pub cached: bool,
+    pub tracing: Tracing,
     pub criterion: SelectionCriterion,
     /// Only meaningful for the squared error; zero otherwise, so moving the
     /// slider with the mean selected rebuilds nothing.
@@ -184,12 +193,16 @@ impl Settings {
 
     pub fn structural(&self) -> StructuralSettings {
         let multi = self.mode == Mode::Multi;
+        let antialiased = self.tracing == Tracing::Antialiased;
         StructuralSettings {
             nail_count: self.nail_count,
             min_nail_distance: self.min_nail_distance,
             nail_radius: self.nail_radius,
-            size: (multi || !self.point_nails()).then_some((self.width, self.height)),
+            size: (multi || antialiased || !self.point_nails())
+                .then_some((self.width, self.height)),
+            thread_width: (antialiased && !multi).then_some(self.mono.style.width),
             cached: self.cached,
+            tracing: self.tracing,
             criterion: self.criterion,
             alpha: self.effective_alpha(),
             multi: multi.then(|| self.multi.structural()),
@@ -523,6 +536,23 @@ mod tests {
             structural,
             "the criterion must rebuild"
         );
+    }
+
+    #[test]
+    fn the_width_and_the_size_rebuild_with_antialiasing() {
+        let mut settings = Settings::default();
+        settings.apply(SettingField::Radius, 0.);
+        let pixel = settings.structural();
+        settings.tracing = Tracing::Antialiased;
+        let structural = settings.structural();
+        assert_ne!(structural, pixel);
+        for (field, value) in [(SettingField::ThreadWidth, 0.7), (SettingField::Width, 80.)] {
+            let mut changed = settings;
+            changed.apply(field, value);
+            assert_ne!(changed.structural(), structural, "{field:?}");
+        }
+        settings.apply(SettingField::ThreadOpacity, 0.5);
+        assert_eq!(settings.structural(), structural);
     }
 
     #[test]

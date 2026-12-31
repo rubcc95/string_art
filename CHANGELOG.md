@@ -6,6 +6,10 @@
 - The gpui application. `string_art_app` is now the rune one, which was
   `string_art_app_rune`, and belongs to the workspace.
 
+### Added (anti-aliasing in the application)
+- The advanced settings choose how the lines become pixels, with one thread or
+  several: one pixel wide, as before, or anti-aliased and as wide as the thread.
+
 ### Added (weights of the colors in the application)
 - With several threads, the advanced settings choose the space of the dithering
   (sRGB or OkLab, also used to suggest colors), the mix between the dithering

@@ -9,7 +9,9 @@ use rune_kit::{
 };
 use string_art_session::Workspace;
 use string_art_session::i18n::{decimal_separator_for, format_display_number, locale};
-use string_art_session::settings::{Colors, DitherSpace, Mode, SelectionCriterion, SettingField};
+use string_art_session::settings::{
+    Colors, DitherSpace, Mode, SelectionCriterion, SettingField, Tracing,
+};
 
 use crate::app::{ImageView, State};
 use crate::{ellipse, t, theme};
@@ -296,7 +298,7 @@ fn linked_pair(first: El, second: El, middle: El, k: &Kit) -> El {
         )
 }
 
-/// Walker, criterion, weights of the colors and resolution, collapsed by default.
+/// Walker, tracing, criterion, weights of the colors and resolution, collapsed by default.
 fn advanced(image: usize, view: &ImageView, k: &Kit) -> El {
     let open = view.advanced_open;
     let header = row()
@@ -338,6 +340,9 @@ fn advanced(image: usize, view: &ImageView, k: &Kit) -> El {
 
     let settings = view.workspace.settings();
     let cached = settings.cached;
+    let tracing = settings.tracing;
+    let tracings = Tracing::ALL.map(Tracing::label);
+    let traced = Tracing::ALL.iter().position(|t| *t == tracing);
     let selected = settings.criterion;
     let labels = SelectionCriterion::ALL.map(SelectionCriterion::label);
     let position = SelectionCriterion::ALL.iter().position(|c| *c == selected);
@@ -357,6 +362,26 @@ fn advanced(image: usize, view: &ImageView, k: &Kit) -> El {
                         .label(t!("settings.cached.label"))
                         .hide_label()
                         .on_toggle(move |s: &mut State| edit(s, image, |w| w.set_cached(!cached)))
+                        .build(k),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(8.)
+                .child(setting_label(
+                    t!("settings.tracing.label"),
+                    tracing.hint(),
+                    k,
+                ))
+                .child(
+                    SegmentedControl::new(&tracings, traced)
+                        .key("tracing")
+                        .fit()
+                        .label(t!("settings.tracing.label"))
+                        .on_pick(move |s: &mut State, index, _| {
+                            edit(s, image, |w| w.set_tracing(Tracing::ALL[index]));
+                        })
                         .build(k),
                 ),
         )
