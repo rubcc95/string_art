@@ -29,7 +29,7 @@ use gpui::BackgroundExecutor;
 use image::{GenericImageView, Luma, Pixel as _, Rgba, RgbaImage, imageops};
 use rust_i18n::t;
 use string_art::{
-    Board, Cached, Clip, Criterion, Decay, Ellipse, Frac, Mean, Monochrome,
+    Board, Cached, Clip, Criterion, Decay, Ellipse, Frac, Marks, Mean, Monochrome,
     SquaredError, SquaredErrorAlpha, Walk,
     computation::ComputationExecutor,
     ellipse,
@@ -210,7 +210,7 @@ pub(crate) fn prepare_image(
     // filter (see the tests).
     let cropped = imageops::crop_imm(rgba, x, y, width, height);
     let luma = imageops::thumbnail(&LumaView(&*cropped), out_width, out_height);
-    let weights = Monochrome::try_weights_from_image(&luma)
+    let weights = Monochrome::try_weights_from_image(&luma, Marks::Dark)
         .map_err(|_| out_of_memory(peak))?;
     drop(luma);
     lease.shrink_to(weights.len() * size_of::<Frac>());
@@ -970,7 +970,7 @@ mod tests {
     /// then the inverted luma of every pixel).
     fn triangle_weights(rgba: &RgbaImage, width: u32, height: u32) -> Vec<Frac> {
         let resized = imageops::resize(rgba, width, height, imageops::FilterType::Triangle);
-        Monochrome::weights_from_image(&resized)
+        Monochrome::weights_from_image(&resized, Marks::Dark)
     }
 
     fn mean_abs_diff(a: &[Frac], b: &[Frac]) -> f64 {

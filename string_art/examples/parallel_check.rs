@@ -39,7 +39,7 @@ where
     X: ComputationExecutor<BenchBoard, Clip, Mean>,
 {
     let image = test_image(SIZE);
-    let schedule = Monochrome::from_image(&image, STEPS);
+    let schedule = Monochrome::from_image(&image, Marks::Dark, STEPS);
     let board = Ellipse::new(
         Rect::new(SIZE as f32, SIZE as f32),
         nails::Circular(0.1),

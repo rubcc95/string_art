@@ -1,7 +1,17 @@
-//! The single-color schedule: one black layer drawn a fixed number of times.
+//! The single-color schedule: one layer drawn a fixed number of times.
 
 use string_art_core::geometry::Rect;
 use string_art_core::{ActiveLayer, Frac, Schedule, frac_from_u8};
+
+/// Which part of an image the thread draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Marks {
+    /// The dark one: a dark thread on a light board.
+    #[default]
+    Dark,
+    /// The light one: a light thread on a dark board.
+    Light,
+}
 
 /// Draws a single layer of pixel energies `threads` times.
 #[derive(Clone, Debug)]
@@ -64,14 +74,16 @@ impl Monochrome {
         self.width
     }
 
-    /// Inverted luma of every pixel, in row-major order.
+    /// Energy of every pixel, row-major: its luma for [`Marks::Light`], the
+    /// inverted one for [`Marks::Dark`].
     #[cfg(feature = "image")]
     pub fn weights_from_image(
         image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
+        marks: Marks,
     ) -> Vec<Frac> {
         image
             .pixels()
-            .map(|(_, _, pixel)| weight_of(pixel))
+            .map(|(_, _, pixel)| weight_of(pixel, marks))
             .collect()
     }
 
@@ -81,25 +93,28 @@ impl Monochrome {
     #[cfg(feature = "image")]
     pub fn try_weights_from_image(
         image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
+        marks: Marks,
     ) -> Result<Vec<Frac>, std::collections::TryReserveError> {
         let (width, height) = image.dimensions();
         let len = (width as usize).saturating_mul(height as usize);
         let mut weights = Vec::new();
         weights.try_reserve_exact(len)?;
-        weights.extend(image.pixels().map(|(_, _, pixel)| weight_of(pixel)));
+        weights.extend(image.pixels().map(|(_, _, pixel)| weight_of(pixel, marks)));
         Ok(weights)
     }
 
-    /// Builds a monochrome schedule from `image`, inverted luma, row-major.
+    /// Builds a monochrome schedule whose thread draws the `marks` of `image`
+    /// (see [`Self::weights_from_image`]).
     #[cfg(feature = "image")]
     pub fn from_image(
         image: &impl image::GenericImageView<Pixel: image::Pixel<Subpixel = u8>>,
+        marks: Marks,
         threads: u32,
     ) -> Self {
         let (width, height) = image.dimensions();
         Self::new(
             Rect::new(height as usize, width as usize),
-            Self::weights_from_image(image),
+            Self::weights_from_image(image, marks),
             threads,
         )
     }
@@ -138,11 +153,13 @@ impl Schedule for Monochrome {
     }
 }
 
-/// Inverted luma of one pixel: dark pixels carry the most energy.
+/// Energy of one pixel: the pixels that `marks` asks for carry the most.
 #[cfg(feature = "image")]
 #[inline]
-fn weight_of<P: image::Pixel<Subpixel = u8>>(mut pixel: P) -> Frac {
-    pixel.invert();
+fn weight_of<P: image::Pixel<Subpixel = u8>>(mut pixel: P, marks: Marks) -> Frac {
+    if marks == Marks::Dark {
+        pixel.invert();
+    }
     let [luma] = pixel.to_luma().0;
     frac_from_u8(luma)
 }
@@ -151,14 +168,40 @@ fn weight_of<P: image::Pixel<Subpixel = u8>>(mut pixel: P) -> Frac {
 mod tests {
     use super::*;
 
+    fn sample() -> image::RgbaImage {
+        image::RgbaImage::from_fn(7, 5, |x, y| {
+            image::Rgba([(x * 37) as u8, (y * 51) as u8, (x * y * 13) as u8, 200])
+        })
+    }
+
     #[test]
     fn try_weights_match_weights() {
-        let image = image::RgbaImage::from_fn(7, 5, |x, y| {
-            image::Rgba([(x * 37) as u8, (y * 51) as u8, (x * y * 13) as u8, 200])
-        });
-        let weights = Monochrome::weights_from_image(&image);
-        let try_weights = Monochrome::try_weights_from_image(&image).unwrap();
-        assert_eq!(weights, try_weights);
-        assert_eq!(try_weights.capacity(), 7 * 5);
+        let image = sample();
+        for marks in [Marks::Dark, Marks::Light] {
+            let weights = Monochrome::weights_from_image(&image, marks);
+            let try_weights = Monochrome::try_weights_from_image(&image, marks).unwrap();
+            assert_eq!(weights, try_weights);
+            assert_eq!(try_weights.capacity(), 7 * 5);
+        }
+    }
+
+    #[test]
+    fn dark_is_the_inverted_luma() {
+        let image = image::GrayImage::from_raw(3, 1, vec![0, 100, 255]).unwrap();
+        assert_eq!(
+            Monochrome::weights_from_image(&image, Marks::Dark),
+            [255, 155, 0].map(frac_from_u8)
+        );
+    }
+
+    #[test]
+    fn light_is_dark_on_the_negative() {
+        let image = sample();
+        let mut negative = image.clone();
+        image::imageops::invert(&mut negative);
+        assert_eq!(
+            Monochrome::weights_from_image(&image, Marks::Light),
+            Monochrome::weights_from_image(&negative, Marks::Dark)
+        );
     }
 }

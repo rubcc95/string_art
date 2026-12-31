@@ -12,7 +12,7 @@
 //! | `cached`              | [`walk::Cached`]                              |
 //! | `mean`                | [`criterion::Mean`]                           |
 //! | `squared-error`       | [`criterion::SquaredError`], [`criterion::SquaredErrorAlpha`] |
-//! | `monochrome`           | [`Monochrome`]                                 |
+//! | `monochrome`           | [`Monochrome`], [`Marks`]                      |
 //! | `multicolor`           | [`Multicolor`]                                 |
 //!
 //! Both walkers take a [`walk::Raster`]: [`walk::Line`] or, to anti-alias a
@@ -84,7 +84,7 @@ pub use criterion::{SquaredError, SquaredErrorAlpha};
 #[cfg(feature = "ellipse")]
 pub use ellipse::Ellipse;
 #[cfg(feature = "monochrome")]
-pub use string_art_monochrome::Monochrome;
+pub use string_art_monochrome::{Marks, Monochrome};
 #[cfg(feature = "multicolor")]
 pub use string_art_multicolor::select::{SelectOptions, select_palette};
 #[cfg(feature = "multicolor")]

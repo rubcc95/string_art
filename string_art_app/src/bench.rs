@@ -1,6 +1,6 @@
 use string_art::{
-    Clip, Computation, Decay, Ellipse, Frac, Mean, Monochrome, computation::ComputationExecutor,
-    geometry::Rect, nails::Circular,
+    Clip, Computation, Decay, Ellipse, Frac, Marks, Mean, Monochrome,
+    computation::ComputationExecutor, geometry::Rect, nails::Circular,
 };
 
 const SIZE: u32 = 1024;
@@ -26,7 +26,7 @@ pub fn run_timed<X: ComputationExecutor<BenchBoard, Clip, Mean>>(
     par: X,
 ) -> f64 {
     let image = test_image(SIZE);
-    let schedule = Monochrome::from_image(&image, STEPS);
+    let schedule = Monochrome::from_image(&image, Marks::Dark, STEPS);
     let board = Ellipse::new(
         Rect::new(SIZE as f32, SIZE as f32),
         Circular(0.1),

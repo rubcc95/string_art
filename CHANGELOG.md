@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed (monochrome)
+- `Monochrome::from_image`, `weights_from_image` and `try_weights_from_image`
+  take a `Marks`: `Dark`, as before, or `Light`, for a light thread on a dark
+  board.
+
 ### Changed (multicolor)
 - The dithering always spreads the error in linear light, and lets it leave
   `[0, 1]` by one unit. Clamped there, selecting in `OkLab` got stuck on vivid
