@@ -28,8 +28,9 @@ pub trait Schedule {
     /// Read-only view of every layer's plane and thread width, in index order.
     fn layers(&self) -> impl ExactSizeIterator<Item = (&Self::Plane, f32)>;
 
-    /// How much of what lies below it the thread of `layer` hides, in `(0, 1]`.
-    /// It scales the decay of the layer and is read once, at the start.
+    /// What scales the decay of `layer`, read once, at the start: how much of
+    /// what lies below it its thread hides, in `(0, 1]`, times how many pixels
+    /// wide it is if the raster does not account for that.
     #[inline]
     fn opacity(&self, _layer: usize) -> f32 {
         1.

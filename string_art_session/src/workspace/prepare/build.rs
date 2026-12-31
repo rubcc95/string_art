@@ -345,15 +345,22 @@ where
     }
 }
 
-/// What an opaque thread wears out with `settings`. The opacity of the only
-/// thread goes in here, so that changing it does not rebuild the computation;
-/// several bring their own in the schedule.
-pub fn decay_from(settings: Settings) -> Decay {
+/// What a line wears out with `settings` in an image of `rect` pixels. The
+/// opacity of the only thread goes in here, and its width in pixels if the
+/// lines are one pixel wide, so that changing them does not rebuild the
+/// computation; several bring their own in the schedule.
+pub fn decay_from(settings: Settings, rect: Rect<usize>) -> Decay {
     let decay = Decay::Flat(frac(settings.decay));
-    match settings.mode {
-        Mode::Mono => decay.with_opacity(settings.mono.style.opacity),
-        Mode::Multi => decay,
+    if settings.mode == Mode::Multi {
+        return decay;
     }
+    let style = settings.mono.style;
+    // With anti-aliasing the coverage of each pixel already counts the width.
+    let width = match settings.tracing {
+        Tracing::Pixel => settings.thread_width_px(style, rect.width, rect.height),
+        Tracing::Antialiased => 1.,
+    };
+    decay.with_opacity(style.opacity * width)
 }
 
 fn frac(value: f32) -> Frac {
@@ -368,6 +375,29 @@ fn frac(value: f32) -> Frac {
 mod tests {
     use super::*;
     use uom::si::f32::Length;
+
+    #[test]
+    fn the_only_thread_wears_as_much_as_it_covers_of_a_pixel() {
+        let mut settings = Settings::default();
+        settings.decay = 0.25;
+        settings.mono.style.opacity = 0.5;
+        // 300 pixels on 300 mm: one per millimetre.
+        let rect = Rect::new(300, 300);
+        let wear = |settings: &mut Settings, width: f32| {
+            settings.mono.style.width = Length::new::<uom::si::length::millimeter>(width);
+            match decay_from(*settings, rect) {
+                Decay::Flat(amount) => amount.to_num::<f64>(),
+                Decay::Percentage(_) => panic!("a flat decay"),
+            }
+        };
+        assert!((wear(&mut settings, 0.5) - 0.0625).abs() < 1e-6);
+        assert!((wear(&mut settings, 2.) - 0.25).abs() < 1e-6);
+        // No more than the whole energy.
+        assert!(wear(&mut settings, 20.) > 0.999_999);
+
+        settings.tracing = Tracing::Antialiased;
+        assert!((wear(&mut settings, 2.) - 0.125).abs() < 1e-6);
+    }
 
     #[test]
     fn computation_bytes_covers_the_board_and_the_weights() {

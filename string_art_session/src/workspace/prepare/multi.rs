@@ -90,23 +90,20 @@ impl IntoSchedule for Threads {
     }
 }
 
-/// Makes the thin threads wear the pixels out less than the widest one: the
-/// raster draws them all one pixel wide. The decay of the settings is the one
-/// of the widest thread.
+/// Makes each thread wear the pixels out as much as it covers of them: the
+/// raster draws them all one pixel wide, so their width in pixels scales their
+/// decay, like their opacity.
 ///
 /// With anti-aliasing the raster already draws each one as wide as it is, and
-/// they keep their opacity.
+/// they keep their opacity alone.
 pub struct ByWidth {
     schedule: MulticolorSchedule,
-    /// `None` with anti-aliasing.
-    widest: Option<f32>,
+    tracing: Tracing,
 }
 
 impl ByWidth {
     fn new(schedule: MulticolorSchedule, tracing: Tracing) -> Self {
-        let widths = schedule.layers().map(|(_, width)| width);
-        let widest = (tracing == Tracing::Pixel).then(|| widths.fold(0., f32::max));
-        Self { schedule, widest }
+        Self { schedule, tracing }
     }
 }
 
@@ -124,11 +121,11 @@ impl Schedule for ByWidth {
     /// Only read when the computation starts.
     fn opacity(&self, layer: usize) -> f32 {
         let opacity = self.schedule.opacity(layer);
-        let Some(widest) = self.widest else {
+        if self.tracing == Tracing::Antialiased {
             return opacity;
-        };
+        }
         let width = self.schedule.layers().nth(layer).map_or(0., |(_, w)| w);
-        opacity * width / widest
+        opacity * width
     }
 
     fn next(
@@ -207,12 +204,15 @@ mod tests {
         }
         settings.multi.add();
         settings.apply(SettingField::ThreadOpacity, 0.5);
-        assert_eq!(wear(&settings), [1., 0.5]);
+        // The default width in an image of 64 pixels.
+        let thin = settings.thread_width_px(*settings.style(), 64, 64);
+        assert_eq!(wear(&settings), [thin, 0.5 * thin]);
 
         let width = SettingField::ThreadWidth.value(&settings);
         settings.apply(SettingField::ThreadWidth, width * 2.);
         let wear = wear(&settings);
-        assert!((wear[0] - 0.5).abs() < 1e-6 && wear[1] == 0.5, "{wear:?}");
+        assert!((wear[0] - thin).abs() < 1e-6, "{wear:?}");
+        assert!((wear[1] - thin).abs() < 1e-6, "{wear:?}");
     }
 
     #[test]

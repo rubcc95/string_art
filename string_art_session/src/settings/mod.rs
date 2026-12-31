@@ -24,8 +24,9 @@ pub use tracing::Tracing;
 
 use length::{LengthSpec, round};
 
-/// Default amount of energy removed when a thread passes over a pixel.
-const DEFAULT_DECAY: f32 = 0.9;
+/// Default amount of energy removed when an opaque thread covers a whole
+/// pixel.
+const DEFAULT_DECAY: f32 = 0.5;
 /// Default number of threads drawn in one work.
 const DEFAULT_THREADS: u32 = 3000;
 
@@ -572,13 +573,13 @@ mod tests {
     }
 
     #[test]
-    fn the_default_lengths_are_about_two_and_one_pixels() {
+    fn the_default_lengths_are_about_two_and_a_third_pixels() {
         for units in [UnitSystem::Metric, UnitSystem::Imperial] {
             let settings = Settings::new(units);
             let radius = settings.nail_radius_px(1024, 1024);
             let thread = settings.thread_width_px(*settings.style(), 1024, 1024);
             assert!((radius - 2.1).abs() < 0.2, "{units:?}: {radius}");
-            assert!((thread - 1.).abs() < 0.1, "{units:?}: {thread}");
+            assert!((thread - 0.34).abs() < 0.02, "{units:?}: {thread}");
         }
     }
 

@@ -12,7 +12,9 @@ pub enum Decay {
 
 impl Decay {
     /// The decay of a thread that hides only `opacity`, in `(0, 1]`, of what
-    /// lies below it: it wears out that part of what this decay does.
+    /// lies below it: it wears out that part of what this decay does. Over 1,
+    /// as for a thread wider than the line drawn for it, it wears out more, up
+    /// to the whole energy.
     ///
     /// `f64` holds every `Frac`, so an opaque thread gets this very decay.
     pub fn with_opacity(self, opacity: f32) -> Self {

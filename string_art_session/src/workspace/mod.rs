@@ -526,7 +526,7 @@ impl ComputationTab {
         let rect = computation.rect();
         let threads = self.settings.threads;
         let total = threads as usize;
-        let decay = prepare::build::decay_from(self.settings);
+        let decay = prepare::build::decay_from(self.settings, rect);
         // Dropped before the message is made, which reports what is left.
         let started = Canvas::try_new(rect.width, rect.height)
             .and_then(|canvas| Some((canvas, Run::start(pool, computation, decay, threads)?)));
@@ -650,6 +650,8 @@ mod tests {
         workspace.set_field(SettingField::MinDistance, 4.);
         workspace.set_field(SettingField::ResolutionWidth, 128.);
         workspace.set_field(SettingField::Threads, 200.);
+        // Thick enough for the preview to show the pure colors of the threads.
+        workspace.set_field(SettingField::ThreadWidth, 0.3);
         workspace
     }
 
@@ -688,6 +690,10 @@ mod tests {
         let mut workspace = workspace(64, 48);
         workspace.set_mode(Mode::Multi);
         workspace.set_board([10, 20, 30]);
+        for index in 0..workspace.settings().multi.threads().len() {
+            workspace.select_thread(index);
+            workspace.set_field(SettingField::ThreadWidth, 0.3);
+        }
         workspace.start();
         tick_until(&mut workspace, |w| {
             w.computations()[0].state() == &ComputationState::Finished

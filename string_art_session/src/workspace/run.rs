@@ -315,12 +315,9 @@ mod tests {
 
     fn start_test(pool: &Pool, threads: u32) -> Option<Run> {
         let settings = test_settings(threads);
-        Run::start(
-            pool,
-            computation_with(pool, settings),
-            decay_from(settings),
-            threads,
-        )
+        let computation = computation_with(pool, settings);
+        let decay = decay_from(settings, computation.rect());
+        Run::start(pool, computation, decay, threads)
     }
 
     #[test]
@@ -370,13 +367,9 @@ mod tests {
                 settings.criterion = criterion;
                 settings.alpha = alpha;
 
-                let run = Run::start(
-                    &pool,
-                    computation_with(&pool, settings),
-                    decay_from(settings),
-                    settings.threads,
-                )
-                .unwrap();
+                let computation = computation_with(&pool, settings);
+                let decay = decay_from(settings, computation.rect());
+                let run = Run::start(&pool, computation, decay, settings.threads).unwrap();
                 wait_until(|| run.status() != DriverStatus::Running);
                 assert_eq!(
                     run.status(),
@@ -422,13 +415,9 @@ mod tests {
             settings.tracing = tracing;
             settings.criterion = criterion;
 
-            let mut run = Run::start(
-                &pool,
-                computation_with(&pool, settings),
-                decay_from(settings),
-                settings.threads,
-            )
-            .unwrap();
+            let computation = computation_with(&pool, settings);
+            let decay = decay_from(settings, computation.rect());
+            let mut run = Run::start(&pool, computation, decay, settings.threads).unwrap();
             wait_until(|| run.status() != DriverStatus::Running);
             assert_eq!(run.status(), DriverStatus::Finished);
             assert_eq!(run.published(), 200);
@@ -456,7 +445,7 @@ mod tests {
                 }
             }
             computation.set_ring_factors(&settings);
-            let decay = decay_from(settings);
+            let decay = decay_from(settings, computation.rect());
             let mut run = Run::start(&pool, computation, decay, settings.threads).unwrap();
             wait_until(|| run.status() != DriverStatus::Running);
             assert_eq!(run.status(), DriverStatus::Finished);

@@ -47,8 +47,8 @@ impl LengthSpec {
 
     pub(super) fn thread(units: UnitSystem) -> Self {
         let (min, max, default, decimals) = match units {
-            UnitSystem::Metric => (0.05, 3., 0.3, 2),
-            UnitSystem::Imperial => (0.002, 0.12, 0.012, 3),
+            UnitSystem::Metric => (0.05, 3., 0.1, 2),
+            UnitSystem::Imperial => (0.002, 0.12, 0.004, 3),
         };
         Self {
             unit: units.detail_unit(),

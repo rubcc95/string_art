@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed (decay by the width of the thread)
+- In the application, with lines one pixel wide, the decay is multiplied by the
+  width of each thread in pixels, as by its opacity, so the result holds across
+  resolutions and sizes of the work. It used to ignore the width with one
+  thread and to be relative to the widest one with several.
+- The default decay is 0.5 and the default width of the thread 0.1 mm.
+
 ### Removed (gpui application)
 - The gpui application. `string_art_app` is now the rune one, which was
   `string_art_app_rune`, and belongs to the workspace.
