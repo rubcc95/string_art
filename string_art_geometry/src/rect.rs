@@ -106,22 +106,25 @@ impl Rect<usize> {
         let inside =
             x0.min(x1) >= 0 && y0.min(y1) >= 0 && x0.max(x1) < width && y0.max(y1) < height;
 
-        let (mut x, mut y) = (x0, y0);
         let mut diff = minor_count - major_count;
 
         if inside {
+            // The index advances directly: this is the hottest loop of the
+            // search and it does not need `x` and `y` apart.
+            let mut index = y0 * width + x0;
+            let major_step = major.1 * width + major.0;
+            let minor_step = minor.1 * width + minor.0;
             for _ in 0..major_count {
-                visit((y * width + x) as usize);
+                visit(index as usize);
                 if diff >= 0 {
-                    x += minor.0;
-                    y += minor.1;
+                    index += minor_step;
                     diff -= major_count;
                 }
                 diff += minor_count;
-                x += major.0;
-                y += major.1;
+                index += major_step;
             }
         } else {
+            let (mut x, mut y) = (x0, y0);
             for _ in 0..major_count {
                 if x >= 0 && y >= 0 && x < width && y < height {
                     visit((y * width + x) as usize);
@@ -134,6 +137,57 @@ impl Rect<usize> {
                 diff += minor_count;
                 x += major.0;
                 y += major.1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Point;
+
+    /// The pixels of a segment inside the rectangle, with `x` and `y` apart.
+    fn reference(width: i64, (x0, y0): (i64, i64), (x1, y1): (i64, i64)) -> Vec<usize> {
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let (major, minor) = (dx.abs().max(dy.abs()), dx.abs().min(dy.abs()));
+        let (mut x, mut y, mut diff) = (x0, y0, minor - major);
+        let mut pixels = Vec::new();
+        for _ in 0..major {
+            pixels.push((y * width + x) as usize);
+            let both = diff >= 0;
+            if both || dx.abs() >= dy.abs() {
+                x += dx.signum();
+            }
+            if both || dx.abs() < dy.abs() {
+                y += dy.signum();
+            }
+            diff += minor - if both { major } else { 0 };
+        }
+        pixels
+    }
+
+    #[test]
+    fn walks_the_pixels_of_every_segment_inside() {
+        let (width, height) = (9, 6);
+        let rect = Rect {
+            width: width as usize,
+            height: height as usize,
+        };
+        let points = || (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+        let point = |(x, y): (i64, i64)| Point {
+            x: x as f32 + 0.5,
+            y: y as f32 + 0.5,
+        };
+        for from in points() {
+            for to in points() {
+                let segment = Segment {
+                    start: point(from),
+                    end: point(to),
+                };
+                let mut pixels = Vec::new();
+                rect.for_each_pixel_index_in_segment(&segment, |index| pixels.push(index));
+                assert_eq!(pixels, reference(width, from, to), "{from:?} -> {to:?}");
             }
         }
     }
