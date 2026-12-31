@@ -1,6 +1,7 @@
 //! Computation settings model, independent from the UI.
 
 mod criterion;
+mod dither;
 mod field;
 mod length;
 mod mono;
@@ -13,6 +14,7 @@ use uom::si::length::millimeter;
 use crate::units::UnitSystem;
 
 pub use criterion::SelectionCriterion;
+pub use dither::DitherSpace;
 pub use field::SettingField;
 pub use mono::{Colors, Mono};
 pub use multi::{COLORS, MAX_THREADS, Multi, ThreadSettings};
@@ -136,7 +138,7 @@ pub struct StructuralSettings {
     /// Only meaningful for the squared error; zero otherwise, so moving the
     /// slider with the mean selected rebuilds nothing.
     pub alpha: f32,
-    /// The palette and the rings, with several threads.
+    /// The palette, the rings and the weights, with several threads.
     pub multi: Option<Multi>,
 }
 
@@ -190,7 +192,7 @@ impl Settings {
             cached: self.cached,
             criterion: self.criterion,
             alpha: self.effective_alpha(),
-            multi: multi.then(|| self.multi.unselected()),
+            multi: multi.then(|| self.multi.structural()),
         }
     }
 
@@ -356,6 +358,8 @@ impl Settings {
             SettingField::Threads => self.threads = value.round() as u32,
             SettingField::Decay => self.decay = round(value, 2) as f32,
             SettingField::Alpha => self.alpha = round(value, 2) as f32,
+            SettingField::Mix => self.multi.mix = round(value, 2) as f32,
+            SettingField::Softness => self.multi.softness = round(value, 3) as f32,
             SettingField::ResolutionWidth => self.set_resolution(Axis::Horizontal, value.round()),
             SettingField::ResolutionHeight => self.set_resolution(Axis::Vertical, value.round()),
             SettingField::Width => self.set_width(value),
@@ -442,6 +446,8 @@ mod tests {
             SettingField::ThreadWidth,
             SettingField::ThreadOpacity,
             SettingField::Rings,
+            SettingField::Mix,
+            SettingField::Softness,
         ] {
             let mut changed = settings;
             let (min, max) = field.range(&settings);
@@ -453,6 +459,19 @@ mod tests {
             changed.apply(field, value);
             assert_ne!(changed.structural(), structural, "{field:?}");
         }
+    }
+
+    #[test]
+    fn the_softness_only_rebuilds_if_it_counts() {
+        let mut settings = Settings::default();
+        settings.mode = Mode::Multi;
+        settings.apply(SettingField::Mix, 0.);
+        let structural = settings.structural();
+        settings.apply(SettingField::Softness, 0.125);
+        assert_eq!(value(&settings, SettingField::Softness), 0.125);
+        assert_eq!(settings.structural(), structural);
+        settings.multi.dither_space = DitherSpace::OkLab;
+        assert_ne!(settings.structural(), structural);
     }
 
     #[test]

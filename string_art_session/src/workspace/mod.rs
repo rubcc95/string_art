@@ -14,7 +14,9 @@ use crate::import::ImportedImage;
 use crate::memory;
 use crate::pool::Pool;
 use crate::raster::Canvas;
-use crate::settings::{Axis, Colors, Mode, SelectionCriterion, SettingField, Settings};
+use crate::settings::{
+    Axis, Colors, DitherSpace, Mode, SelectionCriterion, SettingField, Settings,
+};
 use crate::units;
 
 pub use ellipse::{
@@ -144,6 +146,10 @@ impl Workspace {
 
     pub fn set_criterion(&mut self, criterion: SelectionCriterion) {
         self.change(|settings| settings.criterion = criterion);
+    }
+
+    pub fn set_dither_space(&mut self, space: DitherSpace) {
+        self.change(|settings| settings.multi.dither_space = space);
     }
 
     pub fn set_colors(&mut self, colors: Colors) {
@@ -380,7 +386,8 @@ impl Workspace {
             None
         };
         let index = self.computations.len();
-        self.computations.push(ComputationTab::new(index + 1, settings));
+        self.computations
+            .push(ComputationTab::new(index + 1, settings));
 
         match ready {
             Some(computation) => {
@@ -749,7 +756,10 @@ mod tests {
         let tab = &workspace.computations()[0];
         assert_eq!(tab.run.as_ref().unwrap().published(), 200);
         let image = workspace.take_preview(0).unwrap();
-        assert_eq!(image.pixels.len(), (image.width * image.height * 4) as usize);
+        assert_eq!(
+            image.pixels.len(),
+            (image.width * image.height * 4) as usize
+        );
         assert!(image.pixels.chunks_exact(4).any(|p| p == [0, 0, 0, 255]));
         assert!(workspace.take_preview(0).is_none());
     }
@@ -783,7 +793,10 @@ mod tests {
                 .is_some_and(|p| p.has_image())
         });
         workspace.toggle_pause(0);
-        assert_eq!(workspace.computations()[0].state(), &ComputationState::Paused);
+        assert_eq!(
+            workspace.computations()[0].state(),
+            &ComputationState::Paused
+        );
         workspace.stop(0);
         assert!(!workspace.computations()[0].is_controllable());
         tick_until(&mut workspace, |w| !w.needs_tick());

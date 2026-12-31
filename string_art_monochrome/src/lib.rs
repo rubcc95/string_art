@@ -203,10 +203,7 @@ impl Schedule for Monochrome {
     }
 
     #[inline]
-    fn next(
-        &mut self,
-        _: impl FnMut(usize, &Vec<Frac>),
-    ) -> Option<ActiveLayer<'_, Vec<Frac>>> {
+    fn next(&mut self, _: impl FnMut(usize, &Vec<Frac>)) -> Option<ActiveLayer<'_, Vec<Frac>>> {
         let threads = self.threads.checked_sub(1)?;
         self.threads = threads;
         Some(ActiveLayer {

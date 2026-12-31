@@ -9,7 +9,7 @@ use rune_kit::{
 };
 use string_art_session::Workspace;
 use string_art_session::i18n::{decimal_separator_for, format_display_number, locale};
-use string_art_session::settings::{Colors, Mode, SelectionCriterion, SettingField};
+use string_art_session::settings::{Colors, DitherSpace, Mode, SelectionCriterion, SettingField};
 
 use crate::app::{ImageView, State};
 use crate::{ellipse, t, theme};
@@ -296,7 +296,7 @@ fn linked_pair(first: El, second: El, middle: El, k: &Kit) -> El {
         )
 }
 
-/// Walker, criterion and resolution, collapsed by default.
+/// Walker, criterion, weights of the colors and resolution, collapsed by default.
 fn advanced(image: usize, view: &ImageView, k: &Kit) -> El {
     let open = view.advanced_open;
     let header = row()
@@ -386,6 +386,7 @@ fn advanced(image: usize, view: &ImageView, k: &Kit) -> El {
             (selected == SelectionCriterion::SquaredError)
                 .then(|| field(image, view, SettingField::Alpha, k)),
         )
+        .children((settings.mode == Mode::Multi).then(|| weights(image, view, k)))
         // The resolution always follows the aspect of the work: there is
         // nothing to toggle here.
         .child(linked_pair(
@@ -394,6 +395,44 @@ fn advanced(image: usize, view: &ImageView, k: &Kit) -> El {
             el().size(6., 6.).radius(3.).fill(k.c.border_strong),
             k,
         ))
+}
+
+/// How the image is shared out among several threads.
+fn weights(image: usize, view: &ImageView, k: &Kit) -> El {
+    let multi = &view.workspace.settings().multi;
+    let selected = multi.dither_space;
+    let labels = DitherSpace::ALL.map(DitherSpace::label);
+    let position = DitherSpace::ALL.iter().position(|s| *s == selected);
+    col()
+        .key("weights")
+        .w_full()
+        .gap(20.)
+        .child(
+            col()
+                .w_full()
+                .gap(8.)
+                .child(setting_label(
+                    t!("settings.dither_space.label"),
+                    selected.hint(),
+                    k,
+                ))
+                .child(
+                    SegmentedControl::new(&labels, position)
+                        .key("dither-space")
+                        .fit()
+                        .label(t!("settings.dither_space.label"))
+                        .on_pick(move |s: &mut State, index, _| {
+                            edit(s, image, |w| w.set_dither_space(DitherSpace::ALL[index]));
+                        })
+                        .build(k),
+                ),
+        )
+        .child(field(image, view, SettingField::Mix, k))
+        .children(
+            multi
+                .uses_softness()
+                .then(|| field(image, view, SettingField::Softness, k)),
+        )
 }
 
 fn start(image: usize, view: &ImageView, k: &Kit) -> El {

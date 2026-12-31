@@ -25,12 +25,16 @@ pub enum SettingField {
     Width,
     Height,
     Alpha,
+    /// Only with several threads.
+    Mix,
+    /// Only with several threads.
+    Softness,
     ResolutionWidth,
     ResolutionHeight,
 }
 
 impl SettingField {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Nails,
         Self::MinDistance,
         Self::Radius,
@@ -42,20 +46,26 @@ impl SettingField {
         Self::Width,
         Self::Height,
         Self::Alpha,
+        Self::Mix,
+        Self::Softness,
         Self::ResolutionWidth,
         Self::ResolutionHeight,
     ];
 
     /// Whether the field means anything in `mode`.
     pub fn is_used(self, mode: Mode) -> bool {
-        self != Self::Rings || mode == Mode::Multi
+        !matches!(self, Self::Rings | Self::Mix | Self::Softness) || mode == Mode::Multi
     }
 
     /// Whether the field lives in the advanced section.
     pub fn is_advanced(self) -> bool {
         matches!(
             self,
-            Self::Alpha | Self::ResolutionWidth | Self::ResolutionHeight
+            Self::Alpha
+                | Self::Mix
+                | Self::Softness
+                | Self::ResolutionWidth
+                | Self::ResolutionHeight
         )
     }
 
@@ -72,6 +82,8 @@ impl SettingField {
             Self::Width => t!("settings.width.label"),
             Self::Height => t!("settings.height.label"),
             Self::Alpha => t!("settings.alpha.label"),
+            Self::Mix => t!("settings.mix.label"),
+            Self::Softness => t!("settings.softness.label"),
             Self::ResolutionWidth => t!("settings.resolution_width.label"),
             Self::ResolutionHeight => t!("settings.resolution_height.label"),
         }
@@ -91,6 +103,8 @@ impl SettingField {
             Self::Width => t!("settings.width.hint"),
             Self::Height => t!("settings.height.hint"),
             Self::Alpha => t!("settings.alpha.hint"),
+            Self::Mix => t!("settings.mix.hint"),
+            Self::Softness => t!("settings.softness.hint"),
             Self::ResolutionWidth => t!("settings.resolution_width.hint"),
             Self::ResolutionHeight => t!("settings.resolution_height.hint"),
         }
@@ -124,16 +138,20 @@ impl SettingField {
             | Self::Threads
             | Self::ResolutionWidth
             | Self::ResolutionHeight => 0,
-            Self::ThreadOpacity | Self::Decay | Self::Alpha => 2,
+            Self::ThreadOpacity | Self::Decay | Self::Alpha | Self::Mix => 2,
+            Self::Softness => 3,
             Self::Radius => LengthSpec::radius(units).decimals,
             Self::ThreadWidth => LengthSpec::thread(units).decimals,
             Self::Width | Self::Height => LengthSpec::size(units).decimals,
         }
     }
 
-    /// One unit of the last decimal shown.
+    /// One unit of the last decimal shown, or five for the softness.
     pub fn step(self, units: UnitSystem) -> f64 {
-        10f64.powi(-i32::from(self.decimals(units)))
+        match self {
+            Self::Softness => 0.005,
+            _ => 10f64.powi(-i32::from(self.decimals(units))),
+        }
     }
 
     pub fn value(self, settings: &Settings) -> f64 {
@@ -153,6 +171,8 @@ impl SettingField {
             Self::Width => length(settings.width),
             Self::Height => length(settings.height),
             Self::Alpha => f64::from(settings.alpha),
+            Self::Mix => f64::from(settings.multi.mix),
+            Self::Softness => f64::from(settings.multi.softness),
             Self::ResolutionWidth => settings.resolution().0 as f64,
             Self::ResolutionHeight => settings.resolution().1 as f64,
         }
@@ -168,7 +188,8 @@ impl SettingField {
             Self::Rings => (1., 12.),
             Self::Threads => (1., 100_000.),
             Self::ThreadOpacity => (0.05, 1.),
-            Self::Decay | Self::Alpha => (0., 1.),
+            Self::Decay | Self::Alpha | Self::Mix => (0., 1.),
+            Self::Softness => (0., 0.5),
             Self::Radius => LengthSpec::radius(settings.units).range(),
             Self::ThreadWidth => LengthSpec::thread(settings.units).range(),
             Self::Width | Self::Height => LengthSpec::size(settings.units).range(),

@@ -124,7 +124,6 @@ use error::Error;
 #[cfg(test)]
 mod tests {
     use super::*;
-    
 
     #[test]
     fn test_circular_tangents_are_correct() {
@@ -135,7 +134,10 @@ mod tests {
         let p2 = Point::new(4.0, 0.0);
 
         let clock_to_clock = circular
-            .segment((&p1, Direction::CLOCK_WISE.into()), (&p2, Direction::CLOCK_WISE.into()))
+            .segment(
+                (&p1, Direction::CLOCK_WISE.into()),
+                (&p2, Direction::CLOCK_WISE.into()),
+            )
             .expect("Should create CW tangent");
 
         assert!(clock_to_clock.start.y > 0.0);
@@ -172,7 +174,10 @@ mod tests {
         assert!(counter_to_clock.end.y > 0.0);
 
         let clock_to_clock = circular
-            .segment((&p2, Direction::CLOCK_WISE.into()), (&p1, Direction::CLOCK_WISE.into()))
+            .segment(
+                (&p2, Direction::CLOCK_WISE.into()),
+                (&p1, Direction::CLOCK_WISE.into()),
+            )
             .expect("Should create CW tangent");
 
         assert!(clock_to_clock.start.y < 0.0);

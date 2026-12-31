@@ -199,9 +199,8 @@ fn sum_walk<W: Walk, P: Plane>(
     let width = black_box(width);
     let mut check = 0u64;
     for (key, segment) in segments.iter().enumerate() {
-        check = check.wrapping_add(
-            score(walk, rect, &Mean, &(), key, segment, width, plane).to_bits(),
-        );
+        check =
+            check.wrapping_add(score(walk, rect, &Mean, &(), key, segment, width, plane).to_bits());
     }
     check
 }
@@ -246,9 +245,8 @@ where
     let width = black_box(width);
     let mut check = 0u64;
     for (key, segment) in segments.iter().enumerate() {
-        check = check.wrapping_add(
-            score(walk, rect, criterion, scores, key, segment, width, plane).bits(),
-        );
+        check = check
+            .wrapping_add(score(walk, rect, criterion, scores, key, segment, width, plane).bits());
     }
     check
 }
@@ -446,9 +444,24 @@ fn main() {
             sum_walk(&clip, &rect, 1.0, &segments, &weights),
             "Clip does not match the reference at {size}x{size}"
         );
-        let squared_expected =
-            score_walk(&clip, &rect, 1.0, &squared, &segments, &weights, &squared_scores);
-        let alpha_expected = score_walk(&clip, &rect, 1.0, &alpha, &segments, &weights, &alpha_scores);
+        let squared_expected = score_walk(
+            &clip,
+            &rect,
+            1.0,
+            &squared,
+            &segments,
+            &weights,
+            &squared_scores,
+        );
+        let alpha_expected = score_walk(
+            &clip,
+            &rect,
+            1.0,
+            &alpha,
+            &segments,
+            &weights,
+            &alpha_scores,
+        );
 
         let cached = if cache_sizes.contains(&size) {
             let estimate = Cached::estimate(board.segments());
@@ -463,12 +476,28 @@ fn main() {
                     );
                     assert_eq!(
                         squared_expected,
-                        score_walk(&cache, &rect, 1.0, &squared, &segments, &weights, &squared_scores),
+                        score_walk(
+                            &cache,
+                            &rect,
+                            1.0,
+                            &squared,
+                            &segments,
+                            &weights,
+                            &squared_scores
+                        ),
                         "Cached and Clip disagree on SquaredError at {size}x{size}"
                     );
                     assert_eq!(
                         alpha_expected,
-                        score_walk(&cache, &rect, 1.0, &alpha, &segments, &weights, &alpha_scores),
+                        score_walk(
+                            &cache,
+                            &rect,
+                            1.0,
+                            &alpha,
+                            &segments,
+                            &weights,
+                            &alpha_scores
+                        ),
                         "Cached and Clip disagree on SquaredErrorAlpha at {size}x{size}"
                     );
                     println!(
@@ -515,8 +544,24 @@ fn main() {
                     "Clip<Strip> and Cached<Strip> disagree on sum at width {width}"
                 );
                 assert_eq!(
-                    score_walk(&clip, &rect, width, &squared, &segments, &weights, &squared_scores),
-                    score_walk(cache, &rect, width, &squared, &segments, &weights, &squared_scores),
+                    score_walk(
+                        &clip,
+                        &rect,
+                        width,
+                        &squared,
+                        &segments,
+                        &weights,
+                        &squared_scores
+                    ),
+                    score_walk(
+                        cache,
+                        &rect,
+                        width,
+                        &squared,
+                        &segments,
+                        &weights,
+                        &squared_scores
+                    ),
                     "Clip<Strip> and Cached<Strip> disagree on SquaredError at width {width}"
                 );
             }
@@ -565,14 +610,30 @@ fn main() {
             Trial {
                 name: "clip sq".into(),
                 body: Box::new(|| {
-                    score_walk(&clip, &rect, 1.0, &squared, &segments, &weights, &squared_scores)
+                    score_walk(
+                        &clip,
+                        &rect,
+                        1.0,
+                        &squared,
+                        &segments,
+                        &weights,
+                        &squared_scores,
+                    )
                 }),
                 startup: 0.0,
             },
             Trial {
                 name: "clip sq α".into(),
                 body: Box::new(|| {
-                    score_walk(&clip, &rect, 1.0, &alpha, &segments, &weights, &alpha_scores)
+                    score_walk(
+                        &clip,
+                        &rect,
+                        1.0,
+                        &alpha,
+                        &segments,
+                        &weights,
+                        &alpha_scores,
+                    )
                 }),
                 startup: 0.0,
             },
@@ -598,14 +659,30 @@ fn main() {
             trials.push(Trial {
                 name: "cached sq".into(),
                 body: Box::new(|| {
-                    score_walk(cache, &rect, 1.0, &squared, &segments, &weights, &squared_scores)
+                    score_walk(
+                        cache,
+                        &rect,
+                        1.0,
+                        &squared,
+                        &segments,
+                        &weights,
+                        &squared_scores,
+                    )
                 }),
                 startup: *build,
             });
             trials.push(Trial {
                 name: "cached sq α".into(),
                 body: Box::new(|| {
-                    score_walk(cache, &rect, 1.0, &alpha, &segments, &weights, &alpha_scores)
+                    score_walk(
+                        cache,
+                        &rect,
+                        1.0,
+                        &alpha,
+                        &segments,
+                        &weights,
+                        &alpha_scores,
+                    )
                 }),
                 startup: *build,
             });
@@ -625,7 +702,15 @@ fn main() {
                 trials.push(Trial {
                     name: format!("clip sq aa w{width}"),
                     body: Box::new(move || {
-                        score_walk(clip, rect, width, squared, segments, weights, squared_scores)
+                        score_walk(
+                            clip,
+                            rect,
+                            width,
+                            squared,
+                            segments,
+                            weights,
+                            squared_scores,
+                        )
                     }),
                     startup: 0.0,
                 });
@@ -644,7 +729,15 @@ fn main() {
                     trials.push(Trial {
                         name: format!("cached sq aa w{width}"),
                         body: Box::new(move || {
-                            score_walk(cache, rect, width, squared, segments, weights, squared_scores)
+                            score_walk(
+                                cache,
+                                rect,
+                                width,
+                                squared,
+                                segments,
+                                weights,
+                                squared_scores,
+                            )
                         }),
                         startup: build,
                     });
@@ -670,7 +763,15 @@ fn main() {
                     trials.push(Trial {
                         name: format!("shared sq w{width}/{max}"),
                         body: Box::new(move || {
-                            score_walk(cache, rect, width, squared, segments, weights, squared_scores)
+                            score_walk(
+                                cache,
+                                rect,
+                                width,
+                                squared,
+                                segments,
+                                weights,
+                                squared_scores,
+                            )
                         }),
                         startup: build,
                     });

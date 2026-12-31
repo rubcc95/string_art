@@ -6,6 +6,12 @@
 - The gpui application. `string_art_app` is now the rune one, which was
   `string_art_app_rune`, and belongs to the workspace.
 
+### Added (weights of the colors in the application)
+- With several threads, the advanced settings choose the space of the dithering
+  (sRGB or OkLab, also used to suggest colors), the mix between the dithering
+  (0) and the closeness to every color (1), and the softness of the latter. The
+  defaults are the values that were fixed before.
+
 ### Added (several threads in the application)
 - The rune application draws with several threads: the color of the board, the
   palette, with a color picker, and the rings. It can choose the colors by

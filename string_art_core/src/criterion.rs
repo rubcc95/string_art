@@ -19,8 +19,8 @@
 use crate::coverage::Coverage;
 use crate::decay::Decay;
 use crate::geometry::Rect;
-use crate::plane::Plane;
 use crate::num::Frac;
+use crate::plane::Plane;
 
 /// Scores candidate lines from their pixels.
 pub trait Criterion {

@@ -98,13 +98,7 @@ impl Canvas {
     /// Below one pixel of thickness this spreads the line over two pixels with
     /// a total coverage equal to its thickness, which is what a thin thread
     /// looks like from far away.
-    pub fn draw_under(
-        &mut self,
-        segment: &Segment<f32>,
-        color: Rgb,
-        thickness: f32,
-        opacity: f32,
-    ) {
+    pub fn draw_under(&mut self, segment: &Segment<f32>, color: Rgb, thickness: f32, opacity: f32) {
         let scale = self.scale;
         let (x0, y0) = (segment.start.x * scale, segment.start.y * scale);
         let (x1, y1) = (segment.end.x * scale, segment.end.y * scale);

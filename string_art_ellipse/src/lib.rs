@@ -171,8 +171,8 @@ impl<N: NailShape> Ellipse<N> {
     ) -> impl Iterator<Item = (Anchor, Anchor)> {
         (0..nail_count).flat_map(move |big| {
             let dt_to_end = nail_count - big - 1;
-            let range = min_nail_distance.saturating_sub(dt_to_end)
-                ..big.saturating_sub(min_nail_distance);
+            let range =
+                min_nail_distance.saturating_sub(dt_to_end)..big.saturating_sub(min_nail_distance);
             range.flat_map(move |small| {
                 N::links().flat_map(move |b_link| {
                     N::links().map(move |s_link| {
@@ -266,10 +266,7 @@ impl<N: NailShape> Board for Ellipse<N> {
             };
             let id = match self.index_of(*from, to) {
                 Some(id) => id,
-                None => panic!(
-                    "no segment between {} and {}",
-                    from, to
-                ),
+                None => panic!("no segment between {} and {}", from, to),
             };
             Candidate {
                 id,
@@ -338,10 +335,7 @@ mod test {
                 for range in [0..cut, cut..degree] {
                     for candidate in board.neighbors(&from, range) {
                         assert!(candidate.id < board.len());
-                        assert!(std::ptr::eq(
-                            candidate.segment,
-                            board.segment(candidate.id)
-                        ));
+                        assert!(std::ptr::eq(candidate.segment, board.segment(candidate.id)));
                         counter[candidate.id] += 1;
                     }
                 }

@@ -202,12 +202,7 @@ impl Preparation {
         });
     }
 
-    pub fn request_image(
-        &mut self,
-        rgba: Arc<RgbaImage>,
-        key: ImageKey,
-        settings: Settings,
-    ) {
+    pub fn request_image(&mut self, rgba: Arc<RgbaImage>, key: ImageKey, settings: Settings) {
         let frame = key.frame;
         self.image_rev = self.image_rev.wrapping_add(1);
         self.settings_rev = self.settings_rev.wrapping_add(1);
@@ -414,7 +409,11 @@ mod tests {
 
     /// The job waiting to start.
     fn queued(preparation: &mut Preparation) -> PrepareJob {
-        preparation.waiting.take().expect("the job should be queued").0
+        preparation
+            .waiting
+            .take()
+            .expect("the job should be queued")
+            .0
     }
 
     /// Polls until a job finishes.

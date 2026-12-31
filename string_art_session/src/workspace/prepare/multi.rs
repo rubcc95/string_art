@@ -3,8 +3,8 @@
 use string_art::color::Image;
 use string_art::geometry::Rect;
 use string_art::multicolor::dither;
-use string_art::multicolor::space::{OkLab, Srgb};
-use string_art::multicolor::weighting::{Dithered, Mix, Soft};
+use string_art::multicolor::space::OkLab;
+use string_art::multicolor::weighting::{Dithered, Mix, Soft, Weighting};
 use string_art::{
     ActiveLayer, Board, Frac, Multicolor, MulticolorSchedule, RingPlane, Schedule, Thread,
 };
@@ -13,15 +13,30 @@ use crate::settings::Settings;
 
 use super::super::computation::IntoSchedule;
 
-/// Softness of the closeness to every color, half of the weight of a pixel. The
-/// other half goes to the color the dithering gave it.
-const SOFTNESS: f32 = 0.05;
-
 /// The threads of `settings` for `image`.
 pub fn multicolor<B: Board>(
     image: &Image<[u8; 3]>,
     board: &B,
     settings: &Settings,
+) -> Result<Multicolor<[f32; 4]>, dither::Error> {
+    let mix = settings.multi.mix;
+    let soft = Soft::new(OkLab, settings.multi.softness);
+    // `Frac` cannot represent 1, so the ends are not a blend.
+    if mix <= 0. {
+        weighted(image, board, settings, Dithered)
+    } else if mix >= 1. {
+        weighted(image, board, settings, soft)
+    } else {
+        let blend = Mix::new(soft, Dithered, Frac::from_num(mix));
+        weighted(image, board, settings, blend)
+    }
+}
+
+fn weighted<B: Board, W: Weighting>(
+    image: &Image<[u8; 3]>,
+    board: &B,
+    settings: &Settings,
+    weighting: W,
 ) -> Result<Multicolor<[f32; 4]>, dither::Error> {
     let Rect { width, height, .. } = *image.rect();
     let rgba = |color: [u8; 3], alpha: f32| {
@@ -43,8 +58,8 @@ pub fn multicolor<B: Board>(
         board,
         palette,
         Some(rgba(settings.board(), 1.)),
-        Srgb,
-        Mix::new(Dithered, Soft::new(OkLab, SOFTNESS), Frac::from_num(0.5)),
+        settings.multi.dither_space,
+        weighting,
         settings.multi.rings,
     )
 }
@@ -107,8 +122,8 @@ impl Schedule for ByWidth {
 
 #[cfg(test)]
 mod tests {
-    use string_art::Ellipse;
     use string_art::nails::Point;
+    use string_art::{Ellipse, Plane};
 
     use super::*;
     use crate::settings::{Mode, SettingField};
@@ -123,6 +138,41 @@ mod tests {
         (0..settings.palette().len())
             .map(|layer| schedule.opacity(layer))
             .collect()
+    }
+
+    /// Weights of every layer for a gray image, with black and white threads
+    /// on a red board.
+    fn weights(mix: f64) -> Vec<Vec<Frac>> {
+        let mut settings = Settings::default();
+        settings.mode = Mode::Multi;
+        settings.multi.board = [255, 0, 0];
+        settings.multi.set_colors(&[[0; 3], [255; 3]]);
+        settings.apply(SettingField::Mix, mix);
+        settings.apply(SettingField::Softness, 0.5);
+        let gray = image::RgbImage::from_pixel(64, 64, image::Rgb([120; 3]));
+        let board = Ellipse::new(Rect::new(64., 64.), Point, 32, 2).unwrap();
+        let schedule = multicolor(&gray.into(), &board, &settings)
+            .unwrap()
+            .into_schedule(100);
+        schedule
+            .layers()
+            .map(|(plane, _)| (0..plane.len()).map(|p| plane.get(p)).collect())
+            .collect()
+    }
+
+    #[test]
+    fn the_mix_goes_from_the_dithering_to_the_closeness() {
+        let hard = |w: &Frac| *w == Frac::ZERO || *w == Frac::MAX;
+        assert!(weights(0.).iter().flatten().all(hard));
+        // The image is flat: the closeness is the same all over the board.
+        for layer in weights(1.) {
+            let mut values: Vec<Frac> = layer.into_iter().filter(|w| *w > Frac::ZERO).collect();
+            values.dedup();
+            assert!(values.len() == 1 && values[0] < Frac::MAX, "{values:?}");
+        }
+        let blend = weights(0.5);
+        assert!(blend.iter().flatten().any(|w| !hard(w)));
+        assert_ne!(blend, weights(1.));
     }
 
     #[test]

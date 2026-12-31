@@ -272,11 +272,11 @@ mod tests {
 
     use image::RgbaImage;
 
-    use super::*;
-    use crate::settings::{Mode, SelectionCriterion, SettingField, Settings};
     use super::super::ellipse::EllipseFrame;
     use super::super::prepare::build::{build_computation, decay_from};
     use super::super::prepare::crop::{Content, ImageKey, prepare_image};
+    use super::*;
+    use crate::settings::{Mode, SelectionCriterion, SettingField, Settings};
     use crate::units::LengthUnit;
 
     fn test_settings(threads: u32) -> Settings {

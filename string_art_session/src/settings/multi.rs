@@ -2,7 +2,7 @@
 
 use crate::units::UnitSystem;
 
-use super::ThreadStyle;
+use super::{DitherSpace, ThreadStyle};
 
 /// Most threads of a palette.
 pub const MAX_THREADS: usize = 8;
@@ -23,6 +23,8 @@ pub const COLORS: [[u8; 3]; 12] = [
     [105, 45, 135],
 ];
 const DEFAULT_THREADS: usize = 5;
+const DEFAULT_MIX: f32 = 0.5;
+const DEFAULT_SOFTNESS: f32 = 0.05;
 
 /// One thread of the palette.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +41,14 @@ pub struct Multi {
     /// Concentric rings drawn one after the other, from the edge to the
     /// center. One draws the whole board at once.
     pub rings: u8,
+    /// Where the dithering chooses the color of every pixel.
+    pub dither_space: DitherSpace,
+    /// What decides where the threads go: 0, the dithering alone; 1, the
+    /// closeness of the image to every color alone; between, a blend.
+    pub mix: f32,
+    /// Softness (tau) of that closeness, in OkLab distance: the higher, the
+    /// more colors share a pixel.
+    pub softness: f32,
     /// Only the first `len` count.
     threads: [ThreadSettings; MAX_THREADS],
     len: usize,
@@ -48,7 +58,10 @@ pub struct Multi {
 
 impl PartialEq for Multi {
     fn eq(&self, other: &Self) -> bool {
-        let key = |m: &Self| (m.board, m.rings, m.selected);
+        let key = |m: &Self| {
+            let weights = (m.dither_space, m.mix, m.softness);
+            (m.board, m.rings, m.selected, weights)
+        };
         key(self) == key(other) && self.threads() == other.threads()
     }
 }
@@ -59,6 +72,9 @@ impl Multi {
         Self {
             board: [255; 3],
             rings: 1,
+            dither_space: DitherSpace::default(),
+            mix: DEFAULT_MIX,
+            softness: DEFAULT_SOFTNESS,
             threads: std::array::from_fn(|i| ThreadSettings {
                 color: COLORS[i],
                 style,
@@ -91,10 +107,21 @@ impl Multi {
         self.selected = thread.min(self.len - 1);
     }
 
-    /// The same settings whatever thread is selected.
-    pub(super) fn unselected(self) -> Self {
+    /// Whether the softness counts: the dithering alone has none.
+    pub fn uses_softness(&self) -> bool {
+        self.mix > 0.
+    }
+
+    /// The same settings whatever thread is selected, and whatever softness
+    /// is set if it does not count.
+    pub(super) fn structural(self) -> Self {
         Self {
             selected: 0,
+            softness: if self.uses_softness() {
+                self.softness
+            } else {
+                0.
+            },
             ..self
         }
     }

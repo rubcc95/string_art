@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rune::{Env, Key, KeyEvent, Runtime};
-use string_art_session::settings::{Colors, Mode, SelectionCriterion, SettingField};
+use string_art_session::settings::{Colors, DitherSpace, Mode, SelectionCriterion, SettingField};
 use string_art_session::workspace::{ComputationState, EllipseFrame};
 
 use crate::app::{ImageView, State};
@@ -18,17 +18,25 @@ struct Window {
 
 impl Window {
     fn new(width: f32) -> Self {
-        let mut runtime = crate::application().headless_runtime((width, 1600.), Env::new(true, 1.));
+        Self::sized(width, 1600.)
+    }
+
+    fn sized(width: f32, height: f32) -> Self {
+        let mut runtime =
+            crate::application().headless_runtime((width, height), Env::new(true, 1.));
         runtime.frame(0.);
         Self { runtime, now: 0. }
     }
 
     fn with_image(width: f32) -> Self {
-        let mut window = Self::new(width);
-        add_sample(&mut window.runtime.state, 200, 100);
-        window.runtime.invalidate();
-        window.frame();
-        window
+        Self::new(width).and_image()
+    }
+
+    fn and_image(mut self) -> Self {
+        add_sample(&mut self.runtime.state, 200, 100);
+        self.runtime.invalidate();
+        self.frame();
+        self
     }
 
     /// Lets the timers of the application run.
@@ -257,6 +265,34 @@ fn the_advanced_options_are_applied() {
         SelectionCriterion::SquaredError
     );
     assert!(window.shows(&alpha));
+}
+
+#[test]
+fn the_weights_are_edited_with_several_threads() {
+    // High enough for the whole form: what is out of sight gets no clicks.
+    let mut window = Window::sized(1280., 3000.).and_image();
+    window.click("advanced");
+    assert!(!window.shows("weights"));
+    window.runtime.state.images[0]
+        .workspace
+        .set_mode(Mode::Multi);
+    window.runtime.invalidate();
+    window.frame();
+    let [x, y, w, h] = window.rect("dither-space");
+    let oklab = (x + w * 0.9, y + h / 2.);
+    window.drag(oklab, oklab);
+    let multi = window.image().workspace.settings().multi;
+    assert_eq!(multi.dither_space, DitherSpace::OkLab);
+
+    // The dithering alone has no softness.
+    let softness = format!("field-{}", slot(SettingField::Softness));
+    assert!(window.shows(&softness));
+    window.runtime.state.images[0]
+        .workspace
+        .set_field(SettingField::Mix, 0.);
+    window.runtime.invalidate();
+    window.frame();
+    assert!(!window.shows(&softness));
 }
 
 #[test]

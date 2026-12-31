@@ -8,12 +8,11 @@ use std::sync::{
 
 use image::RgbaImage;
 use string_art::color::Image;
-use string_art::multicolor::space::Srgb;
 use string_art::{SelectOptions, select_palette};
 
 use crate::guard;
 use crate::pool::Pool;
-use crate::settings::{COLORS, MAX_THREADS, Multi};
+use crate::settings::{COLORS, DitherSpace, MAX_THREADS, Multi};
 
 use super::ellipse::EllipseFrame;
 use super::prepare::{Content, ImageKey, Pixels, prepare_image};
@@ -39,7 +38,7 @@ impl Search {
                 candidates.push(color);
             }
         }
-        let board = multi.board;
+        let (board, space) = (multi.board, multi.dither_space);
         let (sender, colors) = mpsc::channel();
         let crashed = Arc::new(AtomicBool::new(false));
         let search = Self {
@@ -49,7 +48,7 @@ impl Search {
         pool.spawn(move || {
             let on_panic = || crashed.store(true, Ordering::Release);
             let _ = guard::guarded(on_panic, || {
-                let _ = sender.send(suggest(&rgba, frame, board, &candidates));
+                let _ = sender.send(suggest(&rgba, frame, board, space, &candidates));
             });
         });
         search
@@ -69,6 +68,7 @@ fn suggest(
     rgba: &RgbaImage,
     frame: EllipseFrame,
     board: [u8; 3],
+    space: DitherSpace,
     candidates: &[[u8; 3]],
 ) -> Vec<[u8; 3]> {
     let key = ImageKey {
@@ -87,7 +87,7 @@ fn suggest(
         max_colors: MAX_THREADS,
         ..Default::default()
     };
-    select_palette(&image, candidates, Some(&board), &Srgb, &options)
+    select_palette(&image, candidates, Some(&board), &space, &options)
         .unwrap_or_default()
         .into_iter()
         .map(|index| candidates[index])
@@ -124,13 +124,28 @@ mod tests {
             let [red, green, blue] = if r > 1. { BLUE } else { RED };
             image::Rgba([red, green, blue, if r < 0.3 { 0 } else { 255 }])
         });
-        let colors = suggest(&image, EllipseFrame::FULL, [255; 3], &COLORS);
+        let colors = suggest(
+            &image,
+            EllipseFrame::FULL,
+            [255; 3],
+            DitherSpace::Srgb,
+            &COLORS,
+        );
         assert_eq!(colors, [RED]);
     }
 
     #[test]
     fn an_image_like_the_board_needs_no_colors() {
         let image = RgbaImage::from_pixel(64, 64, image::Rgba([255; 4]));
-        assert!(suggest(&image, EllipseFrame::FULL, [255; 3], &COLORS).is_empty());
+        assert!(
+            suggest(
+                &image,
+                EllipseFrame::FULL,
+                [255; 3],
+                DitherSpace::Srgb,
+                &COLORS
+            )
+            .is_empty()
+        );
     }
 }

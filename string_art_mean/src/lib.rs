@@ -30,7 +30,14 @@ impl Criterion for Mean {
     fn init<P: Plane>(&self, _rect: Rect<usize>, _plane: &P, _decay: Decay) {}
 
     #[inline(always)]
-    fn add<P: Plane>(&self, _: &(), acc: &mut MeanAcc, plane: &P, pixel: usize, coverage: Coverage) {
+    fn add<P: Plane>(
+        &self,
+        _: &(),
+        acc: &mut MeanAcc,
+        plane: &P,
+        pixel: usize,
+        coverage: Coverage,
+    ) {
         acc.total += scalar_from_frac(coverage.weigh(plane.get(pixel)));
         acc.len += 1;
         acc.uncovered += scalar_from_frac(coverage.uncovered());
