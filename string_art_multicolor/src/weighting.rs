@@ -5,11 +5,13 @@
 //! dithering ([`Dithered`]), a continuous closeness to every color ([`Soft`]),
 //! or a blend of two ([`Mix`]).
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use string_art_color::{Color, Image};
-use string_art_core::Frac;
-use string_art_core::executor::{TaskExecutor, for_each_part};
+use string_art_core::{Executor, Frac, Work};
+use string_art_serial::SerialExec;
 
 use crate::dither::Ditherer;
 use crate::space::{Coords, Selection, srgb_of, srgb_to_linear};
@@ -17,8 +19,8 @@ use crate::space::{Coords, Selection, srgb_of, srgb_to_linear};
 /// Most colors a palette can hold (the dithering stores indices as `u8`).
 const MAX_COLORS: usize = 256;
 
-/// Pixels of each task of [`weight_maps_with_exec`].
-const PIXELS_PER_TASK: usize = 1 << 14;
+/// Pixels of each position of a [`WeightWork`].
+const PIXELS_PER_PIECE: usize = 1 << 14;
 
 /// What is known about a pixel when the maps are formed. Nothing is read until
 /// it is asked for, so a strategy only pays for what it uses.
@@ -197,6 +199,49 @@ impl<A: Weighting, B: Weighting> Weighting for Mix<A, B> {
     }
 }
 
+/// The work of [`weight_maps_with_exec`]: writes the weights of the pixels, a
+/// piece of every map per position.
+pub struct WeightWork<'a, I, W: Weighting> {
+    image: &'a Image<I>,
+    ditherer: &'a Ditherer,
+    weighting: &'a W,
+    prepared: &'a W::Prepared,
+    cancel: &'a AtomicBool,
+    /// The same pixels of every map. Each one is only filled by its position:
+    /// the locks are never contended.
+    pieces: Vec<Mutex<Vec<&'a mut [Frac]>>>,
+}
+
+impl<I: Color, W: Weighting> Work for WeightWork<'_, I, W> {
+    type Output = ();
+
+    fn run(&self, range: Range<usize>) {
+        for index in range {
+            if self.cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut maps = self.pieces[index]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let len = maps.first().map_or(0, |map| map.len());
+            let mut buffer = vec![Frac::ZERO; maps.len()];
+            for offset in 0..len {
+                let pixel = Pixel {
+                    image: self.image,
+                    ditherer: self.ditherer,
+                    index: index * PIXELS_PER_PIECE + offset,
+                };
+                self.weighting.weights(self.prepared, pixel, &mut buffer);
+                for (map, &weight) in maps.iter_mut().zip(&buffer) {
+                    map[offset] = weight;
+                }
+            }
+        }
+    }
+
+    fn merge(&self, (): (), (): ()) {}
+}
+
 /// One weight map per palette color, row-major, formed in a single pass over
 /// the pixels.
 pub fn weight_maps<I, C, W>(
@@ -210,14 +255,9 @@ where
     C: Color,
     W: Weighting,
 {
-    assert!(palette.len() <= MAX_COLORS, "at most {MAX_COLORS} colors");
-    let area = image.buffer().len();
-    let colors: Vec<Coords> = palette.iter().map(srgb_of).collect();
-    let prepared = weighting.prepare(&colors);
-    let mut maps = vec![vec![Frac::ZERO; area]; palette.len()];
-    let mut out: Vec<&mut [Frac]> = maps.iter_mut().map(Vec::as_mut_slice).collect();
-    fill(image, ditherer, weighting, &prepared, 0, &mut out);
-    maps
+    let never = AtomicBool::new(false);
+    weight_maps_with_exec(&SerialExec, &never, image, palette, ditherer, weighting)
+        .expect("never cancelled")
 }
 
 /// Same as [`weight_maps`], on `exec`. `None` if `cancel` was raised. The maps
@@ -226,7 +266,7 @@ where
 /// If `exec` stops working after a panic, the maps are incomplete and must be
 /// discarded.
 pub fn weight_maps_with_exec<I, C, W>(
-    exec: &impl TaskExecutor,
+    exec: &impl for<'a> Executor<WeightWork<'a, I, W>>,
     cancel: &AtomicBool,
     image: &Image<I>,
     palette: &[C],
@@ -234,9 +274,9 @@ pub fn weight_maps_with_exec<I, C, W>(
     weighting: &W,
 ) -> Option<Vec<Vec<Frac>>>
 where
-    I: Color + Sync,
+    I: Color,
     C: Color,
-    W: Weighting<Prepared: Sync> + Sync,
+    W: Weighting,
 {
     assert!(palette.len() <= MAX_COLORS, "at most {MAX_COLORS} colors");
     let area = image.buffer().len();
@@ -244,47 +284,24 @@ where
     let prepared = weighting.prepare(&colors);
     let mut maps = vec![vec![Frac::ZERO; area]; palette.len()];
 
-    // The same pixels of every map go together.
-    let mut parts: Vec<Vec<&mut [Frac]>> = (0..area.div_ceil(PIXELS_PER_TASK))
+    let mut pieces: Vec<Vec<&mut [Frac]>> = (0..area.div_ceil(PIXELS_PER_PIECE))
         .map(|_| Vec::with_capacity(palette.len()))
         .collect();
     for map in &mut maps {
-        for (part, piece) in parts.iter_mut().zip(map.chunks_mut(PIXELS_PER_TASK)) {
-            part.push(piece);
+        for (piece, part) in pieces.iter_mut().zip(map.chunks_mut(PIXELS_PER_PIECE)) {
+            piece.push(part);
         }
     }
-    for_each_part(exec, parts.into_iter().enumerate(), |(task, mut out)| {
-        if !cancel.load(Ordering::Relaxed) {
-            let first = task * PIXELS_PER_TASK;
-            fill(image, ditherer, weighting, &prepared, first, &mut out);
-        }
-    });
+    let work = WeightWork {
+        image,
+        ditherer,
+        weighting,
+        prepared: &prepared,
+        cancel,
+        pieces: pieces.into_iter().map(Mutex::new).collect(),
+    };
+    exec.execute(work.pieces.len(), work);
     (!cancel.load(Ordering::Relaxed)).then_some(maps)
-}
-
-/// Writes in `out`, a piece of every map, the weights of the pixels from
-/// `first` on.
-fn fill<I: Color, W: Weighting>(
-    image: &Image<I>,
-    ditherer: &Ditherer,
-    weighting: &W,
-    prepared: &W::Prepared,
-    first: usize,
-    out: &mut [&mut [Frac]],
-) {
-    let len = out.first().map_or(0, |piece| piece.len());
-    let mut buffer = vec![Frac::ZERO; out.len()];
-    for offset in 0..len {
-        let pixel = Pixel {
-            image,
-            ditherer,
-            index: first + offset,
-        };
-        weighting.weights(prepared, pixel, &mut buffer);
-        for (piece, &weight) in out.iter_mut().zip(&buffer) {
-            piece[offset] = weight;
-        }
-    }
 }
 
 #[cfg(test)]

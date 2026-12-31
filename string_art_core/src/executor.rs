@@ -5,7 +5,6 @@
 //! every block and where to keep the partial results.
 
 use std::ops::Range;
-use std::sync::{Mutex, PoisonError};
 
 /// Work that can be split over the positions `0..len`.
 pub trait Work {
@@ -82,52 +81,6 @@ where
     }
 }
 
-/// Independent tasks, one per position, that leave their results themselves.
-///
-/// The type does not depend on what the tasks do, so a function can ask for an
-/// executor of them ([`TaskExecutor`]) without naming its closures. The price
-/// is a virtual call per task: they should be worth it.
-#[derive(Clone, Copy)]
-pub struct Tasks<'a>(&'a (dyn Fn(usize) + Sync));
-
-impl Work for Tasks<'_> {
-    type Output = ();
-
-    fn run(&self, range: Range<usize>) {
-        range.for_each(self.0);
-    }
-
-    fn merge(&self, (): (), (): ()) {}
-}
-
-/// An executor of [`Tasks`].
-pub trait TaskExecutor: for<'a> Executor<Tasks<'a>> {}
-
-impl<X: for<'a> Executor<Tasks<'a>>> TaskExecutor for X {}
-
-/// Runs `task` on every one of `parts` on `exec`, in any order. The parts are
-/// usually pieces of a buffer to fill, so nothing has to be merged afterwards.
-///
-/// If `exec` stops working after a panic, some parts may be left untouched.
-pub fn for_each_part<T: Send>(
-    exec: &impl TaskExecutor,
-    parts: impl IntoIterator<Item = T>,
-    task: impl Fn(T) + Sync,
-) {
-    // Each one is taken once: the locks are never contended.
-    let parts: Vec<_> = parts.into_iter().map(|p| Mutex::new(Some(p))).collect();
-    let run = |index: usize| {
-        let part = parts[index]
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(part) = part {
-            task(part);
-        }
-    };
-    exec.execute(parts.len(), Tasks(&run));
-}
-
 /// The work [`assert_contract`] runs: lists the positions it evaluates.
 #[derive(Clone, Copy, Debug)]
 pub struct Positions;
@@ -177,26 +130,5 @@ mod tests {
                 assert!(max.unwrap() - min.unwrap() <= 1, "{ranges:?}");
             }
         }
-    }
-
-    /// Runs the blocks one after the other, from the last one.
-    struct Backwards;
-
-    impl<W: Work> Executor<W> for Backwards {
-        fn execute(&self, len: usize, work: W) -> W::Output {
-            (0..3).rev().fold(W::Output::default(), |right, index| {
-                work.merge(work.run(block(len, 3, index)), right)
-            })
-        }
-    }
-
-    #[test]
-    fn every_part_is_visited_once() {
-        let mut buffer = [0; 100];
-        let parts = buffer.chunks_mut(7).enumerate();
-        for_each_part(&Backwards, parts, |(index, part)| {
-            part.iter_mut().for_each(|slot| *slot += index + 1);
-        });
-        assert!(buffer.iter().enumerate().all(|(i, &v)| v == i / 7 + 1));
     }
 }

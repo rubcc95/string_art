@@ -8,15 +8,64 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use string_art_core::board::{Board, Candidate, SegmentId};
-use string_art_core::executor::{TaskExecutor, for_each_part};
+use string_art_core::executor::{Executor, Work};
 use string_art_core::geometry::{self, Rect, Segment};
 use string_art_nails::{Anchor, Link, NailShape};
 
 /// How often the cancellation flag is checked while the segments are built.
 const CANCEL_CHECK_INTERVAL: usize = 1024;
 
-/// Pairs of nails of each task of [`Ellipse::new_with_exec`].
-const PAIRS_PER_TASK: usize = 1 << 14;
+/// Pairs of nails of each position of a [`SegmentWork`].
+const PAIRS_PER_PIECE: usize = 1 << 14;
+
+/// The work of [`Ellipse::new_with_exec`]: builds the segments of a board, a
+/// piece of them per position.
+pub struct SegmentWork<'a, N: NailShape> {
+    shape: &'a N,
+    nails: &'a [N::Nail],
+    min_nail_distance: usize,
+    /// Pairs whose bigger nail comes before each one.
+    before: &'a [usize],
+    cancel: &'a AtomicBool,
+    /// Each one is only filled by its position: the locks are never contended.
+    pieces: Vec<Mutex<&'a mut [Segment<f32>]>>,
+}
+
+impl<N: NailShape> SegmentWork<'_, N> {
+    fn fill(&self, index: usize) -> Result<(), N::Error> {
+        let (nail_count, min) = (self.nails.len(), self.min_nail_distance);
+        let first = index * PAIRS_PER_PIECE;
+        let big = self.before.partition_point(|&pairs| pairs <= first) - 1;
+        let pairs = (big..nail_count)
+            .flat_map(|big| {
+                Ellipse::<N>::partners(nail_count, min, big).map(move |small| (big, small))
+            })
+            .skip(first - self.before[big]);
+        let ends = pairs.flat_map(|(big, small)| Ellipse::<N>::links_between(big, small));
+        let mut piece = self.pieces[index]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (slot, ends) in piece.iter_mut().zip(ends) {
+            *slot = Ellipse::segment_between(self.shape, self.nails, ends)?;
+        }
+        Ok(())
+    }
+}
+
+impl<N: NailShape> Work for SegmentWork<'_, N> {
+    /// The error of the first segment that could not be built.
+    type Output = Option<N::Error>;
+
+    fn run(&self, range: Range<usize>) -> Self::Output {
+        range
+            .take_while(|_| !self.cancel.load(Ordering::Relaxed))
+            .find_map(|index| self.fill(index).err())
+    }
+
+    fn merge(&self, left: Self::Output, right: Self::Output) -> Self::Output {
+        left.or(right)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Ellipse<N: NailShape> {
@@ -70,7 +119,7 @@ impl<N: NailShape> Ellipse<N> {
             if created % CANCEL_CHECK_INTERVAL == 0 && cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            segments.push(Self::segment_between(&shape, &nails, ends)?);
+            segments.push(Self::segment_between(&shape, &nails, ends).map_err(Error::Nail)?);
         }
         Ok(Self::assemble(
             rect,
@@ -88,18 +137,13 @@ impl<N: NailShape> Ellipse<N> {
     /// If `exec` stops working after a panic, the board is incomplete and must
     /// be discarded.
     pub fn new_with_exec(
-        exec: &impl TaskExecutor,
+        exec: &impl for<'a> Executor<SegmentWork<'a, N>>,
         rect: Rect<f32>,
         shape: N,
         nail_count: usize,
         min_nail_distance: usize,
         cancel: &AtomicBool,
-    ) -> Result<Self, Error<N::Error>>
-    where
-        N: Sync,
-        N::Nail: Sync,
-        N::Error: Send,
-    {
+    ) -> Result<Self, Error<N::Error>> {
         let nails = Self::place_nails(rect, &shape, nail_count, min_nail_distance)?;
         let capacity = Self::segment_count(nail_count, min_nail_distance);
         let mut segments = Vec::new();
@@ -107,51 +151,27 @@ impl<N: NailShape> Ellipse<N> {
         let origin = geometry::Point { x: 0., y: 0. };
         segments.resize(capacity, Segment::new(origin, origin));
 
-        // Pairs whose bigger nail comes before each one.
         let mut before = Vec::with_capacity(nail_count + 1);
         before.push(0);
         for big in 0..nail_count {
             before.push(before[big] + Self::partners(nail_count, min_nail_distance, big).len());
         }
 
-        // The error of the first segment that fails, as if built in order.
-        let failed: Mutex<Option<(usize, N::Error)>> = Mutex::new(None);
-        let parts = segments.chunks_mut((PAIRS_PER_TASK * Self::SQ_LINKS).max(1));
-        for_each_part(exec, parts.enumerate(), |(task, part)| {
-            if cancel.load(Ordering::Relaxed) {
-                return;
-            }
-            let first = task * PAIRS_PER_TASK;
-            let big = before.partition_point(|&pairs| pairs <= first) - 1;
-            let pairs = (big..nail_count)
-                .flat_map(|big| {
-                    Self::partners(nail_count, min_nail_distance, big)
-                        .map(move |small| (big, small))
-                })
-                .skip(first - before[big]);
-            let ends = pairs.flat_map(|(big, small)| Self::links_between(big, small));
-            for (offset, (slot, (big, small))) in part.iter_mut().zip(ends).enumerate() {
-                let (from, to) = (
-                    (&nails[small.nail], small.link),
-                    (&nails[big.nail], big.link),
-                );
-                match shape.segment(from, to) {
-                    Ok(segment) => *slot = segment,
-                    Err(error) => {
-                        let id = first * Self::SQ_LINKS + offset;
-                        let mut failed = failed.lock().unwrap_or_else(PoisonError::into_inner);
-                        if failed.as_ref().is_none_or(|&(other, _)| id < other) {
-                            *failed = Some((id, error));
-                        }
-                        return;
-                    }
-                }
-            }
-        });
+        let piece = (PAIRS_PER_PIECE * Self::SQ_LINKS).max(1);
+        let pieces: Vec<_> = segments.chunks_mut(piece).map(Mutex::new).collect();
+        let work = SegmentWork {
+            shape: &shape,
+            nails: &nails,
+            min_nail_distance,
+            before: &before,
+            cancel,
+            pieces,
+        };
+        let failed = exec.execute(work.pieces.len(), work);
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        if let Some((_, error)) = failed.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(error) = failed {
             return Err(Error::Nail(error));
         }
         Ok(Self::assemble(
@@ -202,13 +222,11 @@ impl<N: NailShape> Ellipse<N> {
         shape: &N,
         nails: &[N::Nail],
         (big, small): (Anchor, Anchor),
-    ) -> Result<Segment<f32>, Error<N::Error>> {
-        shape
-            .segment(
-                (&nails[small.nail], small.link),
-                (&nails[big.nail], big.link),
-            )
-            .map_err(Error::Nail)
+    ) -> Result<Segment<f32>, N::Error> {
+        shape.segment(
+            (&nails[small.nail], small.link),
+            (&nails[big.nail], big.link),
+        )
     }
 
     fn assemble(

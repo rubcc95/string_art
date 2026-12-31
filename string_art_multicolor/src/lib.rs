@@ -12,5 +12,5 @@ pub mod space;
 mod thread;
 pub mod weighting;
 
-pub use multicolor::{Multicolor, MulticolorSchedule, Plan, RingPlane};
+pub use multicolor::{Multicolor, MulticolorSchedule, Plan, RingPlane, WeightExecutor};
 pub use thread::Thread;

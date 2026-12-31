@@ -18,13 +18,10 @@
   between nails and the weights of the colors among the threads of an executor,
   and can be cancelled. The result is the same. `weight_maps_with_exec` does it
   for the weights alone.
-- `executor::for_each_part`, `Tasks` and `TaskExecutor`: independent tasks on any
-  executor.
 - While it prepares the board, the application says what it is doing and for how
   long, and lets the user cancel.
 
 ### Changed (preparation of the board)
-- `Multicolor::new` asks for `Sync` images and weightings.
 - `dither::Error` has a new variant, `Cancelled`.
 
 ### Added (factors of the rings)

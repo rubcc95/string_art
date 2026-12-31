@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use string_art_color::{Color, Image};
 use string_art_core::geometry::Rect;
-use string_art_core::{ActiveLayer, Board, Frac, Plane, Scalar, Schedule, TaskExecutor};
+use string_art_core::{ActiveLayer, Board, Executor, Frac, Plane, Scalar, Schedule};
 use string_art_serial::SerialExec;
 
 use crate::background::lay_over;
@@ -12,7 +12,7 @@ use crate::interleave::Interleave;
 use crate::rings::{self, ColorInput, OUTSIDE};
 use crate::space::Selection;
 use crate::thread::Thread;
-use crate::weighting::{Weighting, weight_maps_with_exec};
+use crate::weighting::{WeightWork, Weighting, weight_maps_with_exec};
 
 /// The energy plane of one color layer: a single buffer of real energies, and
 /// how much of them shows in each ring.
@@ -82,6 +82,18 @@ impl Plane for RingPlane {
     fn get_mut(&mut self, pixel: usize) -> &mut Frac {
         &mut self.weights[pixel]
     }
+}
+
+/// An executor that can form the weights of an image of `I` with `W`: as it is
+/// or, if it has transparent parts, laid over the board.
+pub trait WeightExecutor<I: Color, W: Weighting>:
+    for<'a> Executor<WeightWork<'a, I, W>> + for<'a> Executor<WeightWork<'a, [f32; 3], W>>
+{
+}
+
+impl<X, I: Color, W: Weighting> WeightExecutor<I, W> for X where
+    X: for<'a> Executor<WeightWork<'a, I, W>> + for<'a> Executor<WeightWork<'a, [f32; 3], W>>
+{
 }
 
 struct PreparedLayer<C> {
@@ -155,11 +167,11 @@ impl<C> Multicolor<C> {
         rings: u8,
     ) -> Result<Self, dither::Error>
     where
-        I: Color + Sync,
+        I: Color,
         C: Color,
         B: Board,
         S: Selection,
-        W: Weighting<Prepared: Sync> + Sync,
+        W: Weighting,
     {
         static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
         Self::new_with_exec(
@@ -186,7 +198,7 @@ impl<C> Multicolor<C> {
     /// If `rings` is not in `1..=254`.
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_exec<I, B, S, W>(
-        exec: &impl TaskExecutor,
+        exec: &impl WeightExecutor<I, W>,
         image: &Image<I>,
         board: &B,
         palette: Vec<Thread<C>>,
@@ -197,11 +209,11 @@ impl<C> Multicolor<C> {
         cancel: &AtomicBool,
     ) -> Result<Self, dither::Error>
     where
-        I: Color + Sync,
+        I: Color,
         C: Color,
         B: Board,
         S: Selection,
-        W: Weighting<Prepared: Sync> + Sync,
+        W: Weighting,
     {
         assert!((1..OUTSIDE).contains(&rings), "rings in 1..=254");
         if palette.is_empty() {
@@ -234,7 +246,7 @@ impl<C> Multicolor<C> {
     /// [`Self::new`] once the arguments are checked and `image` is opaque.
     #[allow(clippy::too_many_arguments)]
     fn build<I, B, S, W>(
-        exec: &impl TaskExecutor,
+        exec: &impl for<'a> Executor<WeightWork<'a, I, W>>,
         image: &Image<I>,
         board: &B,
         palette: Vec<Thread<C>>,
@@ -245,11 +257,11 @@ impl<C> Multicolor<C> {
         cancel: &AtomicBool,
     ) -> Result<Self, dither::Error>
     where
-        I: Color + Sync,
+        I: Color,
         C: Color,
         B: Board,
         S: Selection,
-        W: Weighting<Prepared: Sync> + Sync,
+        W: Weighting,
     {
         let check = || match cancel.load(Ordering::Relaxed) {
             true => Err(dither::Error::Cancelled),
@@ -689,7 +701,7 @@ mod tests {
         prepare_over(&image(), palette, None, rings)
     }
 
-    fn prepare_over<I: Color + Sync, C: Color>(
+    fn prepare_over<I: Color, C: Color>(
         image: &Image<I>,
         palette: Vec<Thread<C>>,
         background: Option<C>,

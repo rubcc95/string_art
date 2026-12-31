@@ -34,7 +34,7 @@ pub use computation::{Computation, ComputationExecutor};
 pub use coverage::Coverage;
 pub use criterion::Criterion;
 pub use decay::Decay;
-pub use executor::{Executor, TaskExecutor, Work};
+pub use executor::{Executor, Work};
 pub use num::{Frac, Scalar, frac_from_f32, frac_from_u8, scalar_from_frac};
 pub use plane::Plane;
 pub use schedule::{ActiveLayer, Schedule};
