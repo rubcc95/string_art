@@ -22,3 +22,6 @@
 
 .playwright-mcp/
 docs/
+
+# What the examples write
+/string_art/examples/output/
