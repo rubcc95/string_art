@@ -7,7 +7,7 @@ use rune_kit::{
 };
 use string_art_session::Workspace;
 use string_art_session::i18n::{decimal_separator_for, format_display_number, locale};
-use string_art_session::settings::{SelectionCriterion, SettingField};
+use string_art_session::settings::{Colors, SelectionCriterion, SettingField};
 
 use crate::app::{ImageView, State};
 use crate::{ellipse, t, theme};
@@ -110,6 +110,7 @@ fn form(image: usize, view: &ImageView, k: &Kit) -> El {
         .w_full()
         .gap(20.)
         .child(header)
+        .child(colors(image, view, k))
         .children(simple.map(|setting| field(image, view, setting, k)))
         .child(linked_pair(
             field(image, view, SettingField::Width, k),
@@ -119,6 +120,27 @@ fn form(image: usize, view: &ImageView, k: &Kit) -> El {
         ))
         .child(advanced(image, view, k))
         .child(start(image, view, k))
+}
+
+/// The colors of the thread and of the board.
+fn colors(image: usize, view: &ImageView, k: &Kit) -> El {
+    let selected = view.workspace.settings().colors;
+    let labels = Colors::ALL.map(Colors::label);
+    let position = Colors::ALL.iter().position(|c| *c == selected);
+    col()
+        .w_full()
+        .gap(8.)
+        .child(theme::body(t!("settings.colors.label"), k))
+        .child(
+            SegmentedControl::new(&labels, position)
+                .key("colors")
+                .fit()
+                .label(t!("settings.colors.label"))
+                .on_pick(move |s: &mut State, index, _| {
+                    edit(s, image, |w| w.set_colors(Colors::ALL[index]));
+                })
+                .build(k),
+        )
 }
 
 /// Runs `change` on the workspace of `image`.

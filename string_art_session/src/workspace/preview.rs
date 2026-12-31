@@ -1,13 +1,13 @@
 //! The live preview of one computation.
 
 use crate::raster::{Canvas, Rgb};
+use crate::settings::Colors;
 
 use super::run::Run;
 
-/// Colour of the thread.
-const THREAD: Rgb = [0.; 3];
-/// Colour of the board under the threads.
-const BOARD: Rgb = [1.; 3];
+fn unit(color: [u8; 3]) -> Rgb {
+    color.map(|channel| f32::from(channel) / 255.)
+}
 
 /// Straight RGBA pixels, transparent outside the board.
 pub struct PreviewImage {
@@ -21,6 +21,10 @@ pub struct Preview {
     canvas: Option<Canvas>,
     /// Thread width, in computation pixels.
     thickness: f32,
+    /// Colour of the thread.
+    thread: Rgb,
+    /// Colour of the board under the threads.
+    board: Rgb,
     /// Lines already drawn into the canvas.
     drawn: usize,
     /// Latest image of the canvas, until the window takes it.
@@ -30,10 +34,12 @@ pub struct Preview {
 }
 
 impl Preview {
-    pub(super) fn new(canvas: Canvas, thickness: f32) -> Self {
+    pub(super) fn new(canvas: Canvas, thickness: f32, colors: Colors) -> Self {
         Self {
             canvas: Some(canvas),
             thickness,
+            thread: unit(colors.thread()),
+            board: unit(colors.board()),
             drawn: 0,
             image: None,
             started: false,
@@ -65,16 +71,16 @@ impl Preview {
             return false;
         }
 
-        let (drawn, thickness) = (self.drawn, self.thickness);
+        let (drawn, thickness, thread) = (self.drawn, self.thickness, self.thread);
         self.drawn = run.with_lines(|lines| {
             for line in lines.get(drawn..).unwrap_or_default() {
-                canvas.draw_under(&line.segment, THREAD, thickness);
+                canvas.draw_under(&line.segment, thread, thickness);
             }
             lines.len().max(drawn)
         });
         // Out of memory for the image: keep showing the previous one and try
         // again on the next tick.
-        let Some(pixels) = canvas.to_rgba(BOARD) else {
+        let Some(pixels) = canvas.to_rgba(self.board) else {
             return false;
         };
         let (width, height) = canvas.dimensions();

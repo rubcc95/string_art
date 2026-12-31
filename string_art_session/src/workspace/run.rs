@@ -295,6 +295,7 @@ mod tests {
         let key = ImageKey {
             frame: EllipseFrame::FULL,
             pixels: settings.pixels(),
+            marks: settings.colors.marks(),
         };
         let image = prepare_image(&image, key).ok().expect("no image");
         let cancel = AtomicBool::new(false);

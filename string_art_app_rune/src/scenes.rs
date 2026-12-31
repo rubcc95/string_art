@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use string_art_session::import::decode;
-use string_art_session::settings::{SelectionCriterion, SettingField};
+use string_art_session::settings::{Colors, SelectionCriterion, SettingField};
 
 use crate::app::State;
 use crate::import::DragHover;
@@ -26,6 +26,11 @@ pub const ALL: &[Scene] = &[
     ("computing", |s| {
         add_sample(s, 480, 360);
         add_sample(s, 200, 200);
+        compute(s);
+    }),
+    ("white-on-black", |s| {
+        add_sample(s, 480, 360);
+        s.images[0].workspace.set_colors(Colors::WhiteOnBlack);
         compute(s);
     }),
     ("picker", |s| {

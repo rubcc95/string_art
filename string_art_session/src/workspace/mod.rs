@@ -13,7 +13,7 @@ use crate::import::ImportedImage;
 use crate::memory;
 use crate::pool::Pool;
 use crate::raster::Canvas;
-use crate::settings::{Axis, SelectionCriterion, SettingField, Settings};
+use crate::settings::{Axis, Colors, SelectionCriterion, SettingField, Settings};
 use crate::units;
 
 pub use ellipse::{
@@ -141,6 +141,10 @@ impl Workspace {
         self.change(|settings| settings.criterion = criterion);
     }
 
+    pub fn set_colors(&mut self, colors: Colors) {
+        self.change(|settings| settings.colors = colors);
+    }
+
     pub fn set_units(&mut self, units: units::UnitSystem) {
         self.settings.units = units;
     }
@@ -156,7 +160,9 @@ impl Workspace {
         if let (false, Some(axis)) = (settings.lock_aspect, settings.edited_axis(&before)) {
             self.follow_physical_size(axis);
         }
-        if settings.pixels() != before.pixels() && !self.dragging_slider {
+        let image_changed =
+            settings.pixels() != before.pixels() || settings.colors != before.colors;
+        if image_changed && !self.dragging_slider {
             self.commit_image();
         }
         // While a drag is moving the crop or the resolution, the new image is
@@ -236,11 +242,13 @@ impl Workspace {
 
     // ---- Preparation ----
 
-    /// What the prepared image must match: the ellipse and the resolution.
+    /// What the prepared image must match: the ellipse, the resolution and the
+    /// colors.
     fn image_key(&self) -> ImageKey {
         ImageKey {
             frame: self.ellipse.frame,
             pixels: self.settings.pixels(),
+            marks: self.settings.colors.marks(),
         }
     }
 
@@ -468,7 +476,7 @@ impl ComputationTab {
             return;
         };
         self.run = Some(run);
-        self.preview = Some(Preview::new(canvas, thickness));
+        self.preview = Some(Preview::new(canvas, thickness, self.settings.colors));
         self.state = ComputationState::Running;
     }
 
@@ -580,6 +588,37 @@ mod tests {
             workspace.tick(true);
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn the_preview_is_painted_with_the_colors_of_the_computation() {
+        let mut workspace = workspace(64, 48);
+        for (index, colors) in Colors::ALL.into_iter().enumerate() {
+            workspace.set_colors(colors);
+            workspace.start();
+            tick_until(&mut workspace, |w| {
+                w.computations()[index].state() == &ComputationState::Finished
+            });
+            tick_until(&mut workspace, |w| !w.needs_tick());
+
+            let image = workspace.take_preview(index).expect("no preview");
+            let count = |gray: u8| {
+                let color = [gray, gray, gray, 255];
+                image.pixels.chunks_exact(4).filter(|p| *p == color).count()
+            };
+            let [board, thread] = [colors.board()[0], colors.thread()[0]].map(count);
+            assert!(thread > 0 && board > thread, "{colors:?}: {board} {thread}");
+        }
+    }
+
+    #[test]
+    fn changing_the_colors_requests_new_weights() {
+        let mut workspace = workspace(64, 48);
+        let before = workspace.preparation.requested_key();
+        workspace.set_colors(Colors::WhiteOnBlack);
+        let after = workspace.preparation.requested_key();
+        assert_ne!(before, after);
+        assert_eq!(after, Some(workspace.image_key()));
     }
 
     #[test]

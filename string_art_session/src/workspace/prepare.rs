@@ -134,12 +134,14 @@ pub struct PreparedImage {
     _lease: Lease<'static>,
 }
 
-/// What a prepared image depends on: the crop and the resolution.
+/// What a prepared image depends on: the crop, the resolution and the part of
+/// it the thread draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageKey {
     pub frame: EllipseFrame,
     /// Pixels of the prepared image, up to rounding.
     pub pixels: usize,
+    pub marks: Marks,
 }
 
 pub enum PrepareSource {
@@ -211,7 +213,7 @@ pub fn prepare_image(
     // filter (see the tests).
     let cropped = imageops::crop_imm(rgba, x, y, width, height);
     let luma = imageops::thumbnail(&LumaView(&*cropped), out_width, out_height);
-    let weights = Monochrome::try_weights_from_image(&luma, Marks::Dark)
+    let weights = Monochrome::try_weights_from_image(&luma, key.marks)
         .map_err(|_| out_of_memory(peak))?;
     drop(luma);
     lease.shrink_to(weights.len() * size_of::<Frac>());
@@ -354,7 +356,7 @@ where
 
     let rect = Rect::new(image.height, image.width);
     let schedule = Monochrome::new(rect, weights, settings.threads);
-    let legend: Arc<dyn LineLegend> = Arc::new(NailLegend::<N>::new(vec![[0, 0, 0]]));
+    let legend: Arc<dyn LineLegend> = Arc::new(NailLegend::<N>::new(vec![settings.colors.thread()]));
 
     let mut cache_lease = None;
     let walk = if settings.cached {
@@ -897,6 +899,7 @@ mod tests {
         ImageKey {
             frame,
             pixels: 1 << 20,
+            marks: Marks::Dark,
         }
     }
 
@@ -947,6 +950,7 @@ mod tests {
             let key = ImageKey {
                 frame: EllipseFrame::FULL,
                 pixels,
+                marks: Marks::Dark,
             };
             let prepared = prepare_image(&image, key).unwrap();
             // The aspect of the crop, up to the rounding of each side.
@@ -963,6 +967,11 @@ mod tests {
         assert!(!preparation.has_image_for(ImageKey {
             frame: EllipseFrame::FULL,
             pixels: 2 << 20,
+            marks: Marks::Dark,
+        }));
+        assert!(!preparation.has_image_for(ImageKey {
+            marks: Marks::Light,
+            ..key(EllipseFrame::FULL)
         }));
     }
 

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rune::{Env, Key, KeyEvent, Runtime};
-use string_art_session::settings::{SelectionCriterion, SettingField};
+use string_art_session::settings::{Colors, SelectionCriterion, SettingField};
 use string_art_session::workspace::{ComputationState, EllipseFrame};
 
 use crate::app::{ImageView, State};
@@ -186,6 +186,18 @@ fn a_slider_changes_its_value() {
     let (_, max) = SettingField::Threads.range(window.image().workspace.settings());
     let after = window.value(SettingField::Threads);
     assert!(after > before && after < max, "{before} -> {after}");
+}
+
+#[test]
+fn the_colors_are_applied() {
+    let mut window = Window::with_image(1280.);
+    let [x, y, w, h] = window.rect("colors");
+    let light = (x + w * 0.9, y + h / 2.);
+    window.drag(light, light);
+    assert_eq!(
+        window.image().workspace.settings().colors,
+        Colors::WhiteOnBlack
+    );
 }
 
 #[test]
