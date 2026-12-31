@@ -17,9 +17,7 @@ members = [
     "string_art_ellipse",
     "string_art_monochrome",
     "string_art_multicolor",
-    "string_art_executor",
     "string_art_serial",
-    "string_art_threads",
     "string_art_pool",
     "string_art_pool_tasks",
     "string_art_rayon",
@@ -61,7 +59,6 @@ string_art_squared_error = { version = "0.2.0-alpha.1", path = "string_art_squar
 string_art_ellipse = { version = "0.2.0-alpha.1", path = "string_art_ellipse" }
 string_art_monochrome = { version = "0.2.0-alpha.1", path = "string_art_monochrome" }
 string_art_multicolor = { version = "0.2.0-alpha.1", path = "string_art_multicolor" }
-string_art_executor = { version = "0.2.0-alpha.1", path = "string_art_executor", default-features = false }
 string_art_geometry = { version = "0.2.0-alpha.1", path = "string_art_geometry", default-features = false }
 string_art_grid = { version = "0.2.0-alpha.1", path = "string_art_grid" }
 string_art_serial = { version = "0.2.0-alpha.1", path = "string_art_serial" }

@@ -82,12 +82,12 @@
 - `Work<T>` is now `Work`, with an `Output`, `run(range)` and `merge(left,
   right)`. Closures no longer implement it: build one with `work_fn(run,
   merge)`. `computation::Slot` is gone.
-- `string_art_executor` gains `block` (the range of each block) and
-  `assert_contract` (a check for the tests of the backends), and `string_art`
-  re-exports it as `executor`.
-- The default parallel backend of `string_art` is `string_art_pool`: the
-  feature `threads` and `ThreadsExec` are replaced by `pool`, `Pool` and
-  `PoolExec`. `string_art_threads` is still available as a crate of its own.
+- The crate `string_art_executor` is now the module `executor` of
+  `string_art_core`, next to the other traits. It gains `block` (the range of
+  each block) and `assert_contract` (a check for the tests of the backends).
+- The parallel backend of `string_art` is `string_art_pool`: the feature
+  `threads` and `ThreadsExec` are replaced by `pool`, `Pool` and `PoolExec`. The
+  crate `string_art_threads` is gone.
 
 ### Performance
 - `string_art_pool` splits every search into four batches per worker instead of
@@ -159,15 +159,8 @@
   and `SquaredErrorAlpha` read their table of reductions for every pixel
   covered whole and compute the reduction for the others.
 
-- `string_art_threads`: dependency-free parallel backend on top of
-  `std::thread`. It keeps a fixed pool alive, runs one batch on the caller and
-  distributes the rest, and synchronizes each call lock-free: a per-call state
-  published on the caller's stack, a generation counter and `park`/`unpark`.
-  Workers yield briefly before sleeping, so it beats work-stealing on balanced
-  batches without competing with the caller on CPUs with SMT. It is the
-  default backend for the examples and benches.
 - `string_art`: the `parallel_check` example compares `SerialExec` and
-  `ThreadsExec` step by step and doubles as the minimal parallel setup.
+  `PoolExec` step by step and doubles as the minimal parallel setup.
 - `string_art`: pluggable pixel traversal through the `walk` module. `Clip`
   walks each segment on demand (the default) and `Cached` precomputes the pixel
   list of every board segment with a hard memory budget.

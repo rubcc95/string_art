@@ -1921,7 +1921,6 @@ version = "0.2.0-alpha.1"
 dependencies = [
  "fixed",
  "serde",
- "string_art_executor",
  "string_art_geometry",
  "thiserror",
 ]
@@ -1936,10 +1935,6 @@ dependencies = [
  "string_art_nails",
  "thiserror",
 ]
-
-[[package]]
-name = "string_art_executor"
-version = "0.2.0-alpha.1"
 
 [[package]]
 name = "string_art_geometry"
@@ -2014,7 +2009,7 @@ name = "string_art_pool"
 version = "0.2.0-alpha.1"
 dependencies = [
  "crossbeam-utils",
- "string_art_executor",
+ "string_art_core",
  "wasm_thread",
 ]
 
@@ -2024,7 +2019,7 @@ version = "0.2.0-alpha.1"
 dependencies = [
  "concurrent-queue",
  "crossbeam-utils",
- "string_art_executor",
+ "string_art_core",
  "string_art_pool",
  "wasm_thread",
 ]
@@ -2041,14 +2036,14 @@ name = "string_art_rayon"
 version = "0.2.0-alpha.1"
 dependencies = [
  "rayon",
- "string_art_executor",
+ "string_art_core",
 ]
 
 [[package]]
 name = "string_art_serial"
 version = "0.2.0-alpha.1"
 dependencies = [
- "string_art_executor",
+ "string_art_core",
 ]
 
 [[package]]
@@ -2083,13 +2078,6 @@ name = "string_art_squared_error"
 version = "0.2.0-alpha.1"
 dependencies = [
  "string_art_core",
-]
-
-[[package]]
-name = "string_art_threads"
-version = "0.2.0-alpha.1"
-dependencies = [
- "string_art_executor",
 ]
 
 [[package]]

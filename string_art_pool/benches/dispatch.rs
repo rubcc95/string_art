@@ -1,5 +1,4 @@
-//! Dispatch overhead of [`PoolExec`], comparable to
-//! `string_art_threads/benches/dispatch.rs`.
+//! Dispatch overhead of [`PoolExec`].
 //!
 //! ```sh
 //! cargo bench -p string_art_pool --bench dispatch
@@ -8,7 +7,7 @@
 use std::ops::Range;
 use std::time::Instant;
 
-use string_art_executor::{Executor, Work};
+use string_art_core::executor::{Executor, Work};
 use string_art_pool::{Pool, PoolExec};
 
 #[derive(Clone, Copy)]

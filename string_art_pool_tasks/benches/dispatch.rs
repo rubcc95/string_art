@@ -1,6 +1,5 @@
 //! Dispatch overhead of [`PoolExec`] backed by [`TaskPool`], comparable to
-//! `string_art_pool/benches/dispatch.rs` and
-//! `string_art_threads/benches/dispatch.rs`.
+//! `string_art_pool/benches/dispatch.rs`.
 //!
 //! ```sh
 //! cargo bench -p string_art_pool_tasks --bench dispatch
@@ -9,7 +8,7 @@
 use std::ops::Range;
 use std::time::Instant;
 
-use string_art_executor::{Executor, Work};
+use string_art_core::executor::{Executor, Work};
 use string_art_pool_tasks::{PoolExec, TaskPool};
 
 #[derive(Clone, Copy)]

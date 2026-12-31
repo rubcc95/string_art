@@ -1,6 +1,6 @@
 //! Lock-free batch thread pool for `string_art`.
 //!
-//! Combines the low-latency dispatch of `string_art_threads` with an extensible
+//! Combines low-latency dispatch with an extensible
 //! [`IdleWork`] hook (used by `string_art_pool_tasks` to layer general
 //! background tasks by composition) and `wasm_thread` support (including
 //! `panic = "abort"`):
@@ -35,7 +35,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
 use crossbeam_utils::CachePadded;
-use string_art_executor::{Executor, Work, block};
+use string_art_core::executor::{Executor, Work, block};
 
 #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
 use std::thread;
@@ -769,7 +769,7 @@ where
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
-    use string_art_executor::{Positions, assert_contract, work_fn};
+    use string_art_core::executor::{Positions, assert_contract, work_fn};
 
     use super::*;
 

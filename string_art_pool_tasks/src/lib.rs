@@ -135,7 +135,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use string_art_executor::{Executor, Positions, assert_contract};
+    use string_art_core::executor::{Executor, Positions, assert_contract};
 
     use super::*;
 

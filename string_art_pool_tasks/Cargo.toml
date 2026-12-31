@@ -23,7 +23,7 @@ concurrent-queue = "2.5"
 wasm_thread = { git = "https://github.com/zed-industries/wasm_thread", rev = "0cf96c7708dfb97ccf3da50347e25edcf75d6937", features = ["es_modules"] }
 
 [dev-dependencies]
-string_art_executor = { workspace = true }
+string_art_core = { workspace = true }
 
 [[bench]]
 name = "dispatch"

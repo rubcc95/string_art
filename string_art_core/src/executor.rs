@@ -1,4 +1,4 @@
-//! Execution primitives shared by the computation core and its backends.
+//! Where the search of a computation runs.
 //!
 //! A [`Work`] knows how to evaluate a range of positions and how to combine two
 //! results; an [`Executor`] decides how to split the positions, where to run

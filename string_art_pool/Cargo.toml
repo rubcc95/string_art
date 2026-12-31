@@ -15,7 +15,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-string_art_executor = { workspace = true }
+string_art_core = { workspace = true }
 crossbeam-utils = "0.8"
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]

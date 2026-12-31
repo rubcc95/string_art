@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rayon::iter::{IntoParallelIterator as _, ParallelIterator as _};
-use string_art_executor::{Executor, Work, block};
+use string_art_core::executor::{Executor, Work, block};
 
 /// Its own rayon pool, with a fixed number of threads.
 #[derive(Clone)]
@@ -58,7 +58,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use string_art_executor::assert_contract;
+    use string_art_core::executor::assert_contract;
 
     #[test]
     fn keeps_the_contract() {

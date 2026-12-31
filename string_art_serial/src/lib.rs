@@ -1,4 +1,4 @@
-use string_art_executor::{Executor, Work};
+use string_art_core::executor::{Executor, Work};
 
 /// Single-threaded executor. It deliberately accepts non-Send and non-Sync work.
 #[derive(Clone, Copy, Debug, Default)]
@@ -15,7 +15,7 @@ impl<W: Work> Executor<W> for SerialExec {
 mod tests {
     use super::*;
     use std::rc::Rc;
-    use string_art_executor::{assert_contract, work_fn};
+    use string_art_core::executor::{assert_contract, work_fn};
 
     #[test]
     fn keeps_the_contract() {
