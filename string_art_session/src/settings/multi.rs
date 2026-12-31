@@ -2,10 +2,14 @@
 
 use crate::units::UnitSystem;
 
+use super::length::round;
 use super::{DitherSpace, ThreadStyle};
 
 /// Most threads of a palette.
 pub const MAX_THREADS: usize = 8;
+
+/// Most rings of a work.
+pub const MAX_RINGS: usize = 12;
 
 /// Colors to start from: the first ones make the default palette.
 pub const COLORS: [[u8; 3]; 12] = [
@@ -31,6 +35,21 @@ const DEFAULT_SOFTNESS: f32 = 0.05;
 pub struct ThreadSettings {
     pub color: [u8; 3],
     pub style: ThreadStyle,
+    /// How much of what it asks for in each ring counts before the ring opens,
+    /// in `[0, 1]`, from the edge to the center. The first ring is open from
+    /// the start, so its factor does nothing.
+    pub ring_factors: [f32; MAX_RINGS],
+}
+
+impl ThreadSettings {
+    /// A thread that looks at the whole board from the start.
+    pub(super) fn new(color: [u8; 3], style: ThreadStyle) -> Self {
+        Self {
+            color,
+            style,
+            ring_factors: [1.; MAX_RINGS],
+        }
+    }
 }
 
 /// The settings of a work of several threads.
@@ -75,10 +94,7 @@ impl Multi {
             dither_space: DitherSpace::default(),
             mix: DEFAULT_MIX,
             softness: DEFAULT_SOFTNESS,
-            threads: std::array::from_fn(|i| ThreadSettings {
-                color: COLORS[i],
-                style,
-            }),
+            threads: std::array::from_fn(|i| ThreadSettings::new(COLORS[i], style)),
             len: DEFAULT_THREADS,
             selected: 0,
         }
@@ -112,10 +128,21 @@ impl Multi {
         self.mix > 0.
     }
 
+    /// Sets the factor of `ring` for one thread, clamped to `[0, 1]`. Nothing
+    /// happens if there is no such thread or ring.
+    pub fn set_ring_factor(&mut self, thread: usize, ring: usize, factor: f64) {
+        let threads = &mut self.threads[..self.len];
+        if let Some(slot) = (threads.get_mut(thread)).and_then(|t| t.ring_factors.get_mut(ring)) {
+            *slot = round(factor.clamp(0., 1.), 2) as f32;
+        }
+    }
+
     /// The same settings whatever thread is selected, and whatever softness
-    /// is set if it does not count.
+    /// is set if it does not count. The factors of the rings are applied when
+    /// a computation starts.
     pub(super) fn structural(self) -> Self {
         Self {
+            threads: self.threads.map(|t| ThreadSettings::new(t.color, t.style)),
             selected: 0,
             softness: if self.uses_softness() {
                 self.softness
@@ -137,18 +164,16 @@ impl Multi {
             return;
         }
         let used = |color| self.threads().iter().any(|thread| thread.color == color);
-        let thread = ThreadSettings {
-            // There are more colors than threads fit.
-            color: COLORS.into_iter().find(|&c| !used(c)).unwrap_or_default(),
-            style: self.thread().style,
-        };
+        // There are more colors than threads fit.
+        let color = COLORS.into_iter().find(|&c| !used(c)).unwrap_or_default();
+        let thread = ThreadSettings::new(color, self.thread().style);
         self.threads[self.len] = thread;
         self.selected = self.len;
         self.len += 1;
     }
 
     /// Replaces the palette with `colors`, up to [`MAX_THREADS`]. The colors it
-    /// already had keep their style; the rest take the one of the selected
+    /// already had stay as they were; the rest take the one of the selected
     /// thread. Nothing changes without colors.
     pub fn set_colors(&mut self, colors: &[[u8; 3]]) {
         if colors.is_empty() {
@@ -158,8 +183,8 @@ impl Multi {
         self.len = colors.len().min(MAX_THREADS);
         for (thread, &color) in self.threads.iter_mut().zip(colors) {
             let same = before.threads().iter().find(|t| t.color == color);
-            let style = same.unwrap_or(before.thread()).style;
-            *thread = ThreadSettings { color, style };
+            let new = ThreadSettings::new(color, before.thread().style);
+            *thread = same.copied().unwrap_or(new);
         }
         self.selected = 0;
     }
@@ -233,6 +258,28 @@ mod tests {
         let opacities: Vec<f32> = multi.threads().iter().map(|t| t.style.opacity).collect();
         assert_eq!(opacities, [0.7, 0.5, 1.]);
         assert_eq!(multi.selected(), 0);
+    }
+
+    #[test]
+    fn the_ring_factors_follow_their_thread() {
+        let mut multi = Multi::new(UnitSystem::Metric);
+        multi.set_ring_factor(2, 3, 0.254);
+        // Out of range: nothing to set.
+        multi.set_ring_factor(MAX_THREADS, 1, 0.);
+        multi.set_ring_factor(0, MAX_RINGS, 0.);
+        let factors = |multi: &Multi| -> Vec<f32> {
+            multi.threads().iter().map(|t| t.ring_factors[3]).collect()
+        };
+        assert_eq!(factors(&multi), [1., 1., 0.25, 1., 1.]);
+        multi.select(0);
+        multi.remove();
+        assert_eq!(factors(&multi), [1., 0.25, 1., 1.]);
+        // A new thread copies the style of the selected one, not its factors.
+        multi.select(1);
+        multi.add();
+        assert_eq!(factors(&multi), [1., 0.25, 1., 1., 1.]);
+        multi.set_colors(&[[1, 2, 3], COLORS[2]]);
+        assert_eq!(factors(&multi), [1., 0.25]);
     }
 
     #[test]

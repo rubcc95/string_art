@@ -156,6 +156,11 @@ impl Workspace {
         self.change(|settings| settings.multi.dither_space = space);
     }
 
+    /// How much a ring counts for a thread of the palette before it opens.
+    pub fn set_ring_factor(&mut self, thread: usize, ring: usize, factor: f64) {
+        self.change(|settings| settings.multi.set_ring_factor(thread, ring, factor));
+    }
+
     pub fn set_colors(&mut self, colors: Colors) {
         self.change(|settings| settings.mono.colors = colors);
     }
@@ -516,7 +521,8 @@ impl ComputationTab {
     }
 
     /// Starts computing with the prepared board.
-    fn launch(&mut self, computation: PreparedComputation, pool: &Pool) {
+    fn launch(&mut self, mut computation: PreparedComputation, pool: &Pool) {
+        computation.set_ring_factors(&self.settings);
         let rect = computation.rect();
         let threads = self.settings.threads;
         let total = threads as usize;

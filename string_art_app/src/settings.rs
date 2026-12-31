@@ -4,13 +4,15 @@ mod palette;
 
 use rune::{Cursor, El, Tx, col, el, icon, row};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, Kit, NumberField, SegmentedControl, Slider,
-    Switch,
+    Button, ButtonVariant, ControlSize, Hsv, IconButton, Kit, NumberField, SegmentedControl,
+    Slider, Switch,
 };
 use string_art_session::Workspace;
-use string_art_session::i18n::{decimal_separator_for, format_display_number, locale};
+use string_art_session::i18n::{
+    decimal_separator_for, format_display_number, format_editable_number, locale,
+};
 use string_art_session::settings::{
-    Colors, DitherSpace, Mode, SelectionCriterion, SettingField, Tracing,
+    Colors, DitherSpace, Mode, SelectionCriterion, SettingField, ThreadSettings, Tracing,
 };
 
 use crate::app::{ImageView, State};
@@ -298,11 +300,16 @@ fn linked_pair(first: El, second: El, middle: El, k: &Kit) -> El {
         )
 }
 
-/// Walker, tracing, criterion, weights of the colors and resolution, collapsed by default.
-fn advanced(image: usize, view: &ImageView, k: &Kit) -> El {
-    let open = view.advanced_open;
-    let header = row()
-        .key("advanced")
+/// The header of a section that opens and closes.
+fn disclosure(
+    key: String,
+    open: bool,
+    title: El,
+    k: &Kit,
+    toggle: impl Fn(&mut State) + 'static,
+) -> El {
+    row()
+        .key(key)
         .role("button")
         .expanded(open)
         .focusable(true)
@@ -312,12 +319,8 @@ fn advanced(image: usize, view: &ImageView, k: &Kit) -> El {
         .items_center()
         .justify_between()
         .py(4.)
-        .on_press(move |s: &mut State, _: &mut Tx| {
-            if let Some(view) = s.images.get_mut(image) {
-                view.advanced_open = !view.advanced_open;
-            }
-        })
-        .child(theme::body(t!("settings.advanced"), k))
+        .on_press(move |s: &mut State, _: &mut Tx| toggle(s))
+        .child(title)
         .child(
             icon(
                 if open {
@@ -328,7 +331,19 @@ fn advanced(image: usize, view: &ImageView, k: &Kit) -> El {
                 14.,
             )
             .color(k.c.icon_muted),
-        );
+        )
+}
+
+/// Walker, tracing, criterion, weights of the colors, rings and resolution,
+/// collapsed by default.
+fn advanced(image: usize, view: &ImageView, k: &Kit) -> El {
+    let open = view.advanced_open;
+    let title = theme::body(t!("settings.advanced"), k);
+    let header = disclosure("advanced".into(), open, title, k, move |s| {
+        if let Some(view) = s.images.get_mut(image) {
+            view.advanced_open = !view.advanced_open;
+        }
+    });
     let section = col()
         .w_full()
         .gap(20.)
@@ -412,6 +427,7 @@ fn advanced(image: usize, view: &ImageView, k: &Kit) -> El {
                 .then(|| field(image, view, SettingField::Alpha, k)),
         )
         .children((settings.mode == Mode::Multi).then(|| weights(image, view, k)))
+        .children((settings.mode == Mode::Multi).then(|| rings(image, view, k)))
         // The resolution always follows the aspect of the work: there is
         // nothing to toggle here.
         .child(linked_pair(
@@ -458,6 +474,94 @@ fn weights(image: usize, view: &ImageView, k: &Kit) -> El {
                 .uses_softness()
                 .then(|| field(image, view, SettingField::Softness, k)),
         )
+}
+
+/// The rings and, with more than one, their factors for every color.
+fn rings(image: usize, view: &ImageView, k: &Kit) -> El {
+    let multi = &view.workspace.settings().multi;
+    let threads = if multi.rings > 1 {
+        multi.threads()
+    } else {
+        &[]
+    };
+    let factors = threads.iter().enumerate().map(|(index, thread)| {
+        ring_factors(
+            image,
+            index,
+            thread,
+            multi.rings,
+            view.factors_open[index],
+            k,
+        )
+    });
+    col()
+        .key("rings")
+        .w_full()
+        .gap(12.)
+        .child(field(image, view, SettingField::Rings, k))
+        .children(factors)
+}
+
+/// The factors of the rings for one thread of the palette, collapsed by
+/// default. The first ring is always open: there is nothing to set.
+fn ring_factors(
+    image: usize,
+    index: usize,
+    thread: &ThreadSettings,
+    rings: u8,
+    open: bool,
+    k: &Kit,
+) -> El {
+    let color = Hsv::from_srgb8(thread.color);
+    let title = row()
+        .gap(10.)
+        .items_center()
+        .child(
+            el().size(18., 18.)
+                .radius(k.radius.sm)
+                .fill(color.to_color())
+                .border(1., k.c.border_base),
+        )
+        .child(theme::body(color.hex(), k));
+    let header = disclosure(format!("factors-{index}"), open, title, k, move |s| {
+        if let Some(view) = s.images.get_mut(image) {
+            view.factors_open[index] = !view.factors_open[index];
+        }
+    });
+    let section = col().w_full().gap(12.).child(header);
+    if !open {
+        return section;
+    }
+    let sliders = (1..usize::from(rings)).map(|ring| {
+        let value = thread.ring_factors[ring];
+        let label = t!("settings.rings.factor", number = (ring + 1).to_string());
+        let slider = Slider::new(format!("factor-{index}-{ring}"), value)
+            .range(0. ..=1.)
+            .keyboard_step(0.01)
+            .label(label.clone())
+            .hide_label()
+            .fill()
+            .on_change(move |s: &mut State, value: f32, _| {
+                edit(s, image, |w| {
+                    w.set_ring_factor(index, ring, f64::from(value));
+                });
+            })
+            .build(k);
+        col()
+            .w_full()
+            .gap(4.)
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(theme::body(label, k))
+                    .child(theme::body(format_editable_number(f64::from(value), 2), k)),
+            )
+            .child(row().w_full().child(slider))
+    });
+    section
+        .child(theme::hint(t!("settings.rings.factor_hint"), k))
+        .children(sliders)
 }
 
 fn start(image: usize, view: &ImageView, k: &Kit) -> El {

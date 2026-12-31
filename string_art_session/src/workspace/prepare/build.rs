@@ -50,6 +50,16 @@ impl PreparedComputation {
         &self.legend
     }
 
+    /// Applies the factors of the rings of `settings`, with the palette it
+    /// was prepared with.
+    pub fn set_ring_factors(&mut self, settings: &Settings) {
+        let palette = settings.palette();
+        self.startable.set_ring_factors(&|layer, ring| {
+            let factors = palette.get(layer).map(|thread| thread.ring_factors);
+            factors.and_then(|f| f.get(ring).copied()).unwrap_or(1.)
+        });
+    }
+
     /// Starts the computation on a worker thread with the final `decay` and
     /// `threads`.
     pub fn start(self, decay: Decay, threads: u32) -> RunningComputation {

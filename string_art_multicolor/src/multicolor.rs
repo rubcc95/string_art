@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use string_art_color::{Color, Image};
 use string_art_core::geometry::Rect;
-use string_art_core::{ActiveLayer, Board, Frac, Plane, Schedule};
+use string_art_core::{ActiveLayer, Board, Frac, Plane, Scalar, Schedule};
 
 use crate::background::lay_over;
 use crate::dither::{self, Rings as DitherRings};
@@ -12,18 +12,50 @@ use crate::space::Selection;
 use crate::thread::Thread;
 use crate::weighting::{Weighting, weight_maps};
 
-/// The energy plane of one color layer: a single buffer of real energies that
-/// masks pixels belonging to rings that are not open yet.
+/// The energy plane of one color layer: a single buffer of real energies, and
+/// how much of them shows in each ring.
 ///
-/// Once all rings are open (or when there is only one ring), `ring_of` is
-/// dropped (`None`) to free the mask memory and skip the lookup during scoring.
+/// A ring that is open shows its energies whole, and one that is not, the
+/// factor of the layer for it (see [`Multicolor::set_ring_factors`]). Once
+/// they all show whole, `ring_of` is dropped (`None`) to free the mask memory
+/// and skip the lookup during scoring.
 #[derive(Clone, Debug)]
 pub struct RingPlane {
     weights: Vec<Frac>,
     /// Shared across all color layers of a computation ([`OUTSIDE`] off the
-    /// board), or `None` once every board pixel is visible.
+    /// board), or `None` once every board pixel shows whole.
     ring_of: Option<Arc<[u8]>>,
-    phase: u8,
+    /// One per ring, in `[0, 1]`. `Scalar`, because `Frac` cannot represent 1.
+    factors: Vec<Scalar>,
+}
+
+impl RingPlane {
+    /// The plane with only ring 0 open.
+    fn new(weights: Vec<Frac>, ring_of: Option<Arc<[u8]>>, factors: Vec<Scalar>) -> Self {
+        let mut plane = Self {
+            weights,
+            ring_of,
+            factors,
+        };
+        plane.open(0);
+        plane
+    }
+
+    /// Shows `ring` whole. Returns whether that changes what the plane shows.
+    fn open(&mut self, ring: usize) -> bool {
+        let before = std::mem::replace(&mut self.factors[ring], Scalar::ONE);
+        if self.factors.iter().all(|&factor| factor == Scalar::ONE) {
+            self.ring_of = None;
+        }
+        before != Scalar::ONE
+    }
+}
+
+/// `weight · factor`, with `factor` in `[0, 1]`. Exact for 0 and 1.
+#[inline(always)]
+fn scale(weight: Frac, factor: Scalar) -> Frac {
+    // At most (2^32 - 1) · 2^32, which fits.
+    Frac::from_bits(((u64::from(weight.to_bits()) * factor.to_bits()) >> 32) as u32)
 }
 
 impl Plane for RingPlane {
@@ -34,12 +66,13 @@ impl Plane for RingPlane {
 
     #[inline(always)]
     fn get(&self, pixel: usize) -> Frac {
-        if let Some(ring_of) = &self.ring_of
-            && ring_of[pixel] > self.phase
-        {
-            Frac::ZERO
-        } else {
-            self.weights[pixel]
+        let Some(ring_of) = &self.ring_of else {
+            return self.weights[pixel];
+        };
+        match self.factors.get(usize::from(ring_of[pixel])) {
+            Some(&factor) => scale(self.weights[pixel], factor),
+            // Off the board.
+            None => Frac::ZERO,
         }
     }
 
@@ -56,6 +89,8 @@ struct PreparedLayer<C> {
     weights: Vec<Frac>,
     ring_counts: Vec<u64>,
     total_pixels: u64,
+    /// How much each ring shows until it opens.
+    ring_factors: Vec<Scalar>,
 }
 
 /// Summary of how [`Multicolor::start`] allocates `threads` across colors and
@@ -219,6 +254,7 @@ impl<C> Multicolor<C> {
                     weights,
                     ring_counts,
                     total_pixels,
+                    ring_factors: vec![Scalar::ZERO; usize::from(rings)],
                 }
             })
             .collect();
@@ -231,6 +267,31 @@ impl<C> Multicolor<C> {
             layers,
             patches,
         })
+    }
+
+    /// Sets how much of its energy a ring shows to a color before it opens, as
+    /// `factor(color, ring)` in `[0, 1]` (clamped; NaN is 0).
+    ///
+    /// With 0, the default, the lines of a phase only look at the open rings.
+    /// With 1 they look at the whole board, and the rings only decide the order
+    /// of the colors. Ring 0 is open from the start, so its factor does nothing.
+    ///
+    /// The threads of every color and phase do not depend on it: [`Self::plan`]
+    /// always takes the lines of a phase as if they stayed in the open rings.
+    pub fn set_ring_factors(&mut self, factor: impl Fn(usize, usize) -> f32) {
+        for (color, layer) in self.layers.iter_mut().enumerate() {
+            for (ring, slot) in layer.ring_factors.iter_mut().enumerate() {
+                let factor = factor(color, ring);
+                let factor = if factor.is_nan() { 0. } else { factor };
+                *slot = Scalar::from_num(factor.clamp(0., 1.));
+            }
+        }
+    }
+
+    /// [`Self::set_ring_factors`], by value.
+    pub fn with_ring_factors(mut self, factor: impl Fn(usize, usize) -> f32) -> Self {
+        self.set_ring_factors(factor);
+        self
     }
 
     #[inline]
@@ -347,11 +408,7 @@ impl<C> Multicolor<C> {
             .map(|(l, phase_quotas)| Layer {
                 width: l.thread.thickness,
                 opacity: l.opacity,
-                plane: RingPlane {
-                    weights: l.weights,
-                    ring_of: ring_of.clone(),
-                    phase: 0,
-                },
+                plane: RingPlane::new(l.weights, ring_of.clone(), l.ring_factors),
                 phase_quotas,
             })
             .collect();
@@ -399,7 +456,7 @@ struct Layer {
 /// Minimal runtime schedule produced by [`Multicolor::start`].
 ///
 /// Holds only what stepping needs. When `rings > 1`, the shared `ring_of` mask
-/// is dropped as soon as the last phase opens.
+/// is dropped as soon as every ring shows whole, at the latest in the last phase.
 pub struct MulticolorSchedule {
     rect: Rect<usize>,
     layers: Vec<Layer>,
@@ -467,16 +524,12 @@ impl Schedule for MulticolorSchedule {
                 return None;
             }
             self.phase += 1;
-            let ring = self.phase;
-            let is_last = ring + 1 == self.rings;
+            let phase = usize::from(self.phase);
             for (i, layer) in self.layers.iter_mut().enumerate() {
-                layer.plane.phase = ring;
-                if is_last {
-                    layer.plane.ring_of = None;
+                if layer.plane.open(phase) {
+                    refresh(i, &layer.plane);
                 }
-                refresh(i, &layer.plane);
             }
-            let phase = usize::from(ring);
             self.interleave
                 .reset(self.layers.iter().map(|l| l.phase_quotas[phase]));
         }
@@ -656,6 +709,66 @@ mod tests {
         // Drain the rest and verify the shared mask was dropped on the last phase.
         drain(&mut schedule);
         assert!(schedule.layers().all(|(plane, _)| plane.ring_of.is_none()));
+    }
+
+    /// Every ring that is not open shows its energies times the factor of its
+    /// color, and the open ones show them whole.
+    #[test]
+    fn closed_rings_show_the_factor_of_their_color() {
+        let factor =
+            |color: usize, ring: usize| [[0.9, 0.5, 0., 1.], [0., 1., 0.25, 0.5]][color][ring];
+        let multi = prepare(black_white(), 4).with_ring_factors(factor);
+        let plan = multi.plan(400);
+        let whole: Vec<Vec<Frac>> = multi.layers.iter().map(|l| l.weights.clone()).collect();
+        let ring_of = multi.ring_of.clone().unwrap();
+        let mut schedule = multi.start(400);
+        for phase in 0..4 {
+            for (color, (plane, _)) in schedule.layers().enumerate() {
+                for (pixel, &ring) in ring_of.iter().enumerate() {
+                    let weight = whole[color][pixel];
+                    let ring = usize::from(ring);
+                    if ring <= phase || ring == usize::from(OUTSIDE) {
+                        assert_eq!(plane.get(pixel), weight, "{phase} {color} {ring}");
+                        continue;
+                    }
+                    let expected = weight.to_num::<f64>() * f64::from(factor(color, ring));
+                    let shown = plane.get(pixel).to_num::<f64>();
+                    assert!((shown - expected).abs() < 1e-9, "{phase} {color} {ring}");
+                }
+            }
+            // The rest of the phase and the first one of the next.
+            let used: u32 = (0..=phase)
+                .map(|p| plan.phase_quotas.iter().map(|q| q[p]).sum::<u32>())
+                .sum();
+            while phase < 3 && schedule.len() as u32 + used >= 400 {
+                schedule.next(|_, _| {});
+            }
+        }
+    }
+
+    /// With everything visible the mask is not needed, nothing has to be
+    /// refreshed, and the colors still come out in the order of the rings.
+    #[test]
+    fn a_factor_of_one_only_keeps_the_order() {
+        let order = drain(&mut prepare(black_white(), 4).start(400));
+        let mut schedule = prepare(black_white(), 4)
+            .with_ring_factors(|_, _| 1.)
+            .start(400);
+        assert!(schedule.layers().all(|(plane, _)| plane.ring_of.is_none()));
+        let mut refreshed = 0;
+        let colors: Vec<usize> =
+            std::iter::from_fn(|| schedule.next(|_, _| refreshed += 1).map(|a| a.index)).collect();
+        assert_eq!((colors, refreshed), (order, 0));
+    }
+
+    #[test]
+    fn invalid_ring_factors_are_brought_into_range() {
+        let multi =
+            prepare(black_white(), 4).with_ring_factors(|_, ring| [0., f32::NAN, -1., 7.][ring]);
+        assert_eq!(
+            multi.layers[0].ring_factors,
+            [Scalar::ZERO, Scalar::ZERO, Scalar::ZERO, Scalar::ONE]
+        );
     }
 
     #[test]

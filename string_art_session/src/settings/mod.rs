@@ -18,7 +18,7 @@ pub use criterion::SelectionCriterion;
 pub use dither::DitherSpace;
 pub use field::SettingField;
 pub use mono::{Colors, Mono};
-pub use multi::{COLORS, MAX_THREADS, Multi, ThreadSettings};
+pub use multi::{COLORS, MAX_RINGS, MAX_THREADS, Multi, ThreadSettings};
 pub use thread::ThreadStyle;
 pub use tracing::Tracing;
 
@@ -126,7 +126,8 @@ impl Settings {
 /// The settings that change the prebuilt computation. Everything else (decay,
 /// threads and, with one thread, its width, its opacity and the physical size
 /// if the nails are points) is applied when a computation starts. With
-/// anti-aliasing the width and the size count too.
+/// anti-aliasing the width and the size count too. The factors of the rings are
+/// also applied then.
 ///
 /// The walker and the criterion are part of the computation's type, so
 /// changing them rebuilds it too.
@@ -164,10 +165,12 @@ impl Settings {
     /// computation.
     pub fn palette(&self) -> Vec<ThreadSettings> {
         match self.mode {
-            Mode::Mono => vec![ThreadSettings {
-                color: self.mono.colors.thread(),
-                style: self.mono.style,
-            }],
+            Mode::Mono => {
+                vec![ThreadSettings::new(
+                    self.mono.colors.thread(),
+                    self.mono.style,
+                )]
+            }
             Mode::Multi => self.multi.threads().to_vec(),
         }
     }
@@ -454,6 +457,10 @@ mod tests {
         settings.mode = Mode::Multi;
         let structural = settings.structural();
         settings.multi.select(2);
+        assert_eq!(settings.structural(), structural);
+        let before = settings;
+        settings.multi.set_ring_factor(1, 1, 0.5);
+        assert_ne!(settings, before);
         assert_eq!(settings.structural(), structural);
         for field in [
             SettingField::ThreadWidth,

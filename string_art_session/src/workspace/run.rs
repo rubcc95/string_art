@@ -439,6 +439,38 @@ mod tests {
         }
     }
 
+    /// They are applied to a computation that is already prepared.
+    #[test]
+    fn the_ring_factors_change_the_lines_but_not_the_order_of_the_colors() {
+        let pool = Pool::new();
+        let lines = |factor: f64| {
+            let mut settings = test_settings(200);
+            settings.mode = Mode::Multi;
+            settings.apply(SettingField::ResolutionWidth, 128.);
+            settings.multi.board = [255, 0, 0];
+            settings.multi.rings = 4;
+            let mut computation = computation_with(&pool, settings);
+            for thread in 0..settings.multi.threads().len() {
+                for ring in 1..4 {
+                    settings.multi.set_ring_factor(thread, ring, factor);
+                }
+            }
+            computation.set_ring_factors(&settings);
+            let decay = decay_from(settings);
+            let mut run = Run::start(&pool, computation, decay, settings.threads).unwrap();
+            wait_until(|| run.status() != DriverStatus::Running);
+            assert_eq!(run.status(), DriverStatus::Finished);
+            run.with_lines(|lines| {
+                let segment = |l: &Line| [l.segment.start.x, l.segment.start.y, l.segment.end.x];
+                let colors: Vec<u16> = lines.iter().map(|l| l.color).collect();
+                (colors, lines.iter().map(segment).collect::<Vec<_>>())
+            })
+        };
+        let (hidden, whole) = (lines(0.), lines(1.));
+        assert_eq!(hidden.0, whole.0);
+        assert_ne!(hidden.1, whole.1);
+    }
+
     #[test]
     fn a_paused_run_publishes_nothing_until_resumed() {
         let pool = Pool::new();

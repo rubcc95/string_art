@@ -6,7 +6,7 @@ use uom::si::f32::Length;
 use crate::units::UnitSystem;
 
 use super::length::LengthSpec;
-use super::{Mode, Settings};
+use super::{MAX_RINGS, Mode, Settings};
 
 /// One of the values edited in the settings view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +61,8 @@ impl SettingField {
     pub fn is_advanced(self) -> bool {
         matches!(
             self,
-            Self::Alpha
+            Self::Rings
+                | Self::Alpha
                 | Self::Mix
                 | Self::Softness
                 | Self::ResolutionWidth
@@ -185,7 +186,7 @@ impl SettingField {
                 let max = (settings.nail_count.saturating_sub(1) / 2).max(1);
                 (1., max as f64)
             }
-            Self::Rings => (1., 12.),
+            Self::Rings => (1., MAX_RINGS as f64),
             Self::Threads => (1., 100_000.),
             Self::ThreadOpacity => (0.05, 1.),
             Self::Decay | Self::Alpha | Self::Mix => (0., 1.),

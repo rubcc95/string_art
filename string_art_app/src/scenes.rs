@@ -37,6 +37,16 @@ pub const ALL: &[Scene] = &[
         add_sample(s, 480, 360);
         s.images[0].workspace.set_mode(Mode::Multi);
     }),
+    ("rings", |s| {
+        add_sample(s, 480, 360);
+        let image = &mut s.images[0];
+        image.advanced_open = true;
+        image.factors_open[1] = true;
+        let workspace = &mut image.workspace;
+        workspace.set_mode(Mode::Multi);
+        workspace.set_field(SettingField::Rings, 5.);
+        workspace.set_ring_factor(1, 2, 0.4);
+    }),
     ("multicolor", |s| {
         add_sample(s, 480, 360);
         s.images[0].workspace.set_mode(Mode::Multi);

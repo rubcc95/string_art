@@ -6,6 +6,16 @@
 - The gpui application. `string_art_app` is now the rune one, which was
   `string_art_app_rune`, and belongs to the workspace.
 
+### Added (factors of the rings)
+- `Multicolor::set_ring_factors` and `with_ring_factors`: how much of its energy
+  each ring shows to each color before it opens. 0, the default, hides it, as
+  before; with 1 the lines look at the whole board and the rings only decide the
+  order of the colors.
+- In the application the rings are an advanced setting and, with more than one,
+  every color sets the factor of each ring but the first, which is always open.
+  They start at 1: with several rings the result changes. Set them to 0 for the
+  previous one.
+
 ### Added (anti-aliasing in the application)
 - The advanced settings choose how the lines become pixels, with one thread or
   several: one pixel wide, as before, or anti-aliased and as wide as the thread.

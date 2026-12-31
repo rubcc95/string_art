@@ -147,6 +147,10 @@ pub trait Startable: Send {
     /// Size of the weight map, in computation pixels.
     fn rect(&self) -> Rect<usize>;
 
+    /// Sets how much each ring counts for each layer before it opens, as
+    /// `factor(layer, ring)`. Nothing to do without rings.
+    fn set_ring_factors(&mut self, factor: &dyn Fn(usize, usize) -> f32);
+
     /// Builds the runnable computation, consuming the prepared state.
     fn start(self: Box<Self>, decay: Decay, threads: u32) -> Box<dyn Computation>;
 }
@@ -157,6 +161,8 @@ pub(crate) trait IntoSchedule: Send {
     type Schedule: Schedule;
 
     fn rect(&self) -> Rect<usize>;
+    /// See [`Startable::set_ring_factors`].
+    fn set_ring_factors(&mut self, _factor: &dyn Fn(usize, usize) -> f32) {}
     fn into_schedule(self, threads: u32) -> Self::Schedule;
 }
 
@@ -193,6 +199,10 @@ where
 {
     fn rect(&self) -> Rect<usize> {
         self.prepared.rect()
+    }
+
+    fn set_ring_factors(&mut self, factor: &dyn Fn(usize, usize) -> f32) {
+        self.prepared.set_ring_factors(factor);
     }
 
     fn start(self: Box<Self>, decay: Decay, threads: u32) -> Box<dyn Computation> {

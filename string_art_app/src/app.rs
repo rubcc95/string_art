@@ -8,7 +8,7 @@ use rune::{Cx, El, Pixels, Tx, WakeKey, col, el, row};
 use rune_kit::{Kit, NumberFieldState, SheetState, Toast, ToastRegion, glyphs};
 use string_art_session::config::Config;
 use string_art_session::import::ImportedImage;
-use string_art_session::settings::SettingField;
+use string_art_session::settings::{MAX_THREADS, SettingField};
 use string_art_session::units::{self, UnitSystem};
 use string_art_session::{Pool, Workspace, guard, i18n};
 
@@ -55,6 +55,8 @@ pub struct ImageView {
     /// [`SettingField::ALL`]. The value itself is in the workspace.
     pub fields: [NumberFieldState; SettingField::ALL.len()],
     pub advanced_open: bool,
+    /// Which threads of the palette show the factors of their rings.
+    pub factors_open: [bool; MAX_THREADS],
     /// The preview of each computation.
     pub previews: Vec<Pixels>,
     /// Cache key and revision for `ellipse::mask`, avoiding re-tessellation
@@ -184,6 +186,7 @@ impl ImageView {
             picture,
             fields: std::array::from_fn(|_| NumberFieldState::empty()),
             advanced_open: false,
+            factors_open: [false; MAX_THREADS],
             previews: Vec::new(),
             mask_key: Cell::new(None),
             mask_rev: Rc::new(Cell::new(0)),

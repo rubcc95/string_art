@@ -81,6 +81,10 @@ impl IntoSchedule for Threads {
         self.threads.rect()
     }
 
+    fn set_ring_factors(&mut self, factor: &dyn Fn(usize, usize) -> f32) {
+        self.threads.set_ring_factors(factor);
+    }
+
     fn into_schedule(self, threads: u32) -> ByWidth {
         ByWidth::new(self.threads.start(threads), self.tracing)
     }

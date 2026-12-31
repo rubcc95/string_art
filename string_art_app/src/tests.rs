@@ -213,8 +213,7 @@ fn the_colors_are_applied() {
 #[test]
 fn the_palette_is_edited_with_several_threads() {
     let mut window = Window::with_image(1280.);
-    let rings = format!("field-{}", slot(SettingField::Rings));
-    assert!(!window.shows("palette") && !window.shows(&rings));
+    assert!(!window.shows("palette"));
     let [x, y, w, h] = window.rect("mode");
     let several = (x + w * 0.9, y + h / 2.);
     window.drag(several, several);
@@ -223,7 +222,7 @@ fn the_palette_is_edited_with_several_threads() {
         assert_eq!(settings.mode, Mode::Multi);
         settings.multi
     };
-    assert!(window.shows("palette") && window.shows(&rings));
+    assert!(window.shows("palette"));
     let threads = multi(&window).threads().len();
 
     window.click("add-thread");
@@ -303,6 +302,42 @@ fn the_weights_are_edited_with_several_threads() {
     window.runtime.invalidate();
     window.frame();
     assert!(!window.shows(&softness));
+}
+
+#[test]
+fn every_color_has_its_ring_factors() {
+    let mut window = Window::sized(1280., 3000.).and_image();
+    let rings = format!("field-{}", slot(SettingField::Rings));
+    window.click("advanced");
+    assert!(!window.shows(&rings), "only with several threads");
+    let set = |window: &mut Window, field, value| {
+        let workspace = &mut window.runtime.state.images[0].workspace;
+        workspace.set_mode(Mode::Multi);
+        workspace.set_field(field, value);
+        window.runtime.invalidate();
+        window.frame();
+    };
+    set(&mut window, SettingField::Rings, 1.);
+    assert!(window.shows(&rings) && !window.shows("factors-0"));
+
+    set(&mut window, SettingField::Rings, 3.);
+    let threads = window.image().workspace.settings().multi.threads().len();
+    assert!((0..threads).all(|i| window.shows(&format!("factors-{i}"))));
+    assert!(!window.shows("factor-1-1"));
+    window.click("factors-1");
+    // The first ring is always open.
+    let sliders = [0, 1, 2, 3].map(|ring| window.shows(&format!("factor-1-{ring}")));
+    assert_eq!(sliders, [false, true, true, false]);
+    assert!(!window.shows("factor-0-1"));
+
+    let [x, y, w, h] = window.rect("factor-1-2");
+    window.drag((x + w * 0.9, y + h / 2.), (x + w * 0.3, y + h / 2.));
+    let multi = window.image().workspace.settings().multi;
+    for (index, thread) in multi.threads().iter().enumerate() {
+        for (ring, &factor) in thread.ring_factors.iter().enumerate() {
+            assert_eq!(factor < 1., (index, ring) == (1, 2), "{index} {ring}");
+        }
+    }
 }
 
 #[test]
