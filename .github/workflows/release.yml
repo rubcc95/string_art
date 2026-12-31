@@ -1,20 +1,22 @@
-# Desktop and Android builds of the rune app, always optimized like the `dist`
-# profile, published to a GitHub release. The artifacts only carry the files
-# from one job to the next, and are deleted at the end.
+# Builds of the rune app, always optimized like the `dist` profile. With every
+# platform they are published to a GitHub release: the artifacts only carry the
+# files from one job to the next, and are deleted at the end. With a single
+# platform no release is touched, and the artifact stays for a day.
 name: Release build
 
 on:
   workflow_dispatch:
     inputs:
       platform:
-        description: "Target platform"
+        description: "Target platform (only `all` publishes a release)"
         type: choice
-        options: [all, linux, windows, macos, android]
+        options: [all, linux, windows, macos, android, web]
         default: all
-      tag:
-        description: "GitHub release tag (empty = dev-<version>)"
-        required: false
-        default: ""
+      channel:
+        description: "nightly (overwritten every time) or stable (v<version>, only once)"
+        type: choice
+        options: [nightly, stable]
+        default: nightly
 
 permissions:
   contents: read
@@ -205,11 +207,25 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  web:
+    name: web
+    if: inputs.platform == 'all' || inputs.platform == 'web'
+    uses: ./.github/workflows/web.yml
+    # What its Pages job asks for, although it does not run from here.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
   release:
     name: Publish GitHub release
-    # A skipped job (another platform) must not skip the release.
-    if: ${{ !cancelled() && !failure() }}
-    needs: [desktop, android]
+    # Explicit results: the Pages job, skipped inside `web`, must not skip this.
+    if: >-
+      ${{ !cancelled() && inputs.platform == 'all'
+      && needs.desktop.result == 'success'
+      && needs.android.result == 'success'
+      && needs.web.result == 'success' }}
+    needs: [desktop, android, web]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -223,13 +239,13 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Create or update the release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
+          CHANNEL: ${{ inputs.channel }}
         run: |
           ls -l dist
-          bash scripts/publish-release.sh dist/*
+          bash scripts/publish-release.sh "$CHANNEL" dist/*
 
       - name: Delete the artifacts
         env:

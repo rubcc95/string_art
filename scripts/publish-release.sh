@@ -1,34 +1,47 @@
 #!/usr/bin/env bash
-# Uploads files to a GitHub release, creating it if it does not exist. Used by
-# the workflows; needs `gh`, GH_TOKEN, GITHUB_REPOSITORY and GITHUB_SHA.
+# Publishes files to a GitHub release. Used by release.yml; needs `gh`,
+# GH_TOKEN, GITHUB_REPOSITORY and GITHUB_SHA.
 #
 # Usage:
-#   TAG=name ./scripts/publish-release.sh file...
-#
-# Without TAG the release is `dev-<version of the workspace>`.
+#   ./scripts/publish-release.sh nightly file...   # replaces the last nightly
+#   ./scripts/publish-release.sh stable file...    # v<version>, fails if it exists
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-if [ -z "${TAG:-}" ]; then
-    version=$(sed -n '/^\[workspace\.package\]/,/^\[/ s/^version = "\(.*\)"$/\1/p' "$ROOT/Cargo.toml")
-    [ -n "$version" ] || { echo "error: no version in Cargo.toml" >&2; exit 1; }
-    TAG="dev-$version"
-fi
+channel=$1
+shift
 
-exists() { gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; }
+version=$(sed -n '/^\[workspace\.package\]/,/^\[/ s/^version = "\(.*\)"$/\1/p' "$ROOT/Cargo.toml")
+[ -n "$version" ] || { echo "error: no version in Cargo.toml" >&2; exit 1; }
 
-if ! exists; then
-    # The other workflow may create it at the same time: then this one fails,
-    # and the release is there all the same.
-    gh release create "$TAG" \
-        --repo "$GITHUB_REPOSITORY" \
-        --target "$GITHUB_SHA" \
-        --title "$TAG" \
-        --prerelease \
-        --generate-notes || { sleep 5; exists; }
-fi
-gh release upload "$TAG" "$@" --repo "$GITHUB_REPOSITORY" --clobber
+case "$channel" in
+    nightly)
+        tag=nightly
+        # Created again, so the tag, the date and the files are all new.
+        if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+        fi
+        options=(
+            --title "Nightly $version (${GITHUB_SHA:0:7})"
+            --notes "Unfinished build of $GITHUB_SHA. Every new one replaces it."
+            --prerelease
+        )
+        ;;
+    stable)
+        tag="v$version"
+        options=(--title "$version" --generate-notes)
+        ;;
+    *)
+        echo "error: unknown channel '$channel'" >&2
+        exit 1
+        ;;
+esac
+
+gh release create "$tag" "$@" \
+    --repo "$GITHUB_REPOSITORY" \
+    --target "$GITHUB_SHA" \
+    "${options[@]}"
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    echo "### Published to [$TAG](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)" >>"$GITHUB_STEP_SUMMARY"
+    echo "### Published to [$tag](https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag)" >>"$GITHUB_STEP_SUMMARY"
 fi

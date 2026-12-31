@@ -1,7 +1,7 @@
-# Web build (wasm) of the rune app with the `dist` profile: always adds a
-# downloadable SPA (with serve.py) to a GitHub release, and publishes it to
-# GitHub Pages on request.
-name: Deploy web
+# Web build (wasm) of the rune app with the `dist` profile: leaves a
+# downloadable SPA (with serve.py) as an artifact, which release.yml publishes
+# when it calls this workflow. On its own it can publish to GitHub Pages.
+name: Web build
 
 on:
   workflow_dispatch:
@@ -10,10 +10,11 @@ on:
         description: "Publish to GitHub Pages"
         type: boolean
         default: false
-      tag:
-        description: "GitHub release tag (empty = dev-<version>)"
-        required: false
-        default: ""
+  workflow_call:
+    inputs:
+      deploy:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,8 +36,6 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -103,14 +102,16 @@ jobs:
 
           echo "### Web build: ${size} bytes of wasm" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Create or update the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          (cd site-local && zip -qr ../string_art-web.zip .)
-          bash scripts/publish-release.sh string_art-web.zip
+      - name: Compress the downloadable bundle
+        working-directory: site-local
+        run: zip -qr ../string_art-web.zip .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: string_art-web
+          path: string_art-web.zip
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Upload Pages artifact
         if: inputs.deploy
