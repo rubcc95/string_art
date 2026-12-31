@@ -1,39 +1,17 @@
-# Web build (wasm): always uploads downloadable SPA artifact(s) (with serve.py),
-# and optionally publishes a single app to GitHub Pages when `deploy` is enabled.
+# Web build (wasm) of the rune app with the `dist` profile: always uploads a
+# downloadable SPA (with serve.py), and publishes it to GitHub Pages on request.
 name: Deploy web
 
 on:
   workflow_dispatch:
     inputs:
-      app:
-        description: "Frontend app to build (deploy requires gpui or rune)"
-        type: choice
-        options:
-          - both
-          - gpui
-          - rune
-        default: both
-      threads:
-        description: "Multithreaded wasm (nightly; rune always uses threads). Adds the COOP/COEP service worker."
-        type: boolean
-        default: true
-      profile:
-        description: "Cargo profile"
-        type: choice
-        options:
-          - dist
-          - release
-          - debug
-        default: dist
       deploy:
-        description: "Publish to GitHub Pages (false = downloadable artifact only; requires single app)"
+        description: "Publish to GitHub Pages"
         type: boolean
         default: false
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -41,247 +19,108 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
-  # Pinned nightly. Swatinem/rust-cache includes the rustc version of every
-  # installed toolchain in its cache key, so with the rolling `nightly` channel
-  # that hash changes every day: the cache gets saved but never restored, and
-  # `-Z build-std` rebuilds std from scratch. Bump the date when a newer
-  # nightly is wanted.
+  # Pinned nightly, needed for `-Z build-std`. With the rolling channel the
+  # rustc version changes every day and the cache is never restored. Bump the
+  # date when a newer nightly is wanted.
   NIGHTLY_TOOLCHAIN: nightly-2026-11-19
 
 jobs:
-  prepare:
-    name: Prepare build matrix
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-    steps:
-      - name: Validate and compute matrix
-        id: set-matrix
-        env:
-          APP: ${{ inputs.app || 'both' }}
-          DEPLOY: ${{ inputs.deploy || false }}
-        run: |
-          set -euo pipefail
-          if [ "$DEPLOY" = "true" ] && [ "$APP" = "both" ]; then
-            echo "::error::deploy=true requires selecting a single app (gpui or rune), not both."
-            exit 1
-          fi
-          matrix=$(jq -cn --arg app "$APP" '
-            ["gpui", "rune"]
-            | map(select($app == "both" or . == $app))
-            | { app: . }
-          ')
-          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
-
   build:
-    name: Build (${{ matrix.app }})
-    needs: prepare
+    name: Build
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Resolve build parameters
-        id: cfg
-        shell: bash
-        env:
-          APP: ${{ matrix.app }}
-          THREADS: ${{ inputs.threads || 'true' }}
-          PROFILE: ${{ inputs.profile || 'dist' }}
-        run: |
-          set -euo pipefail
-          echo "app=${APP}" >> "$GITHUB_OUTPUT"
-          if [ "$APP" = "rune" ]; then
-            echo "workspace=string_art_app_rune" >> "$GITHUB_OUTPUT"
-            echo "lockfile=string_art_app_rune/Cargo.lock" >> "$GITHUB_OUTPUT"
-            echo "crate=string_art_app_rune" >> "$GITHUB_OUTPUT"
-            echo "web_dir=string_art_app_rune/web" >> "$GITHUB_OUTPUT"
-            echo "target_dir=string_art_app_rune/target" >> "$GITHUB_OUTPUT"
-            echo "threads=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "workspace=." >> "$GITHUB_OUTPUT"
-            echo "lockfile=Cargo.lock" >> "$GITHUB_OUTPUT"
-            echo "crate=string_art_app" >> "$GITHUB_OUTPUT"
-            echo "web_dir=string_art_app/web" >> "$GITHUB_OUTPUT"
-            echo "target_dir=target" >> "$GITHUB_OUTPUT"
-            echo "threads=${THREADS}" >> "$GITHUB_OUTPUT"
-          fi
-          echo "profile=${PROFILE}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
 
       - name: Install Rust
         run: |
-          if [ "${{ steps.cfg.outputs.threads }}" = "true" ]; then
-            rustup toolchain install "$NIGHTLY_TOOLCHAIN" --profile minimal \
-              --component rust-src --target wasm32-unknown-unknown
-          else
-            rustup toolchain install stable --profile minimal \
-              --target wasm32-unknown-unknown
-            rustup default stable
-          fi
+          rustup toolchain install "$NIGHTLY_TOOLCHAIN" --profile minimal \
+            --component rust-src --target wasm32-unknown-unknown
+          # The cache is keyed by the default toolchain.
+          rustup default "$NIGHTLY_TOOLCHAIN"
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ${{ steps.cfg.outputs.workspace }}
-          key: wasm-${{ steps.cfg.outputs.app }}-${{ steps.cfg.outputs.threads }}-${{ steps.cfg.outputs.profile }}
+          workspaces: string_art_app_rune
+          key: wasm-dist
+          cache-on-failure: true
 
       - name: Read wasm-bindgen version
         id: wasm_bindgen
-        env:
-          LOCKFILE: ${{ steps.cfg.outputs.lockfile }}
         run: |
-          VERSION=$(awk '/^name = "wasm-bindgen"$/ { getline; sub(/^version = "/, ""); sub(/"$/, ""); print; exit }' "$LOCKFILE")
-          echo "wasm-bindgen $VERSION"
+          VERSION=$(awk '/^name = "wasm-bindgen"$/ { getline; sub(/^version = "/, ""); sub(/"$/, ""); print; exit }' string_art_app_rune/Cargo.lock)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       # Prebuilt binaries instead of compiling from source on every run.
-      - name: Install wasm-bindgen-cli
-        uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@v2
         with:
-          tool: wasm-bindgen@${{ steps.wasm_bindgen.outputs.version }}
-
-      - name: Install wasm-opt
-        if: steps.cfg.outputs.profile != 'debug'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-opt
+          tool: wasm-bindgen@${{ steps.wasm_bindgen.outputs.version }},wasm-opt
 
       - name: Build wasm
-        shell: bash
-        env:
-          APP: ${{ steps.cfg.outputs.app }}
-          THREADS: ${{ steps.cfg.outputs.threads }}
-          PROFILE: ${{ steps.cfg.outputs.profile }}
-        run: |
-          set -euo pipefail
-          flags=(--locked)
-          if [ "$PROFILE" != "debug" ]; then
-            flags+=(--profile "$PROFILE")
-          fi
-          if [ "$APP" = "rune" ]; then
-            (cd string_art_app_rune && cargo "+$NIGHTLY_TOOLCHAIN" web "${flags[@]}")
-          elif [ "$THREADS" = "true" ]; then
-            cargo "+$NIGHTLY_TOOLCHAIN" web "${flags[@]}"
-          else
-            cargo web-serial "${flags[@]}"
-          fi
+        working-directory: string_art_app_rune
+        run: cargo web --profile dist --locked
 
       - name: Package and optimize site
         id: pkg
-        shell: bash
-        env:
-          CRATE: ${{ steps.cfg.outputs.crate }}
-          WEB_DIR: ${{ steps.cfg.outputs.web_dir }}
-          TARGET_DIR: ${{ steps.cfg.outputs.target_dir }}
-          THREADS: ${{ steps.cfg.outputs.threads }}
-          PROFILE: ${{ steps.cfg.outputs.profile }}
         run: |
           set -euo pipefail
-          rm -rf site site-local
           mkdir -p site
-
           wasm-bindgen \
             --target web \
             --no-typescript \
             --out-dir site \
-            --out-name "$CRATE" \
-            "${TARGET_DIR}/wasm32-unknown-unknown/${PROFILE}/${CRATE}.wasm"
+            --out-name string_art_app_rune \
+            string_art_app_rune/target/wasm32-unknown-unknown/dist/string_art_app_rune.wasm
 
-          wasm="site/${CRATE}_bg.wasm"
-          if [ "$PROFILE" != "debug" ]; then
-            opt_flags=(
-              -O3
-              --enable-bulk-memory
-              --enable-mutable-globals
-              --enable-sign-ext
-              --enable-nontrapping-float-to-int
-              --strip-debug
-              --strip-producers
-            )
-            if [ "$THREADS" = "true" ]; then
-              opt_flags+=(--enable-threads --enable-simd)
-            fi
-            wasm-opt "${opt_flags[@]}" "$wasm" -o "$wasm"
-          fi
+          wasm=site/string_art_app_rune_bg.wasm
+          wasm-opt -O3 \
+            --enable-threads --enable-simd --enable-bulk-memory \
+            --enable-mutable-globals --enable-sign-ext \
+            --enable-nontrapping-float-to-int \
+            --strip-debug --strip-producers \
+            "$wasm" -o "$wasm"
 
-          cp "${WEB_DIR}/index.html" site/index.html
+          cp string_art_app_rune/web/index.html site/index.html
           size=$(stat -c %s "$wasm")
           sed -i -E "s/(name=\"wasm-bytes\" content=\")[0-9]+(\")/\1${size}\2/" site/index.html
-          echo "wasm_bytes=${size}" >> "$GITHUB_OUTPUT"
 
-          # Local downloadable bundle (uses serve.py COOP/COEP headers, no service worker needed).
+          # Downloadable bundle: serve.py sends the COOP/COEP headers itself.
           cp -r site site-local
-          cp "${WEB_DIR}/serve.py" site-local/
+          cp string_art_app_rune/web/serve.py site-local/
 
-          # GitHub Pages bundle (needs the COOP/COEP service worker for SharedArrayBuffer).
-          if [ "$THREADS" = "true" ]; then
-            cp .github/web/coi-serviceworker.js site/
-            grep -q "coi-serviceworker.js" site/index.html ||
-              sed -i 's#</head>#<script src="coi-serviceworker.js"></script>\n</head>#' site/index.html
-          fi
+          # GitHub Pages cannot set headers: a service worker adds them.
+          cp .github/web/coi-serviceworker.js site/
+          grep -q "coi-serviceworker.js" site/index.html ||
+            sed -i 's#</head>#<script src="coi-serviceworker.js"></script>\n</head>#' site/index.html
 
-      - name: Upload downloadable SPA artifact
-        uses: actions/upload-artifact@v4
+          echo "### Web build: ${size} bytes of wasm" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: web-${{ steps.cfg.outputs.app }}-${{ steps.cfg.outputs.profile }}
+          name: string_art-web
           path: site-local
           if-no-files-found: error
           retention-days: 14
 
       - name: Upload Pages artifact
-        if: inputs.deploy == true
+        if: inputs.deploy
         uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
-      - name: Build summary
-        env:
-          WASM_BYTES: ${{ steps.pkg.outputs.wasm_bytes }}
-        run: |
-          {
-            echo "### Web build (${{ steps.cfg.outputs.app }})"
-            echo ""
-            echo "| Field | Value |"
-            echo "| --- | --- |"
-            echo "| App | \`${{ steps.cfg.outputs.app }}\` |"
-            echo "| Threads | \`${{ steps.cfg.outputs.threads }}\` |"
-            echo "| Profile | \`${{ steps.cfg.outputs.profile }}\` |"
-            echo "| Wasm size | \`${WASM_BYTES} bytes\` |"
-            echo "| Artifact | \`web-${{ steps.cfg.outputs.app }}-${{ steps.cfg.outputs.profile }}\` |"
-            echo "| Deploy to Pages | \`${{ inputs.deploy || false }}\` |"
-            echo "| Commit | \`${GITHUB_SHA}\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
   deploy:
     name: Deploy to GitHub Pages
-    if: inputs.deploy == true
+    if: inputs.deploy
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-
     steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
+      - id: deployment
         uses: actions/deploy-pages@v5
-
-      - name: Deploy summary
-        env:
-          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
-        run: |
-          {
-            echo "### Web build published"
-            echo ""
-            echo "| Field | Value |"
-            echo "| --- | --- |"
-            echo "| App | \`${{ inputs.app }}\` |"
-            echo "| URL | ${PAGE_URL} |"
-            echo "| Profile | \`${{ inputs.profile || 'dist' }}\` |"
-            echo "| Commit | \`${GITHUB_SHA}\` |"
-          } >> "$GITHUB_STEP_SUMMARY"

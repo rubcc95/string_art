@@ -17,18 +17,18 @@ core)
 backends)
     cargo check -p string_art_serial -p string_art_threads -p string_art_pool -p string_art_pool_tasks -p string_art_rayon --all-targets
     ;;
-gpui)
-    cargo check -p string_art_app --all-targets
+app)
+    cargo check --manifest-path string_art_app_rune/Cargo.toml --all-targets
     ;;
 all)
     find . -name '*.rs' -not -path './.git/*' -not -path '*/target/*' -print0 |
         xargs -0 rustfmt --edition 2024 --check || exit 1
     cargo check -p string_art --all-targets &&
         cargo check -p string_art_serial -p string_art_threads -p string_art_pool -p string_art_pool_tasks -p string_art_rayon --all-targets &&
-        cargo check -p string_art_app --all-targets
+        cargo check --manifest-path string_art_app_rune/Cargo.toml --all-targets
     ;;
 *)
-    echo "usage: $0 {syntax|core|backends|gpui|all}" >&2
+    echo "usage: $0 {syntax|core|backends|app|all}" >&2
     exit 2
     ;;
 esac

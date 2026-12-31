@@ -1,41 +1,22 @@
-# Native builds for GPUI and Rune apps (default profile: dist with LTO=fat).
+# Desktop and Android builds of the rune app, always optimized like the `dist`
+# profile. Artifacts are uploaded to the run, and to a release when `tag` is set.
 name: Release build
 
 on:
   workflow_dispatch:
     inputs:
-      app:
-        description: "Frontend app to build"
-        type: choice
-        options:
-          - both
-          - gpui
-          - rune
-        default: both
       platform:
         description: "Target platform"
         type: choice
-        options:
-          - all
-          - linux
-          - windows
-          - macos
+        options: [all, linux, windows, macos, android]
         default: all
-      profile:
-        description: "Cargo profile"
-        type: choice
-        options:
-          - dist
-          - release
-          - debug
-        default: dist
       tag:
         description: "GitHub release tag (empty = only workflow artifacts)"
         required: false
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-build
@@ -43,6 +24,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
 
 jobs:
@@ -50,109 +32,41 @@ jobs:
     name: Prepare build matrix
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      desktop: ${{ steps.matrix.outputs.desktop }}
     steps:
       - name: Compute matrix
-        id: set-matrix
+        id: matrix
         env:
-          APP: ${{ inputs.app || 'both' }}
-          PLATFORM: ${{ inputs.platform || 'all' }}
+          PLATFORM: ${{ inputs.platform }}
         run: |
           set -euo pipefail
-          matrix=$(jq -cn --arg app "$APP" --arg platform "$PLATFORM" '
+          desktop=$(jq -cn --arg platform "$PLATFORM" '
+            def entry(platform; arch; os; target):
+              {platform: platform, arch: arch, os: os, target: target};
             [
-              {
-                name: "GPUI - Windows x86_64",
-                app: "gpui",
-                platform: "windows",
-                os: "windows-latest",
-                target: "x86_64-pc-windows-msvc",
-                workspace: ".",
-                binary: "string_art_app",
-                asset: "string_art-windows-x86_64.exe"
-              },
-              {
-                name: "GPUI - Linux x86_64",
-                app: "gpui",
-                platform: "linux",
-                os: "ubuntu-22.04",
-                target: "x86_64-unknown-linux-gnu",
-                workspace: ".",
-                binary: "string_art_app",
-                asset: "string_art-linux-x86_64.tar.gz"
-              },
-              {
-                name: "GPUI - macOS arm64",
-                app: "gpui",
-                platform: "macos",
-                os: "macos-latest",
-                target: "aarch64-apple-darwin",
-                workspace: ".",
-                binary: "string_art_app",
-                asset: "string_art-macos-aarch64.tar.gz"
-              },
-              {
-                name: "Rune - Windows x86_64",
-                app: "rune",
-                platform: "windows",
-                os: "windows-latest",
-                target: "x86_64-pc-windows-msvc",
-                workspace: "string_art_app_rune",
-                binary: "string_art_app_rune",
-                asset: "string_art_rune-windows-x86_64.exe"
-              },
-              {
-                name: "Rune - Linux x86_64",
-                app: "rune",
-                platform: "linux",
-                os: "ubuntu-22.04",
-                target: "x86_64-unknown-linux-gnu",
-                workspace: "string_art_app_rune",
-                binary: "string_art_app_rune",
-                asset: "string_art_rune-linux-x86_64.tar.gz"
-              },
-              {
-                name: "Rune - macOS arm64",
-                app: "rune",
-                platform: "macos",
-                os: "macos-latest",
-                target: "aarch64-apple-darwin",
-                workspace: "string_art_app_rune",
-                binary: "string_art_app_rune",
-                asset: "string_art_rune-macos-aarch64.tar.gz"
-              }
+              entry("linux"; "x86_64"; "ubuntu-22.04"; "x86_64-unknown-linux-gnu"),
+              entry("linux"; "aarch64"; "ubuntu-22.04-arm"; "aarch64-unknown-linux-gnu"),
+              entry("windows"; "x86_64"; "windows-latest"; "x86_64-pc-windows-msvc"),
+              entry("windows"; "aarch64"; "windows-11-arm"; "aarch64-pc-windows-msvc"),
+              entry("macos"; "aarch64"; "macos-latest"; "aarch64-apple-darwin"),
+              entry("macos"; "x86_64"; "macos-latest"; "x86_64-apple-darwin")
             ]
-            | map(select(
-                ($app == "both" or .app == $app) and
-                ($platform == "all" or .platform == $platform)
-              ))
-            | { include: . }
+            | map(select($platform == "all" or .platform == $platform))
           ')
-          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+          echo "desktop=${desktop}" >> "$GITHUB_OUTPUT"
 
-  build:
-    name: ${{ matrix.name }}
+  desktop:
+    name: ${{ matrix.platform }} ${{ matrix.arch }}
     needs: prepare
+    if: needs.prepare.outputs.desktop != '[]'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+      matrix:
+        include: ${{ fromJson(needs.prepare.outputs.desktop) }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config \
-            libasound2-dev libfontconfig1-dev libfreetype-dev \
-            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
-            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-composite0-dev \
-            libvulkan-dev libssl-dev libzstd-dev libdbus-1-dev
+      - uses: actions/checkout@v4
 
       - name: Install Rust
         run: |
@@ -162,68 +76,146 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ${{ matrix.workspace }}
-          key: ${{ matrix.app }}-${{ matrix.target }}-${{ inputs.profile || 'dist' }}
+          workspaces: string_art_app_rune
+          key: ${{ matrix.target }}-dist
+          cache-on-failure: true
 
-      - name: Build (${{ inputs.profile || 'dist' }})
+      - name: Build
+        run: cargo build --manifest-path string_art_app_rune/Cargo.toml --profile dist --locked --target ${{ matrix.target }}
+
+      - name: Package
         shell: bash
         env:
-          APP: ${{ matrix.app }}
           TARGET: ${{ matrix.target }}
-          PROFILE: ${{ inputs.profile || 'dist' }}
+          NAME: string_art-${{ matrix.platform }}-${{ matrix.arch }}
         run: |
           set -euo pipefail
-          flags=(--locked --target "$TARGET")
-          if [ "$PROFILE" != "debug" ]; then
-            flags+=(--profile "$PROFILE")
-          fi
-          if [ "$APP" = "rune" ]; then
-            cargo build --manifest-path string_art_app_rune/Cargo.toml "${flags[@]}"
-          else
-            cargo build --package string_art_app "${flags[@]}"
-          fi
-
-      - name: Package (Linux/macOS)
-        if: runner.os != 'Windows'
-        env:
-          ASSET: ${{ matrix.asset }}
-          BINARY: ${{ matrix.binary }}
-          TARGET: ${{ matrix.target }}
-          WORKSPACE: ${{ matrix.workspace }}
-          PROFILE: ${{ inputs.profile || 'dist' }}
-        run: |
+          out="string_art_app_rune/target/${TARGET}/dist"
           mkdir -p dist
-          tar -C "${WORKSPACE}/target/${TARGET}/${PROFILE}" -czf "dist/${ASSET}" "${BINARY}"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp "$out/string_art_app_rune.exe" "dist/${NAME}.exe"
+          else
+            tar -C "$out" -czf "dist/${NAME}.tar.gz" string_art_app_rune
+          fi
 
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          ASSET: ${{ matrix.asset }}
-          BINARY: ${{ matrix.binary }}
-          TARGET: ${{ matrix.target }}
-          WORKSPACE: ${{ matrix.workspace }}
-          PROFILE: ${{ inputs.profile || 'dist' }}
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "$env:WORKSPACE/target/$env:TARGET/$env:PROFILE/$env:BINARY.exe" "dist/$env:ASSET"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          name: string_art-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    name: android ${{ matrix.abi }}
+    if: inputs.platform == 'all' || inputs.platform == 'android'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
+    env:
+      # `rune android build` only knows `--release`: give it the values of the
+      # `dist` profile.
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"
+      CARGO_PROFILE_RELEASE_LTO: fat
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+      CARGO_PROFILE_RELEASE_PANIC: abort
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: string_art_app_rune
+          key: ${{ matrix.target }}-dist
+          cache-on-failure: true
+
+      # The packaging tool comes from the same revision as the framework.
+      - name: Read the rune revision
+        id: rune
+        run: |
+          rev=$(grep -m1 -oP 'anomalyco/rune", rev = "\K[0-9a-f]+' string_art_app_rune/Cargo.toml)
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the rune CLI
+        id: cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/rune
+          key: rune-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.rune.outputs.rev }}
+
+      - name: Install the rune CLI
+        if: steps.cli.outputs.cache-hit != 'true'
+        env:
+          # Not the `dist` settings: this is only a build tool.
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_PANIC: unwind
+        run: cargo install --git https://github.com/anomalyco/rune --rev ${{ steps.rune.outputs.rev }} --locked rune-cli
+
+      - name: Set up signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: signing with a new debug key. This APK cannot update a previous install."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          {
+            echo "RUNE_ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore"
+            echo "RUNE_ANDROID_STORE_PASS=$STORE_PASS"
+            echo "RUNE_ANDROID_KEY_ALIAS=$KEY_ALIAS"
+            echo "RUNE_ANDROID_KEY_PASS=${KEY_PASS:-$STORE_PASS}"
+          } >> "$GITHUB_ENV"
+
+      - name: Build APK
+        env:
+          ABI: ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          # The CLI has no `--locked`: check the lockfile first.
+          cargo fetch --locked --manifest-path string_art_app_rune/Cargo.toml
+          rune android build --release --minify \
+            --manifest-path string_art_app_rune/android/Cargo.toml \
+            --package string_art_android \
+            --abi "$ABI" \
+            --out-dir "$RUNNER_TEMP/apk"
+          mkdir -p dist
+          cp "$RUNNER_TEMP/apk/string_art_android-${ABI}.apk" "dist/string_art-android-${ABI}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: string_art-android-${{ matrix.abi }}
+          path: dist/*
           if-no-files-found: error
           retention-days: 14
 
   release:
     name: Publish GitHub release
-    if: inputs.tag != ''
-    needs: build
+    # A skipped job (another platform) must not skip the release.
+    if: inputs.tag != '' && !cancelled() && !failure()
+    needs: [desktop, android]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true

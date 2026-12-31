@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Builds the multithreaded WASM web apps (gpui and/or rune) into bin/web_*.
+# Builds the multithreaded WASM web app into bin/web_rune.
 #
 # Usage:
-#   ./scripts/build-web.sh {gpui|rune|all}
+#   ./scripts/build-web.sh
 #
 # Optional environment variables:
 #   PROFILE=dist|release|dev   Cargo profile (default: dist)
@@ -70,16 +70,6 @@ optimize_and_package() {
     echo "==> ${name}: ${out_dir} ($(numfmt --to=iec-i --suffix=B "$size" 2>/dev/null || echo "${size} bytes"))"
 }
 
-build_gpui() {
-    echo "==> Building string_art_app (wasm, profile=${PROFILE}, jobs=${JOBS})"
-    cargo "+$TOOLCHAIN" web --profile "$PROFILE" -j "$JOBS"
-    optimize_and_package \
-        "string_art_app" \
-        "$ROOT/target/wasm32-unknown-unknown/${OUT_PROFILE}/string_art_app.wasm" \
-        "$ROOT/string_art_app/web" \
-        "$ROOT/bin/web_gpui"
-}
-
 build_rune() {
     echo "==> Building string_art_app_rune (wasm, profile=${PROFILE}, jobs=${JOBS})"
     (cd "$ROOT/string_art_app_rune" && cargo "+$TOOLCHAIN" web --profile "$PROFILE" -j "$JOBS")
@@ -90,19 +80,4 @@ build_rune() {
         "$ROOT/bin/web_rune"
 }
 
-case "${1:-all}" in
-gpui)
-    build_gpui
-    ;;
-rune)
-    build_rune
-    ;;
-all)
-    build_gpui
-    build_rune
-    ;;
-*)
-    echo "usage: $0 {gpui|rune|all}" >&2
-    exit 2
-    ;;
-esac
+build_rune
