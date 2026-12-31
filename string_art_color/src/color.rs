@@ -25,6 +25,16 @@ impl Channel for f32 {
     }
 }
 
+/// Decodes a channel of gamma-encoded sRGB, in `[0, 1]`, to linear light.
+#[inline]
+pub fn srgb_to_linear(v: f32) -> f32 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 /// The color of a pixel or a thread.
 ///
 /// The channels are always gamma-encoded sRGB, the usual encoding of image

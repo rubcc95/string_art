@@ -109,6 +109,22 @@ pub(crate) fn allocate(
         .collect()
 }
 
+/// Threads that cover `coverage`, in `[0, 1)`, of the pixels of every ring that
+/// ask for them. The arguments are those of [`allocate`].
+pub(crate) fn threads_for(
+    colors: &[ColorInput<'_>],
+    ring_pixels: &[u64],
+    lengths: &[f64],
+    coverage: f64,
+) -> f64 {
+    let model = Model {
+        colors,
+        ring_pixels,
+        lengths,
+    };
+    model.total(&model.threads(coverage))
+}
+
 struct Model<'a> {
     colors: &'a [ColorInput<'a>],
     ring_pixels: &'a [u64],

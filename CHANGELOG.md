@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added (suggested threads)
+- `threads_for(coverage)` in `Multicolor` and `Monochrome`: the threads that
+  cover that fraction of what the image asks for, given their thickness, their
+  opacity and the color of the board.
+
 ### Added (board)
 - `Multicolor::new` takes the color of the board, `None` to cover it whole as
   before. The parts of the image that look like it ask for no threads, and

@@ -5,8 +5,8 @@
 //! can be chosen is the [`Selection`]: the space where the nearest palette
 //! color is looked for, by squared euclidean distance.
 
-pub use string_art_color::Channel;
 use string_art_color::Color;
+pub use string_art_color::{Channel, srgb_to_linear};
 
 /// Three components of a color, in linear light or in the space of a
 /// [`Selection`]. Not necessarily RGB: in OkLab they are `[L, a, b]`.
@@ -102,15 +102,6 @@ pub trait Selection {
     fn distance_squared(&self, a: Coords, b: Coords) -> f32 {
         let d = a - b;
         d.dot(d)
-    }
-}
-
-#[inline]
-pub fn srgb_to_linear(v: f32) -> f32 {
-    if v <= 0.04045 {
-        v / 12.92
-    } else {
-        ((v + 0.055) / 1.055).powf(2.4)
     }
 }
 

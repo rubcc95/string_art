@@ -1,7 +1,8 @@
 //! The single-color schedule: one layer drawn a fixed number of times.
 
-use string_art_core::geometry::Rect;
-use string_art_core::{ActiveLayer, Frac, Schedule, frac_from_u8};
+use string_art_color::srgb_to_linear;
+use string_art_core::geometry::{Point, Rect};
+use string_art_core::{ActiveLayer, Board, Frac, Schedule, frac_from_u8};
 
 /// Which part of an image the thread draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -92,6 +93,48 @@ impl Monochrome {
     #[inline]
     pub fn opacity(&self) -> f32 {
         self.opacity
+    }
+
+    /// Threads that cover `coverage`, in `[0, 1)`, of what the image asks for,
+    /// given their width and opacity: a good number to start from.
+    ///
+    /// The weights are those of [`Self::weights_from_image`] for `marks`. A pixel
+    /// asks to be covered as much as its light is far from the one of the board:
+    /// whole if it looks like the thread, nothing if it looks like the board.
+    ///
+    /// The threads are taken as if they fell at random where they are needed.
+    /// They are not that precise: they also cross the parts that need none.
+    ///
+    /// # Panics
+    /// If `coverage` is not in `[0, 1)`.
+    pub fn threads_for(&self, marks: Marks, board: &impl Board, coverage: f64) -> u32 {
+        assert!((0. ..1.).contains(&coverage), "coverage in [0, 1)");
+        let length: f64 = board
+            .segments()
+            .map(|s| f64::from((s.end.x - s.start.x).hypot(s.end.y - s.start.y)))
+            .sum();
+        let covers = length / board.len() as f64 * f64::from(self.width * self.opacity);
+        if covers.is_nan() || covers <= 0. {
+            return 0;
+        }
+
+        // Surface of the threads: what covers a part `c` of a surface at random
+        // is `-ln(1 - c)` times it.
+        let mut surface = 0.;
+        for (row, y) in self.weights.chunks(self.rect.width.max(1)).zip(0u32..) {
+            for (weight, x) in row.iter().zip(0u32..) {
+                if !board.contains(Point::new(x as f32 + 0.5, y as f32 + 0.5)) {
+                    continue;
+                }
+                let weight = weight.to_num::<f32>();
+                let asked = match marks {
+                    Marks::Dark => 1. - srgb_to_linear(1. - weight),
+                    Marks::Light => srgb_to_linear(weight),
+                };
+                surface -= (1. - coverage * f64::from(asked)).ln();
+            }
+        }
+        (surface / covers).round() as u32
     }
 
     /// Energy of every pixel, row-major: its luma for [`Marks::Light`], the
@@ -196,6 +239,76 @@ fn weight_of<P: image::Pixel<Subpixel = u8>>(mut pixel: P, marks: Marks) -> Frac
 #[cfg(all(test, feature = "image"))]
 mod tests {
     use super::*;
+    use string_art_core::Candidate;
+    use string_art_core::geometry::Segment;
+
+    /// Vertical segments, 100 pixels long, over the left half of a square.
+    struct Half(Vec<Segment<f32>>);
+
+    impl Half {
+        fn new() -> Self {
+            let segment = |x: usize| Segment {
+                start: Point::new(x as f32, 0.),
+                end: Point::new(x as f32, 100.),
+            };
+            Self((0..50).map(segment).collect())
+        }
+    }
+
+    impl Board for Half {
+        type Anchor = ();
+
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn segment(&self, id: usize) -> &Segment<f32> {
+            &self.0[id]
+        }
+
+        fn start(&self) {}
+
+        fn degree(&self, _: &()) -> usize {
+            0
+        }
+
+        fn neighbors<'a>(
+            &'a self,
+            _: &'a (),
+            _: core::ops::Range<usize>,
+        ) -> impl Iterator<Item = Candidate<'a, ()>> + 'a {
+            core::iter::empty()
+        }
+
+        fn contains(&self, point: Point<f32>) -> bool {
+            point.x < 50.
+        }
+    }
+
+    #[test]
+    fn suggested_threads_follow_the_image_and_the_thread() {
+        let suggest = |luma: u8, marks: Marks, width: f32, opacity: f32| {
+            let image = image::GrayImage::from_pixel(100, 100, image::Luma([luma]));
+            Monochrome::from_image(&image, marks, 1)
+                .with_width(width)
+                .with_opacity(opacity)
+                .threads_for(marks, &Half::new(), 0.9)
+        };
+        // -ln(0.1) · 5000 pixels on the board / 100 of length.
+        assert_eq!(suggest(0, Marks::Dark, 1., 1.), 115);
+        assert_eq!(suggest(255, Marks::Light, 1., 1.), 115);
+        assert_eq!(suggest(0, Marks::Dark, 0.5, 1.), 230);
+        assert_eq!(suggest(0, Marks::Dark, 1., 0.5), 230);
+        // The board already looks like the image.
+        assert_eq!(suggest(255, Marks::Dark, 1., 1.), 0);
+        assert_eq!(suggest(0, Marks::Light, 1., 1.), 0);
+        // This gray has half of the light of white, so it asks for half.
+        let half = |marks| suggest(188, marks, 0.1, 1.);
+        let expected = (-(0.55f64.ln()) * 500.).round();
+        for marks in [Marks::Dark, Marks::Light] {
+            assert!((f64::from(half(marks)) - expected).abs() < 5., "{marks:?}");
+        }
+    }
 
     fn sample() -> image::RgbaImage {
         image::RgbaImage::from_fn(7, 5, |x, y| {

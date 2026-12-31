@@ -80,7 +80,15 @@ pub struct Multicolor<C> {
     /// Flat `rings * rings` matrix (`phase * rings + ring`).
     lengths: Vec<f64>,
     layers: Vec<PreparedLayer<C>>,
+    /// Pixels that ask for a thread and pixels on the board of every patch of
+    /// the image, for [`Self::threads_for`].
+    patches: Vec<[u32; 2]>,
 }
+
+/// Patches along the longest side of the image.
+const PATCHES: usize = 64;
+/// Shortest side of a patch: below it the dots of the dithering are noise.
+const MIN_PATCH: usize = 8;
 
 impl<C> Multicolor<C> {
     /// Builds the prepared multicolor state from `image` and `board`.
@@ -185,6 +193,7 @@ impl<C> Multicolor<C> {
             |_, _| {},
         )?;
 
+        let patches = patches(rect, &ring_of, out.ditherer.indices(), background.is_some());
         let mut weights = weight_maps(image, &colors, &out.ditherer, &weighting);
         if background.is_some() {
             weights.remove(0);
@@ -220,6 +229,7 @@ impl<C> Multicolor<C> {
             ring_pixels,
             lengths,
             layers,
+            patches,
         })
     }
 
@@ -265,21 +275,61 @@ impl<C> Multicolor<C> {
     /// thread. With several rings, also what the threads of the outer ones hide
     /// counts.
     pub fn plan(&self, threads: u32) -> Plan {
-        let inputs: Vec<ColorInput<'_>> = self
-            .layers
+        let inputs = self.inputs();
+        let phase_quotas = rings::allocate(&inputs, &self.ring_pixels, &self.lengths, threads);
+        Plan {
+            quotas: phase_quotas.iter().map(|q| q.iter().sum()).collect(),
+            phase_quotas,
+        }
+    }
+
+    /// Threads that cover `coverage`, in `[0, 1)`, of what asks for them, given
+    /// their thickness and opacity: a good number to start from.
+    ///
+    /// They fall on top of each other, so every thread covers less than the one
+    /// before and no number covers it all. What the board already shows asks
+    /// for none.
+    ///
+    /// The threads are taken as if they fell at random where they are needed.
+    /// They are not that precise: they also cross the parts that need none.
+    ///
+    /// # Panics
+    /// If `coverage` is not in `[0, 1)`.
+    pub fn threads_for(&self, coverage: f64) -> u32 {
+        assert!((0. ..1.).contains(&coverage), "coverage in [0, 1)");
+        // Surface of the threads over a surface, covered as asked.
+        let surface = |asked: f64, area: f64| -(1. - coverage * asked / area).ln() * area;
+        // The rings know the fraction of their pixels that ask for threads, not
+        // if they are together or scattered. Together they need more.
+        let patches: f64 = self
+            .patches
+            .iter()
+            .map(|&[asked, area]| surface(f64::from(asked), f64::from(area)))
+            .sum();
+        let rings: f64 = (self.ring_pixels.iter().enumerate())
+            .filter(|&(_, &area)| area > 0)
+            .map(|(ring, &area)| {
+                let asked: u64 = self.layers.iter().map(|l| l.ring_counts[ring]).sum();
+                surface(asked as f64, area as f64)
+            })
+            .sum();
+        if rings <= 0. {
+            return 0;
+        }
+        let threads =
+            rings::threads_for(&self.inputs(), &self.ring_pixels, &self.lengths, coverage);
+        (threads * patches / rings).round() as u32
+    }
+
+    fn inputs(&self) -> Vec<ColorInput<'_>> {
+        self.layers
             .iter()
             .map(|l| ColorInput {
                 ring_counts: &l.ring_counts,
                 width: l.thread.thickness,
                 opacity: l.opacity,
             })
-            .collect();
-
-        let phase_quotas = rings::allocate(&inputs, &self.ring_pixels, &self.lengths, threads);
-        Plan {
-            quotas: phase_quotas.iter().map(|q| q.iter().sum()).collect(),
-            phase_quotas,
-        }
+            .collect()
     }
 
     /// Consumes `self`, drops all preparation-only state (and `ring_of` when
@@ -318,6 +368,25 @@ impl<C> Multicolor<C> {
             remaining,
         }
     }
+}
+
+/// The patches of [`Multicolor::threads_for`]. With a `background`, the pixels
+/// of `indices` at zero are the ones the board keeps.
+fn patches(rect: Rect<usize>, ring_of: &[u8], indices: &[u8], background: bool) -> Vec<[u32; 2]> {
+    let side = rect.width.max(rect.height).div_ceil(PATCHES).max(MIN_PATCH);
+    let columns = rect.width.div_ceil(side);
+    let mut patches = vec![[0; 2]; columns * rect.height.div_ceil(side)];
+    for (pixel, (&ring, &index)) in ring_of.iter().zip(indices).enumerate() {
+        if ring == OUTSIDE {
+            continue;
+        }
+        let (x, y) = (pixel % rect.width, pixel / rect.width);
+        let [asked, area] = &mut patches[y / side * columns + x / side];
+        *asked += u32::from(!background || index != 0);
+        *area += 1;
+    }
+    patches.retain(|&[_, area]| area > 0);
+    patches
 }
 
 struct Layer {
@@ -676,6 +745,48 @@ mod tests {
         }
     }
 
+    /// Mean length of the segments of [`TestBoard::circle`].
+    fn mean_length() -> f64 {
+        let segments = TestBoard::circle().segments;
+        let sum: f64 = segments
+            .iter()
+            .map(|s| f64::from((s.end.x - s.start.x).hypot(s.end.y - s.start.y)))
+            .sum();
+        sum / segments.len() as f64
+    }
+
+    /// `length · thickness · opacity · threads` is `-ln(1 - coverage)` times the
+    /// board, and what each color gets depends on its own thread.
+    #[test]
+    fn suggested_threads_follow_the_thickness_and_the_opacity() {
+        let suggest = |opacity: f32, thickness: f32, coverage: f64| {
+            let thread = |v: f32| Thread::new([v, v, v, opacity], thickness);
+            let multi = prepare(vec![thread(0.), thread(1.)], 1);
+            f64::from(multi.threads_for(coverage))
+        };
+        let area = f64::from(SIDE as u32).powi(2) * std::f64::consts::FRAC_PI_4;
+        let expected = 0.1f64.ln().abs() * area / (mean_length() * 0.1);
+        let near = |a: f64, b: f64| assert!((a / b - 1.).abs() < 0.03, "{a} {b}");
+        near(suggest(1., 0.1, 0.9), expected);
+        near(suggest(0.5, 0.1, 0.9), 2. * expected);
+        near(suggest(1., 0.05, 0.9), 2. * expected);
+        near(suggest(1., 0.1, 0.99), 2. * expected);
+        assert_eq!(suggest(1., 0.1, 0.), 0.);
+    }
+
+    /// The disc takes 1/9 of the board. With rings a few more: the threads that
+    /// reach the center spend a part of their length on the outer ones.
+    #[test]
+    fn the_board_lowers_the_suggested_threads() {
+        for rings in [1, 4] {
+            let thin = || vec![Thread::new([0.; 3], 0.1)];
+            let all = prepare(thin(), rings).threads_for(0.9);
+            let disc = prepare_over(&image(), thin(), Some([1.; 3]), rings).threads_for(0.9);
+            let share = f64::from(disc) / f64::from(all);
+            assert!((0.06..0.2).contains(&share), "{rings}: {disc} / {all}");
+        }
+    }
+
     #[test]
     fn an_image_like_the_board_needs_no_threads() {
         for rings in [1, 4] {
@@ -684,6 +795,7 @@ mod tests {
             });
             let multi = prepare_over(&blank, black_white(), Some([1.; 3]), rings);
             assert_eq!(multi.plan(300).quotas, [0, 0]);
+            assert_eq!(multi.threads_for(0.9), 0);
             assert!(drain(&mut multi.start(300)).is_empty());
         }
     }

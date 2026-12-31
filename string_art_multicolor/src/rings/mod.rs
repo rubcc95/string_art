@@ -16,6 +16,6 @@ mod allocation;
 mod chords;
 mod layout;
 
-pub(crate) use allocation::{ColorInput, allocate};
+pub(crate) use allocation::{ColorInput, allocate, threads_for};
 pub(crate) use chords::{chord_lengths, sample};
 pub(crate) use layout::{OUTSIDE, layout};
