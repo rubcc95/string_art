@@ -1,5 +1,7 @@
 //! Settings of one image: the ellipse over it, the form and the start button.
 
+mod palette;
+
 use rune::{Cursor, El, Tx, col, el, icon, row};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, Kit, NumberField, SegmentedControl, Slider,
@@ -7,16 +9,25 @@ use rune_kit::{
 };
 use string_art_session::Workspace;
 use string_art_session::i18n::{decimal_separator_for, format_display_number, locale};
-use string_art_session::settings::{Colors, SelectionCriterion, SettingField};
+use string_art_session::settings::{Colors, Mode, SelectionCriterion, SettingField};
 
 use crate::app::{ImageView, State};
 use crate::{ellipse, t, theme};
 
+pub use palette::Picker;
+
 const FORM_WIDTH: f32 = 360.;
 
-pub fn screen(image: usize, view: &ImageView, split: bool, k: &Kit) -> El {
+pub fn screen(
+    image: usize,
+    view: &ImageView,
+    picker: &Picker,
+    split: bool,
+    k: &Kit,
+    overlays: &mut Vec<El>,
+) -> El {
     let preview = preview_frame(ellipse::editor(image, view), k);
-    let form = form(image, view, k);
+    let form = form(image, view, picker, k, overlays);
     if split {
         return row()
             .key("settings")
@@ -73,7 +84,7 @@ pub fn preview_frame(content: El, k: &Kit) -> El {
         .child(content.w_full().grow(1.).min_h(0.))
 }
 
-fn form(image: usize, view: &ImageView, k: &Kit) -> El {
+fn form(image: usize, view: &ImageView, picker: &Picker, k: &Kit, overlays: &mut Vec<El>) -> El {
     let source = view.workspace.image();
     let header = col()
         .w_full()
@@ -104,16 +115,30 @@ fn form(image: usize, view: &ImageView, k: &Kit) -> El {
         .key("lock-aspect")
         .opacity(if locked { 1. } else { 0.5 });
 
-    let simple = SettingField::ALL.into_iter().filter(|field| {
-        field.is_used(mode)
-            && !field.is_advanced()
-            && !matches!(field, SettingField::Width | SettingField::Height)
-    });
+    // Next to the colors, and next to the lock.
+    let apart = [
+        SettingField::ThreadWidth,
+        SettingField::ThreadOpacity,
+        SettingField::Width,
+        SettingField::Height,
+    ];
+    let simple = SettingField::ALL
+        .into_iter()
+        .filter(|field| field.is_used(mode) && !field.is_advanced() && !apart.contains(field));
+    let threads = match mode {
+        Mode::Mono => vec![
+            colors(image, view, k),
+            field(image, view, SettingField::ThreadWidth, k),
+            field(image, view, SettingField::ThreadOpacity, k),
+        ],
+        Mode::Multi => vec![palette::section(image, view, picker, k, overlays)],
+    };
     col()
         .w_full()
         .gap(20.)
         .child(header)
-        .child(colors(image, view, k))
+        .child(mode_control(image, mode, k))
+        .children(threads)
         .children(simple.map(|setting| field(image, view, setting, k)))
         .child(linked_pair(
             field(image, view, SettingField::Width, k),
@@ -125,12 +150,30 @@ fn form(image: usize, view: &ImageView, k: &Kit) -> El {
         .child(start(image, view, k))
 }
 
-/// The colors of the thread and of the board.
+/// Whether to draw with one thread or with several.
+fn mode_control(image: usize, mode: Mode, k: &Kit) -> El {
+    const MODES: [Mode; 2] = [Mode::Mono, Mode::Multi];
+    let labels = [t!("settings.mode.mono"), t!("settings.mode.multi")];
+    SegmentedControl::new(&labels, MODES.iter().position(|m| *m == mode))
+        .key("mode")
+        .label(t!("settings.mode.label"))
+        .on_pick(move |s: &mut State, index, _| {
+            // What is being typed belongs to the thread on screen.
+            if let Some(view) = s.images.get_mut(image) {
+                view.commit_fields();
+                view.workspace.set_mode(MODES[index]);
+            }
+        })
+        .build(k)
+}
+
+/// The colors of the thread and of the board, with only one thread.
 fn colors(image: usize, view: &ImageView, k: &Kit) -> El {
     let selected = view.workspace.settings().mono.colors;
     let labels = Colors::ALL.map(Colors::label);
     let position = Colors::ALL.iter().position(|c| *c == selected);
     col()
+        .key("one-thread")
         .w_full()
         .gap(8.)
         .child(theme::body(t!("settings.colors.label"), k))

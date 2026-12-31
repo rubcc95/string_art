@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rune::{Env, Key, KeyEvent, Runtime};
-use string_art_session::settings::{Colors, SelectionCriterion, SettingField};
+use string_art_session::settings::{Colors, Mode, SelectionCriterion, SettingField};
 use string_art_session::workspace::{ComputationState, EllipseFrame};
 
 use crate::app::{ImageView, State};
@@ -198,6 +198,41 @@ fn the_colors_are_applied() {
         window.image().workspace.settings().mono.colors,
         Colors::WhiteOnBlack
     );
+}
+
+#[test]
+fn the_palette_is_edited_with_several_threads() {
+    let mut window = Window::with_image(1280.);
+    let rings = format!("field-{}", slot(SettingField::Rings));
+    assert!(!window.shows("palette") && !window.shows(&rings));
+    let [x, y, w, h] = window.rect("mode");
+    let several = (x + w * 0.9, y + h / 2.);
+    window.drag(several, several);
+    let multi = |window: &Window| {
+        let settings = window.image().workspace.settings();
+        assert_eq!(settings.mode, Mode::Multi);
+        settings.multi
+    };
+    assert!(window.shows("palette") && window.shows(&rings));
+    let threads = multi(&window).threads().len();
+
+    window.click("add-thread");
+    assert_eq!(multi(&window).threads().len(), threads + 1);
+    window.click("remove-thread");
+    assert_eq!(multi(&window).threads().len(), threads);
+    window.click("thread-1");
+    assert_eq!(multi(&window).selected(), 1);
+
+    // A suggested color for the thread and another one for the board.
+    let before = multi(&window);
+    window.click("thread-color");
+    window.click("swatch3");
+    assert_ne!(multi(&window).threads()[1].color, before.threads()[1].color);
+    window.press_key(Key::Escape);
+    assert!(!window.shows("color-picker"));
+    window.click("board-color");
+    window.click("swatch0");
+    assert_eq!(multi(&window).board, [0; 3]);
 }
 
 #[test]

@@ -35,6 +35,8 @@ pub struct State {
     pub picker: SheetState,
     /// Whether the language/units preferences popover is open.
     pub prefs_open: bool,
+    /// The popover of the form that picks a color.
+    pub color: settings::Picker,
     pub import: Import,
     /// Whether a file dialog is open. Avoids stacking several.
     pub dialog_open: bool,
@@ -80,6 +82,7 @@ pub fn init() -> State {
         active: None,
         picker: SheetState::new(),
         prefs_open: false,
+        color: settings::Picker::new(),
         import: Import::Idle,
         dialog_open: false,
         drag: None,
@@ -257,7 +260,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             } else {
                 content = content.child(sidebar::sidebar(s, sidebar == Sidebar::Rail, k));
             }
-            content = content.child(workspace(index, image, theme::split_settings(width), k));
+            content = content.child(workspace(
+                index,
+                image,
+                &s.color,
+                theme::split_settings(width),
+                k,
+                &mut overlays,
+            ));
         }
     }
 
@@ -313,7 +323,14 @@ fn toast_card(toast: &ToastEntry, k: &Kit) -> El {
 }
 
 /// The tabs of one image and the screen they select.
-fn workspace(index: usize, image: &ImageView, split: bool, k: &Kit) -> El {
+fn workspace(
+    index: usize,
+    image: &ImageView,
+    color: &settings::Picker,
+    split: bool,
+    k: &Kit,
+    overlays: &mut Vec<El>,
+) -> El {
     let mut main = col()
         .key(format!("workspace-{index}"))
         .grow(1.)
@@ -324,7 +341,7 @@ fn workspace(index: usize, image: &ImageView, split: bool, k: &Kit) -> El {
         main = main.child(computation::tabs(index, image, k));
     }
     main.child(match image.workspace.active() {
-        None => settings::screen(index, image, split, k),
+        None => settings::screen(index, image, color, split, k, overlays),
         Some(computation) => computation::screen(index, computation, image, k),
     })
 }
