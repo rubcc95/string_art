@@ -1800,9 +1800,9 @@ dependencies = [
  "string_art_nail_circular",
  "string_art_nail_point",
  "string_art_nails",
+ "string_art_pool",
  "string_art_raster",
  "string_art_squared_error",
- "string_art_threads",
 ]
 
 [[package]]
@@ -1924,6 +1924,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "string_art_pool"
+version = "0.2.0-alpha.1"
+dependencies = [
+ "crossbeam-utils",
+ "string_art_executor",
+ "wasm_thread",
+]
+
+[[package]]
 name = "string_art_raster"
 version = "0.2.0-alpha.1"
 dependencies = [
@@ -1961,13 +1970,6 @@ name = "string_art_squared_error"
 version = "0.2.0-alpha.1"
 dependencies = [
  "string_art_core",
-]
-
-[[package]]
-name = "string_art_threads"
-version = "0.2.0-alpha.1"
-dependencies = [
- "string_art_executor",
 ]
 
 [[package]]
