@@ -14,6 +14,8 @@ publish = false
 # Its own workspace: older versions of Cargo cannot read the manifests of
 # rune, and would refuse to build every other crate too.
 [workspace]
+# The Android library, kept apart so only Android builds a `cdylib`.
+members = ["android"]
 
 [features]
 # Snapshots, scripts and inspection of the window (`--snap`, `--script`,
@@ -25,7 +27,7 @@ string_art_session = { path = "../string_art_session" }
 # Without the defaults: video does not compile with shared memory on the web,
 # and unused features (css-grid, virtual-list, json, png, embedded-mono) bloat
 # the wasm binary.
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
+rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0", default-features = false, features = [
     "a11y-tree",
     "accessibility",
     "app-drag",
@@ -41,11 +43,11 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958
     "uber-shaders",
     "wgsl-compiler",
 ] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["extra-widgets"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0", default-features = false, features = ["extra-widgets"] }
 
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
+[target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dependencies]
 # Desktop window chrome, system integration and native file dialog.
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
+rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0", default-features = false, features = [
     "dbus",
     "desktop-shell",
     "native-file-dialog",
@@ -55,7 +57,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958
 ] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["web-browser"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0", default-features = false, features = ["web-browser"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 wasm_thread = { git = "https://github.com/zed-industries/wasm_thread", rev = "0cf96c7708dfb97ccf3da50347e25edcf75d6937", features = ["es_modules"] }

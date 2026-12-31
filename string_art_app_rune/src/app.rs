@@ -272,10 +272,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     let prefs_button = prefs::button(s, k, &mut overlays);
+    // System bars and the soft keyboard of phones. Zero elsewhere.
+    let [top, right, bottom, left] = cx.safe_area();
     let window = col()
         .key("window")
         .w_full()
         .h_full()
+        .pt(top)
+        .pr(right)
+        .pb(bottom.max(cx.keyboard_inset()))
+        .pl(left)
         .fill(k.c.page)
         .child(title_bar(switcher, prefs_button, k, cx))
         .child(content);

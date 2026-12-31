@@ -1,0 +1,15 @@
+[package]
+name = "string_art_android"
+description = "Android entry point of the rune frontend."
+version = "0.2.0-alpha.1"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+# Only `cdylib`: adding `rlib` would turn LTO off for the library.
+crate-type = ["cdylib"]
+
+[dependencies]
+string_art_app_rune = { path = ".." }
+rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0", default-features = false, features = ["full-runtime"] }
