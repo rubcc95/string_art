@@ -23,11 +23,11 @@ members = [
     "string_art_pool",
     "string_art_pool_tasks",
     "string_art_rayon",
-    "string_art_app",
     "string_art_session",
+    "string_art_app",
+    # The Android library, kept apart so only Android builds a `cdylib`.
+    "string_art_app/android",
 ]
-# Rune needs a newer Cargo than the rest: it is a workspace of its own.
-exclude = ["string_art_app_rune"]
 
 [workspace.package]
 version = "0.2.0-alpha.1"

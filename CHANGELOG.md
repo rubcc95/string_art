@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Removed (gpui application)
+- The gpui application. `string_art_app` is now the rune one, which was
+  `string_art_app_rune`, and belongs to the workspace.
+
 ### Added (several threads in the application)
 - The rune application draws with several threads: the color of the board, the
   palette, with a color picker, and the rings. It can choose the colors by

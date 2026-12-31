@@ -2,7 +2,7 @@
 """Serves the app with the headers SharedArrayBuffer requires.
 
 Without COOP/COEP the browser does not expose `SharedArrayBuffer`, and without
-it gpui cannot create its threads: it starts in single-threaded mode.
+it the app cannot create its threads: the page refuses to start.
 
     python3 serve.py [port]
 """

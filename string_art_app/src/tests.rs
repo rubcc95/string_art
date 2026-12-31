@@ -96,7 +96,7 @@ fn slot(field: SettingField) -> usize {
 }
 
 fn temporary(name: &str, contents: &[u8]) -> PathBuf {
-    let directory = std::env::temp_dir().join(format!("string-art-rune-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("string-art-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join(name);
     std::fs::write(&path, contents).unwrap();

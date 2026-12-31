@@ -1,102 +1,57 @@
 [package]
 name = "string_art_app"
-description = "GPUI frontend for string_art."
+description = "Rune frontend for string_art."
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
-readme.workspace = true
-keywords.workspace = true
-categories.workspace = true
-# ICU4X 2.4 needs Rust 1.88. Only the GUI crate uses it, so the publishable
-# core crates keep the workspace's older MSRV.
-rust-version = "1.88"
-# Not publishable: gpui, gpui_platform and wasm_thread are git dependencies,
-# which crates.io rejects. Set explicitly instead of inheriting `publish`.
+# What rune needs.
+rust-version = "1.99"
+# Not publishable: rune and wasm_thread are git dependencies.
 publish = false
 
 [features]
-default = ["multithreaded"]
-# Real threads: GpuiExec and the gpui_web multithreaded pool (which needs
-# nightly + build-std + a page with COOP/COEP). Without this feature the app
-# compiles on stable and uses Serial.
-multithreaded = [
-    "gpui_platform/multithreaded",
-    "dep:wasm_thread",
-]
-multicolor = ["string_art/multicolor"]
+# Snapshots, scripts and inspection of the window (`--snap`, `--script`,
+# `--inspect-socket`). Only for development.
+tooling = ["rune/tooling"]
 
 [dependencies]
-string_art = { workspace = true, features = ["cached", "squared-error", "serial"] }
-string_art_serial = { workspace = true }
-image = { workspace = true, features = [
-    "bmp",
-    "gif",
-    "ico",
-    "jpeg",
-    "png",
-    "pnm",
-    "qoi",
-    "tga",
-    "tiff",
-    "webp",
+string_art_session = { path = "../string_art_session" }
+# Without the defaults: video does not compile with shared memory on the web,
+# and unused features (css-grid, virtual-list, json, png, embedded-mono) bloat
+# the wasm binary.
+rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0", default-features = false, features = [
+    "a11y-tree",
+    "accessibility",
+    "app-drag",
+    "cpu-boot",
+    "embedded-sans",
+    "full-runtime",
+    "layer-effects",
+    "partial-damage",
+    "retained-paint",
+    "text-edit",
+    "text-full",
+    "text-selection",
+    "uber-shaders",
+    "wgsl-compiler",
 ] }
-thiserror = { workspace = true }
-async-channel = "2"
-futures-lite = "2"
-serde = { workspace = true }
-serde_json = "1"
-rust-i18n = "4"
-icu_decimal = "2"
-icu_locale_core = "2"
-icu_plurals = "2"
-web-time = "1.1"
-gpui = { git = "https://github.com/zed-industries/zed", default-features = false }
-gpui_platform = { git = "https://github.com/zed-industries/zed", default-features = false }
-rtrb = "0.4.1"
-uom = { version = "0.38", default-features = false, features = ["f32", "si", "std"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0", default-features = false, features = ["extra-widgets"] }
 
-[target.'cfg(all(any(target_os = "linux", target_os = "freebsd"), not(target_env = "ohos")))'.dependencies]
-gpui_platform = { git = "https://github.com/zed-industries/zed", default-features = false, features = ["x11", "wayland"] }
-
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-rfd = "0.18"
-directories = "6"
-sys-locale = "0.3"
-
-[target.'cfg(target_vendor = "apple")'.dependencies]
-core-foundation-sys = "0.8"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+[target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dependencies]
+# Desktop window chrome, system integration and native file dialog.
+rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0", default-features = false, features = [
+    "dbus",
+    "desktop-shell",
+    "native-file-dialog",
+    "wayland-csd-frame",
+    "wayland-csd-title",
+    "x11",
+] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0", default-features = false, features = ["web-browser"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
-sys-locale = { version = "0.3", features = ["js"] }
-wasm_thread = { git = "https://github.com/zed-industries/wasm_thread", rev = "0cf96c7708dfb97ccf3da50347e25edcf75d6937", features = ["es_modules"], optional = true }
-web-sys = { version = "0.3", features = [
-    "AddEventListenerOptions",
-    "Blob",
-    "console",
-    "DataTransfer",
-    "Document",
-    "DragEvent",
-    "Element",
-    "Event",
-    "EventTarget",
-    "File",
-    "FileList",
-    "HtmlElement",
-    "HtmlInputElement",
-    "Node",
-    "Storage",
-    "Window",
-] }
-
-[dev-dependencies]
-gpui = { git = "https://github.com/zed-industries/zed", default-features = false, features = ["bench-support"] }
-serde_yaml = "0.9"
+wasm_thread = { git = "https://github.com/zed-industries/wasm_thread", rev = "0cf96c7708dfb97ccf3da50347e25edcf75d6937", features = ["es_modules"] }

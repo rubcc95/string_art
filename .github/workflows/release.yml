@@ -76,12 +76,11 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: string_art_app_rune
           key: ${{ matrix.target }}-dist
           cache-on-failure: true
 
       - name: Build
-        run: cargo build --manifest-path string_art_app_rune/Cargo.toml --profile dist --locked --target ${{ matrix.target }}
+        run: cargo build -p string_art_app --profile dist --locked --target ${{ matrix.target }}
 
       - name: Package
         shell: bash
@@ -90,12 +89,12 @@ jobs:
           NAME: string_art-${{ matrix.platform }}-${{ matrix.arch }}
         run: |
           set -euo pipefail
-          out="string_art_app_rune/target/${TARGET}/dist"
+          out="target/${TARGET}/dist"
           mkdir -p dist
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp "$out/string_art_app_rune.exe" "dist/${NAME}.exe"
+            cp "$out/string_art_app.exe" "dist/${NAME}.exe"
           else
-            tar -C "$out" -czf "dist/${NAME}.tar.gz" string_art_app_rune
+            tar -C "$out" -czf "dist/${NAME}.tar.gz" string_art_app
           fi
 
       - uses: actions/upload-artifact@v4
@@ -137,7 +136,6 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: string_art_app_rune
           key: ${{ matrix.target }}-dist
           cache-on-failure: true
 
@@ -145,7 +143,7 @@ jobs:
       - name: Read the rune revision
         id: rune
         run: |
-          rev=$(grep -m1 -oP 'anomalyco/rune", rev = "\K[0-9a-f]+' string_art_app_rune/Cargo.toml)
+          rev=$(grep -m1 -oP 'anomalyco/rune", rev = "\K[0-9a-f]+' string_art_app/Cargo.toml)
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
 
       - name: Cache the rune CLI
@@ -190,9 +188,9 @@ jobs:
         run: |
           set -euo pipefail
           # The CLI has no `--locked`: check the lockfile first.
-          cargo fetch --locked --manifest-path string_art_app_rune/Cargo.toml
+          cargo fetch --locked
           rune android build --release --minify \
-            --manifest-path string_art_app_rune/android/Cargo.toml \
+            --manifest-path string_art_app/android/Cargo.toml \
             --package string_art_android \
             --abi "$ABI" \
             --out-dir "$RUNNER_TEMP/apk"

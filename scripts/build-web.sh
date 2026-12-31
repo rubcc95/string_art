@@ -71,12 +71,12 @@ optimize_and_package() {
 }
 
 build_rune() {
-    echo "==> Building string_art_app_rune (wasm, profile=${PROFILE}, jobs=${JOBS})"
-    (cd "$ROOT/string_art_app_rune" && cargo "+$TOOLCHAIN" web --profile "$PROFILE" -j "$JOBS")
+    echo "==> Building string_art_app (wasm, profile=${PROFILE}, jobs=${JOBS})"
+    (cd "$ROOT/string_art_app" && cargo "+$TOOLCHAIN" web --profile "$PROFILE" -j "$JOBS")
     optimize_and_package \
-        "string_art_app_rune" \
-        "$ROOT/string_art_app_rune/target/wasm32-unknown-unknown/${OUT_PROFILE}/string_art_app_rune.wasm" \
-        "$ROOT/string_art_app_rune/web" \
+        "string_art_app" \
+        "$ROOT/target/wasm32-unknown-unknown/${OUT_PROFILE}/string_art_app.wasm" \
+        "$ROOT/string_art_app/web" \
         "$ROOT/bin/web_rune"
 }
 

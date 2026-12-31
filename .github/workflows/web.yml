@@ -43,14 +43,13 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: string_art_app_rune
           key: wasm-dist
           cache-on-failure: true
 
       - name: Read wasm-bindgen version
         id: wasm_bindgen
         run: |
-          VERSION=$(awk '/^name = "wasm-bindgen"$/ { getline; sub(/^version = "/, ""); sub(/"$/, ""); print; exit }' string_art_app_rune/Cargo.lock)
+          VERSION=$(awk '/^name = "wasm-bindgen"$/ { getline; sub(/^version = "/, ""); sub(/"$/, ""); print; exit }' Cargo.lock)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       # Prebuilt binaries instead of compiling from source on every run.
@@ -59,7 +58,7 @@ jobs:
           tool: wasm-bindgen@${{ steps.wasm_bindgen.outputs.version }},wasm-opt
 
       - name: Build wasm
-        working-directory: string_art_app_rune
+        working-directory: string_art_app
         run: cargo web --profile dist --locked
 
       - name: Package and optimize site
@@ -71,10 +70,10 @@ jobs:
             --target web \
             --no-typescript \
             --out-dir site \
-            --out-name string_art_app_rune \
-            string_art_app_rune/target/wasm32-unknown-unknown/dist/string_art_app_rune.wasm
+            --out-name string_art_app \
+            target/wasm32-unknown-unknown/dist/string_art_app.wasm
 
-          wasm=site/string_art_app_rune_bg.wasm
+          wasm=site/string_art_app_bg.wasm
           wasm-opt -O3 \
             --enable-threads --enable-simd --enable-bulk-memory \
             --enable-mutable-globals --enable-sign-ext \
@@ -82,13 +81,13 @@ jobs:
             --strip-debug --strip-producers \
             "$wasm" -o "$wasm"
 
-          cp string_art_app_rune/web/index.html site/index.html
+          cp string_art_app/web/index.html site/index.html
           size=$(stat -c %s "$wasm")
           sed -i -E "s/(name=\"wasm-bytes\" content=\")[0-9]+(\")/\1${size}\2/" site/index.html
 
           # Downloadable bundle: serve.py sends the COOP/COEP headers itself.
           cp -r site site-local
-          cp string_art_app_rune/web/serve.py site-local/
+          cp string_art_app/web/serve.py site-local/
 
           # GitHub Pages cannot set headers: a service worker adds them.
           cp .github/web/coi-serviceworker.js site/
