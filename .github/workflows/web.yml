@@ -1,5 +1,6 @@
-# Web build (wasm) of the rune app with the `dist` profile: always uploads a
-# downloadable SPA (with serve.py), and publishes it to GitHub Pages on request.
+# Web build (wasm) of the rune app with the `dist` profile: always adds a
+# downloadable SPA (with serve.py) to a GitHub release, and publishes it to
+# GitHub Pages on request.
 name: Deploy web
 
 on:
@@ -9,6 +10,10 @@ on:
         description: "Publish to GitHub Pages"
         type: boolean
         default: false
+      tag:
+        description: "GitHub release tag (empty = dev-<version>)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -30,6 +35,8 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -96,12 +103,14 @@ jobs:
 
           echo "### Web build: ${size} bytes of wasm" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: string_art-web
-          path: site-local
-          if-no-files-found: error
-          retention-days: 14
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          (cd site-local && zip -qr ../string_art-web.zip .)
+          bash scripts/publish-release.sh string_art-web.zip
 
       - name: Upload Pages artifact
         if: inputs.deploy

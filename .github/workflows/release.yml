@@ -1,5 +1,6 @@
 # Desktop and Android builds of the rune app, always optimized like the `dist`
-# profile. Artifacts are uploaded to the run, and to a release when `tag` is set.
+# profile, published to a GitHub release. The artifacts only carry the files
+# from one job to the next, and are deleted at the end.
 name: Release build
 
 on:
@@ -11,7 +12,7 @@ on:
         options: [all, linux, windows, macos, android]
         default: all
       tag:
-        description: "GitHub release tag (empty = only workflow artifacts)"
+        description: "GitHub release tag (empty = dev-<version>)"
         required: false
         default: ""
 
@@ -102,7 +103,7 @@ jobs:
           name: string_art-${{ matrix.platform }}-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   android:
     name: android ${{ matrix.abi }}
@@ -202,17 +203,21 @@ jobs:
           name: string_art-android-${{ matrix.abi }}
           path: dist/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   release:
     name: Publish GitHub release
     # A skipped job (another platform) must not skip the release.
-    if: inputs.tag != '' && !cancelled() && !failure()
+    if: ${{ !cancelled() && !failure() }}
     needs: [desktop, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # To delete the artifacts.
+      actions: write
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -224,12 +229,14 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           ls -l dist
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$TAG" dist/* \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
-              --title "$TAG" \
-              --generate-notes
-          fi
+          bash scripts/publish-release.sh dist/*
+
+      - name: Delete the artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id' |
+            while read -r id; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+            done
