@@ -75,6 +75,9 @@
   `PoolExec`. `string_art_threads` is still available as a crate of its own.
 
 ### Performance
+- `string_art_pool` splits every search into four batches per worker instead of
+  one, so nobody waits for the slowest. At 1024x1024 a step takes about 30-40%
+  less time in native builds and 10-30% less in wasm.
 - `Rect::for_each_pixel_index_in_segment` advances the index of the pixel
   directly for segments inside the rectangle, instead of multiplying on every
   pixel. The search with `Clip` takes about 25% less time.

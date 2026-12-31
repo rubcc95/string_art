@@ -8,7 +8,8 @@
 //! * **Batches (`PoolExec::execute`)**: a single persistent [`BatchSlot`]
 //!   with cache-padded atomics (`crossbeam_utils::CachePadded`). No locks and
 //!   no queue pushes; the only allocation per call holds the partial results.
-//!   The positions are split into one batch per worker. The caller runs batch `0`
+//!   The positions are split into [`BATCHES_PER_WORKER`] batches per worker, so
+//!   whoever finishes early takes another one. The caller runs batch `0`
 //!   directly and dynamically steals any remaining batches if helpers are busy
 //!   or lost to a panic on wasm.
 //! * **Idle hook ([`IdleWork`])**: monomorphized into `worker_loop` via
@@ -40,6 +41,12 @@ use string_art_executor::{Executor, Work, block};
 use std::thread;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 use wasm_thread as thread;
+
+/// Batches of an `execute` call per worker. The batches do not take the same
+/// time (some segments are longer), so with only one each everybody waits for
+/// the slowest. With more than four, claiming them costs more than it saves in
+/// small images.
+const BATCHES_PER_WORKER: usize = 4;
 
 /// Yield rounds a worker performs before going to sleep.
 #[cfg(not(target_family = "wasm"))]
@@ -141,7 +148,7 @@ struct BatchSlot {
     panicked: AtomicBool,
     /// Held while an `execute` call owns this slot.
     gate: AtomicBool,
-    /// Total number of batches in a call (`== workers`).
+    /// Total number of batches in a call.
     total: usize,
     /// Monomorphized trampoline restoring the [`Call`].
     run: UnsafeCell<Option<BatchFn>>,
@@ -191,8 +198,14 @@ impl Shared {
             .map(|_| CachePadded::new(AtomicU64::new(0)))
             .collect();
         let threads = (0..workers).map(|_| OnceLock::new()).collect();
+        // A single worker runs everything inline.
+        let batches = if workers == 1 {
+            1
+        } else {
+            workers * BATCHES_PER_WORKER
+        };
         Self {
-            batch: BatchSlot::new(workers),
+            batch: BatchSlot::new(batches),
             sleeping,
             threads,
         }
