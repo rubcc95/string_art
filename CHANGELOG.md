@@ -55,6 +55,10 @@
 - One ring takes the same path as several. The lengths of the segments are
   measured on a sample of them: with several rings a few threads may change of
   color or of ring.
+- The depth that splits the board in rings is solved on a grid of a fixed size
+  and interpolated. The solver took seconds at 1024² and never settled at 2048²;
+  now it takes about the same at any resolution. A few pixels next to the edges
+  between rings change of ring.
 - `Plan::coverage` is gone.
 
 ### Added (monochrome)
