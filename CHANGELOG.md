@@ -13,6 +13,20 @@
 - The gpui application. `string_art_app` is now the rune one, which was
   `string_art_app_rune`, and belongs to the workspace.
 
+### Added (preparation of the board)
+- `Ellipse::new_with_exec` and `Multicolor::new_with_exec` split the lines
+  between nails and the weights of the colors among the threads of an executor,
+  and can be cancelled. The result is the same. `weight_maps_with_exec` does it
+  for the weights alone.
+- `executor::for_each_part`, `Tasks` and `TaskExecutor`: independent tasks on any
+  executor.
+- While it prepares the board, the application says what it is doing and for how
+  long, and lets the user cancel.
+
+### Changed (preparation of the board)
+- `Multicolor::new` asks for `Sync` images and weightings.
+- `dither::Error` has a new variant, `Cancelled`.
+
 ### Added (factors of the rings)
 - `Multicolor::set_ring_factors` and `with_ring_factors`: how much of its energy
   each ring shows to each color before it opens. 0, the default, hides it, as

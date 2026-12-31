@@ -5,14 +5,20 @@
 //! dithering ([`Dithered`]), a continuous closeness to every color ([`Soft`]),
 //! or a blend of two ([`Mix`]).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use string_art_color::{Color, Image};
 use string_art_core::Frac;
+use string_art_core::executor::{TaskExecutor, for_each_part};
 
 use crate::dither::Ditherer;
 use crate::space::{Coords, Selection, srgb_of, srgb_to_linear};
 
 /// Most colors a palette can hold (the dithering stores indices as `u8`).
 const MAX_COLORS: usize = 256;
+
+/// Pixels of each task of [`weight_maps_with_exec`].
+const PIXELS_PER_TASK: usize = 1 << 14;
 
 /// What is known about a pixel when the maps are formed. Nothing is read until
 /// it is asked for, so a strategy only pays for what it uses.
@@ -208,22 +214,77 @@ where
     let area = image.buffer().len();
     let colors: Vec<Coords> = palette.iter().map(srgb_of).collect();
     let prepared = weighting.prepare(&colors);
-    let mut maps: Vec<Vec<Frac>> = (0..palette.len())
-        .map(|_| Vec::with_capacity(area))
+    let mut maps = vec![vec![Frac::ZERO; area]; palette.len()];
+    let mut out: Vec<&mut [Frac]> = maps.iter_mut().map(Vec::as_mut_slice).collect();
+    fill(image, ditherer, weighting, &prepared, 0, &mut out);
+    maps
+}
+
+/// Same as [`weight_maps`], on `exec`. `None` if `cancel` was raised. The maps
+/// are the same.
+///
+/// If `exec` stops working after a panic, the maps are incomplete and must be
+/// discarded.
+pub fn weight_maps_with_exec<I, C, W>(
+    exec: &impl TaskExecutor,
+    cancel: &AtomicBool,
+    image: &Image<I>,
+    palette: &[C],
+    ditherer: &Ditherer,
+    weighting: &W,
+) -> Option<Vec<Vec<Frac>>>
+where
+    I: Color + Sync,
+    C: Color,
+    W: Weighting<Prepared: Sync> + Sync,
+{
+    assert!(palette.len() <= MAX_COLORS, "at most {MAX_COLORS} colors");
+    let area = image.buffer().len();
+    let colors: Vec<Coords> = palette.iter().map(srgb_of).collect();
+    let prepared = weighting.prepare(&colors);
+    let mut maps = vec![vec![Frac::ZERO; area]; palette.len()];
+
+    // The same pixels of every map go together.
+    let mut parts: Vec<Vec<&mut [Frac]>> = (0..area.div_ceil(PIXELS_PER_TASK))
+        .map(|_| Vec::with_capacity(palette.len()))
         .collect();
-    let mut buffer = vec![Frac::ZERO; palette.len()];
-    for index in 0..area {
+    for map in &mut maps {
+        for (part, piece) in parts.iter_mut().zip(map.chunks_mut(PIXELS_PER_TASK)) {
+            part.push(piece);
+        }
+    }
+    for_each_part(exec, parts.into_iter().enumerate(), |(task, mut out)| {
+        if !cancel.load(Ordering::Relaxed) {
+            let first = task * PIXELS_PER_TASK;
+            fill(image, ditherer, weighting, &prepared, first, &mut out);
+        }
+    });
+    (!cancel.load(Ordering::Relaxed)).then_some(maps)
+}
+
+/// Writes in `out`, a piece of every map, the weights of the pixels from
+/// `first` on.
+fn fill<I: Color, W: Weighting>(
+    image: &Image<I>,
+    ditherer: &Ditherer,
+    weighting: &W,
+    prepared: &W::Prepared,
+    first: usize,
+    out: &mut [&mut [Frac]],
+) {
+    let len = out.first().map_or(0, |piece| piece.len());
+    let mut buffer = vec![Frac::ZERO; out.len()];
+    for offset in 0..len {
         let pixel = Pixel {
             image,
             ditherer,
-            index,
+            index: first + offset,
         };
-        weighting.weights(&prepared, pixel, &mut buffer);
-        for (map, &weight) in maps.iter_mut().zip(&buffer) {
-            map.push(weight);
+        weighting.weights(prepared, pixel, &mut buffer);
+        for (piece, &weight) in out.iter_mut().zip(&buffer) {
+            piece[offset] = weight;
         }
     }
-    maps
 }
 
 #[cfg(test)]
@@ -378,5 +439,29 @@ mod tests {
         for sum in sums(&half) {
             assert!((sum - 1.).abs() < 1e-5, "{sum}");
         }
+    }
+
+    #[test]
+    fn an_executor_forms_the_same_maps() {
+        let side = 300;
+        let pixels = (0..side * side)
+            .map(|i| {
+                (
+                    (i % 251) as f32 / 250.,
+                    (i % 83) as f32 / 82.,
+                    (i % 7) as f32 / 6.,
+                )
+            })
+            .collect();
+        let image = Image(unsafe { Grid::from_raw(pixels, Rect::new(side, side)) });
+        let ditherer = ditherer(&image);
+        let blend = Mix::new(Soft::lab(0.1), Dithered, Frac::from_num(0.5));
+        let exec = string_art_rayon::RayonExec::new(4);
+        let maps = |cancel| {
+            let cancel = AtomicBool::new(cancel);
+            weight_maps_with_exec(&exec, &cancel, &image, &PALETTE, &ditherer, &blend)
+        };
+        assert!(maps(false).unwrap() == weight_maps(&image, &PALETTE, &ditherer, &blend));
+        assert!(maps(true).is_none());
     }
 }

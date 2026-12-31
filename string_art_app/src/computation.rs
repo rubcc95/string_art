@@ -2,7 +2,7 @@
 
 use rune::{El, SurfaceFit, Tx, col, el, row};
 use rune_kit::shell::{TabItem, TabOrientation};
-use rune_kit::{Button, ControlSize, IconButton, IconButtonVariant, Kit, TabStrip, glyphs};
+use rune_kit::{Button, ControlSize, IconButton, IconButtonVariant, Kit, Loader, TabStrip, glyphs};
 use string_art_session::workspace::ComputationState;
 
 use crate::app::{ImageView, State};
@@ -85,10 +85,12 @@ pub fn screen(image: usize, index: usize, view: &ImageView, k: &Kit) -> El {
     let Some(preview) = preview else {
         // Its state is all there is to say until the first lines arrive.
         let message = match tab.state() {
-            ComputationState::PreparingBoard | ComputationState::Failed(_) => tab.status(),
+            ComputationState::PreparingBoard
+            | ComputationState::Stopped
+            | ComputationState::Failed(_) => tab.status(),
             _ => t!("workspace.empty"),
         };
-        return col()
+        let mut screen = col()
             .key("empty")
             .w_full()
             .grow(1.)
@@ -97,6 +99,21 @@ pub fn screen(image: usize, index: usize, view: &ImageView, k: &Kit) -> El {
             .padding(32.)
             .child(theme::title(tab.name(), k))
             .child(theme::hint(message, k).align(rune::Align::Center));
+        if *tab.state() == ComputationState::PreparingBoard {
+            let cancel = Button::new(t!("computation.cancel"))
+                .control_size(ControlSize::Large)
+                .on_press(move |s: &mut State, _: &mut Tx| {
+                    if let Some(view) = s.images.get_mut(image) {
+                        view.workspace.stop(index);
+                    }
+                })
+                .build(k)
+                .key("cancel-preparation");
+            screen = screen
+                .child(Loader::new().essential(true).build(k))
+                .child(cancel);
+        }
+        return screen;
     };
 
     let failed = matches!(tab.state(), ComputationState::Failed(_));

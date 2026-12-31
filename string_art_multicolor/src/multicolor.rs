@@ -1,8 +1,10 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use string_art_color::{Color, Image};
 use string_art_core::geometry::Rect;
-use string_art_core::{ActiveLayer, Board, Frac, Plane, Scalar, Schedule};
+use string_art_core::{ActiveLayer, Board, Frac, Plane, Scalar, Schedule, TaskExecutor};
+use string_art_serial::SerialExec;
 
 use crate::background::lay_over;
 use crate::dither::{self, Rings as DitherRings};
@@ -10,7 +12,7 @@ use crate::interleave::Interleave;
 use crate::rings::{self, ColorInput, OUTSIDE};
 use crate::space::Selection;
 use crate::thread::Thread;
-use crate::weighting::{Weighting, weight_maps};
+use crate::weighting::{Weighting, weight_maps_with_exec};
 
 /// The energy plane of one color layer: a single buffer of real energies, and
 /// how much of them shows in each ring.
@@ -153,11 +155,53 @@ impl<C> Multicolor<C> {
         rings: u8,
     ) -> Result<Self, dither::Error>
     where
-        I: Color,
+        I: Color + Sync,
         C: Color,
         B: Board,
         S: Selection,
-        W: Weighting,
+        W: Weighting<Prepared: Sync> + Sync,
+    {
+        static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
+        Self::new_with_exec(
+            &SerialExec,
+            image,
+            board,
+            palette,
+            background,
+            select,
+            weighting,
+            rings,
+            &NEVER_CANCEL,
+        )
+    }
+
+    /// Same as [`Self::new`], forming the weights on `exec` and checking
+    /// `cancel` now and then: once it is raised, it ends with
+    /// [`dither::Error::Cancelled`]. The result is the same.
+    ///
+    /// If `exec` stops working after a panic, the result is incomplete and must
+    /// be discarded.
+    ///
+    /// # Panics
+    /// If `rings` is not in `1..=254`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_exec<I, B, S, W>(
+        exec: &impl TaskExecutor,
+        image: &Image<I>,
+        board: &B,
+        palette: Vec<Thread<C>>,
+        background: Option<C>,
+        select: S,
+        weighting: W,
+        rings: u8,
+        cancel: &AtomicBool,
+    ) -> Result<Self, dither::Error>
+    where
+        I: Color + Sync,
+        C: Color,
+        B: Board,
+        S: Selection,
+        W: Weighting<Prepared: Sync> + Sync,
     {
         assert!((1..OUTSIDE).contains(&rings), "rings in 1..=254");
         if palette.is_empty() {
@@ -178,15 +222,19 @@ impl<C> Multicolor<C> {
         }
 
         match background.as_ref().and_then(|b| lay_over(image, b)) {
-            Some(image) => {
-                Self::build(&image, board, palette, background, select, weighting, rings)
-            }
-            None => Self::build(image, board, palette, background, select, weighting, rings),
+            Some(image) => Self::build(
+                exec, &image, board, palette, background, select, weighting, rings, cancel,
+            ),
+            None => Self::build(
+                exec, image, board, palette, background, select, weighting, rings, cancel,
+            ),
         }
     }
 
     /// [`Self::new`] once the arguments are checked and `image` is opaque.
+    #[allow(clippy::too_many_arguments)]
     fn build<I, B, S, W>(
+        exec: &impl TaskExecutor,
         image: &Image<I>,
         board: &B,
         palette: Vec<Thread<C>>,
@@ -194,16 +242,23 @@ impl<C> Multicolor<C> {
         select: S,
         weighting: W,
         rings: u8,
+        cancel: &AtomicBool,
     ) -> Result<Self, dither::Error>
     where
-        I: Color,
+        I: Color + Sync,
         C: Color,
         B: Board,
         S: Selection,
-        W: Weighting,
+        W: Weighting<Prepared: Sync> + Sync,
     {
+        let check = || match cancel.load(Ordering::Relaxed) {
+            true => Err(dither::Error::Cancelled),
+            false => Ok(()),
+        };
         let rect = *image.rect();
+        check()?;
         let (ring_of, ring_pixels) = rings::layout(rect, rings, |p| board.contains(p));
+        check()?;
         let lengths = rings::chord_lengths(
             rect,
             &ring_of,
@@ -217,7 +272,7 @@ impl<C> Multicolor<C> {
             .iter()
             .chain(palette.iter().map(|t| &t.color))
             .collect();
-        let mut out = dither::dither_in(
+        let mut out = dither::dither_while(
             image,
             &colors,
             &select,
@@ -225,11 +280,13 @@ impl<C> Multicolor<C> {
                 ring_of: &ring_of,
                 count: rings,
             }),
-            |_, _| {},
+            |_, _| check().is_ok(),
         )?;
 
         let patches = patches(rect, &ring_of, out.ditherer.indices(), background.is_some());
-        let mut weights = weight_maps(image, &colors, &out.ditherer, &weighting);
+        let mut weights =
+            weight_maps_with_exec(exec, cancel, image, &colors, &out.ditherer, &weighting)
+                .ok_or(dither::Error::Cancelled)?;
         if background.is_some() {
             weights.remove(0);
             out.ring_counts.remove(0);
@@ -632,7 +689,7 @@ mod tests {
         prepare_over(&image(), palette, None, rings)
     }
 
-    fn prepare_over<I: Color, C: Color>(
+    fn prepare_over<I: Color + Sync, C: Color>(
         image: &Image<I>,
         palette: Vec<Thread<C>>,
         background: Option<C>,
@@ -951,5 +1008,22 @@ mod tests {
         // The faintest thread a byte can hold is still a thread.
         assert_eq!(error([255u8; 4], [255, 255, 255, 0], 1.), opacity);
         assert_eq!(error([255u8; 4], [255, 255, 255, 1], 1.), None);
+    }
+
+    #[test]
+    fn a_cancelled_preparation_says_so() {
+        let cancel = AtomicBool::new(true);
+        let result = Multicolor::new_with_exec(
+            &SerialExec,
+            &image(),
+            &TestBoard::circle(),
+            black_white(),
+            None,
+            OkLab,
+            Dithered,
+            4,
+            &cancel,
+        );
+        assert_eq!(result.err(), Some(dither::Error::Cancelled));
     }
 }

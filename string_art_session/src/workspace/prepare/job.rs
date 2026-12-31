@@ -15,6 +15,7 @@ use crate::settings::Settings;
 
 use super::build::{PreparedComputation, build_computation};
 use super::crop::{ImageKey, PreparedImage, prepare_image};
+use super::progress::{Progress, Stage};
 
 pub enum PrepareSource {
     /// Crop and rescale the source image.
@@ -63,11 +64,13 @@ pub(super) fn out_of_memory(bytes: usize) -> PrepareError {
 
 /// The synchronous part of one job: the prepared image (reused or built) and
 /// the computation on top of it.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_job(
     source: PrepareSource,
     settings: Settings,
     exec: PoolExec,
     cancel: &AtomicBool,
+    progress: &Progress,
     _image_rev: u64,
     _settings_rev: u64,
 ) -> (
@@ -76,13 +79,16 @@ pub(super) fn run_job(
 ) {
     let image = match source {
         PrepareSource::Cached(image) => image,
-        PrepareSource::Image { rgba, key } => match prepare_image(&rgba, key) {
-            Ok(image) => Arc::new(image),
-            Err(error) => {
-                prep_log!("image failed: image_rev={_image_rev} settings_rev={_settings_rev}");
-                return (None, Err(error));
+        PrepareSource::Image { rgba, key } => {
+            progress.enter(Stage::Image);
+            match prepare_image(&rgba, key) {
+                Ok(image) => Arc::new(image),
+                Err(error) => {
+                    prep_log!("image failed: image_rev={_image_rev} settings_rev={_settings_rev}");
+                    return (None, Err(error));
+                }
             }
-        },
+        }
     };
 
     if cancel.load(Ordering::Relaxed) {
@@ -103,7 +109,7 @@ pub(super) fn run_job(
         image.width,
         image.height
     );
-    let computation = build_computation(&image, settings, exec, cancel);
+    let computation = build_computation(&image, settings, exec, cancel, progress);
     (Some(image), computation)
 }
 

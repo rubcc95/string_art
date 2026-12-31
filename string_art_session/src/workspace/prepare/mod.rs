@@ -52,13 +52,16 @@ pub mod build;
 pub mod crop;
 mod job;
 mod multi;
+pub mod progress;
 
 pub use build::PreparedComputation;
 pub use crop::{Content, ImageKey, Pixels, prepare_image};
 pub use job::Prepared;
+pub use progress::Stage;
 
 use crop::PreparedImage;
 use job::{PrepareError, PrepareJob, PrepareSource, internal_error, run_job};
+use progress::Progress;
 
 /// What the workspace should do with a finished job.
 pub enum Applied {
@@ -100,6 +103,7 @@ struct RunningJob {
     /// Raised from the panic hook if the job's thread dies (only possible
     /// with `panic = "abort"`): it will never report back.
     crashed: Arc<AtomicBool>,
+    progress: Arc<Progress>,
 }
 
 impl Preparation {
@@ -140,6 +144,24 @@ impl Preparation {
         self.running.is_some() || self.waiting.is_some()
     }
 
+    /// What the last request is waiting for.
+    pub fn stage(&self) -> Stage {
+        match &self.running {
+            // The job in progress is an old one, about to end.
+            Some(_) if self.waiting.is_some() => Stage::Waiting,
+            Some(running) => running.progress.stage(),
+            None => Stage::Waiting,
+        }
+    }
+
+    /// Gives up the last request. The next one starts from scratch, except for
+    /// the image if it was ready.
+    pub fn cancel(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.waiting = None;
+        self.pending = false;
+    }
+
     fn take_finished(&mut self) -> Option<Prepared> {
         let running = self.running.as_ref()?;
         let prepared = match self.results.try_recv() {
@@ -170,12 +192,14 @@ impl Preparation {
             cancel,
         } = job;
         let crashed = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Progress::default());
         self.running = Some(RunningJob {
             key,
             image_rev,
             settings_rev,
             settings,
             crashed: crashed.clone(),
+            progress: progress.clone(),
         });
         let (sender, exec) = (self.sender.clone(), self.pool.executor());
         self.pool.spawn(move || {
@@ -188,7 +212,15 @@ impl Preparation {
                 }
             };
             let (image, computation) = guard::guarded(on_panic, || {
-                run_job(source, settings, exec, &cancel, image_rev, settings_rev)
+                run_job(
+                    source,
+                    settings,
+                    exec,
+                    &cancel,
+                    &progress,
+                    image_rev,
+                    settings_rev,
+                )
             })
             .unwrap_or_else(|guard::Panicked| (None, Err(internal_error())));
             let _ = sender.send(Prepared {

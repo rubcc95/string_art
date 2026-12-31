@@ -22,3 +22,4 @@ thiserror = { workspace = true }
 [dev-dependencies]
 string_art_nail_circular = { workspace = true }
 string_art_nail_point = { workspace = true }
+string_art_rayon = { path = "../string_art_rayon" }

@@ -17,9 +17,11 @@ publish.workspace = true
 string_art_core = { workspace = true }
 string_art_color = { workspace = true }
 string_art_grid = { workspace = true }
+string_art_serial = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 string_art_color = { workspace = true, features = ["image"] }
 string_art_geometry = { workspace = true }
+string_art_rayon = { path = "../string_art_rayon" }
 image = { workspace = true, features = ["png"] }

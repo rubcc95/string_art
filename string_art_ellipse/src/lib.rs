@@ -5,13 +5,18 @@ use std::f32::consts::PI;
 use std::fmt::{Display, Formatter};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use string_art_core::board::{Board, Candidate, SegmentId};
+use string_art_core::executor::{TaskExecutor, for_each_part};
 use string_art_core::geometry::{self, Rect, Segment};
 use string_art_nails::{Anchor, Link, NailShape};
 
 /// How often the cancellation flag is checked while the segments are built.
 const CANCEL_CHECK_INTERVAL: usize = 1024;
+
+/// Pairs of nails of each task of [`Ellipse::new_with_exec`].
+const PAIRS_PER_TASK: usize = 1 << 14;
 
 #[derive(Debug, Clone)]
 pub struct Ellipse<N: NailShape> {
@@ -55,6 +60,117 @@ impl<N: NailShape> Ellipse<N> {
         min_nail_distance: usize,
         cancel: &AtomicBool,
     ) -> Result<Self, Error<N::Error>> {
+        let nails = Self::place_nails(rect, &shape, nail_count, min_nail_distance)?;
+        // Exact number of segments the iterator below will produce. Reserving
+        // once avoids repeated reallocations of a potentially huge vector.
+        let capacity = Self::segment_count(nail_count, min_nail_distance);
+        let mut segments = Vec::new();
+        try_reserve(&mut segments, capacity)?;
+        for (created, ends) in Self::get_anchors(nail_count, min_nail_distance).enumerate() {
+            if created % CANCEL_CHECK_INTERVAL == 0 && cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            segments.push(Self::segment_between(&shape, &nails, ends)?);
+        }
+        Ok(Self::assemble(
+            rect,
+            shape,
+            nail_count,
+            min_nail_distance,
+            nails,
+            segments,
+        ))
+    }
+
+    /// Same as [`Self::new_with_cancel`], building the segments on `exec`. The
+    /// board is the same.
+    ///
+    /// If `exec` stops working after a panic, the board is incomplete and must
+    /// be discarded.
+    pub fn new_with_exec(
+        exec: &impl TaskExecutor,
+        rect: Rect<f32>,
+        shape: N,
+        nail_count: usize,
+        min_nail_distance: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Self, Error<N::Error>>
+    where
+        N: Sync,
+        N::Nail: Sync,
+        N::Error: Send,
+    {
+        let nails = Self::place_nails(rect, &shape, nail_count, min_nail_distance)?;
+        let capacity = Self::segment_count(nail_count, min_nail_distance);
+        let mut segments = Vec::new();
+        try_reserve(&mut segments, capacity)?;
+        let origin = geometry::Point { x: 0., y: 0. };
+        segments.resize(capacity, Segment::new(origin, origin));
+
+        // Pairs whose bigger nail comes before each one.
+        let mut before = Vec::with_capacity(nail_count + 1);
+        before.push(0);
+        for big in 0..nail_count {
+            before.push(before[big] + Self::partners(nail_count, min_nail_distance, big).len());
+        }
+
+        // The error of the first segment that fails, as if built in order.
+        let failed: Mutex<Option<(usize, N::Error)>> = Mutex::new(None);
+        let parts = segments.chunks_mut((PAIRS_PER_TASK * Self::SQ_LINKS).max(1));
+        for_each_part(exec, parts.enumerate(), |(task, part)| {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let first = task * PAIRS_PER_TASK;
+            let big = before.partition_point(|&pairs| pairs <= first) - 1;
+            let pairs = (big..nail_count)
+                .flat_map(|big| {
+                    Self::partners(nail_count, min_nail_distance, big)
+                        .map(move |small| (big, small))
+                })
+                .skip(first - before[big]);
+            let ends = pairs.flat_map(|(big, small)| Self::links_between(big, small));
+            for (offset, (slot, (big, small))) in part.iter_mut().zip(ends).enumerate() {
+                let (from, to) = (
+                    (&nails[small.nail], small.link),
+                    (&nails[big.nail], big.link),
+                );
+                match shape.segment(from, to) {
+                    Ok(segment) => *slot = segment,
+                    Err(error) => {
+                        let id = first * Self::SQ_LINKS + offset;
+                        let mut failed = failed.lock().unwrap_or_else(PoisonError::into_inner);
+                        if failed.as_ref().is_none_or(|&(other, _)| id < other) {
+                            *failed = Some((id, error));
+                        }
+                        return;
+                    }
+                }
+            }
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        if let Some((_, error)) = failed.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            return Err(Error::Nail(error));
+        }
+        Ok(Self::assemble(
+            rect,
+            shape,
+            nail_count,
+            min_nail_distance,
+            nails,
+            segments,
+        ))
+    }
+
+    /// Checks the parameters and places the nails.
+    fn place_nails(
+        rect: Rect<f32>,
+        shape: &N,
+        nail_count: usize,
+        min_nail_distance: usize,
+    ) -> Result<Vec<N::Nail>, Error<N::Error>> {
         // The bound is not optional: `reach` is `nail_count - 2 * min - 1`
         // and `index_of` solves for `nail_count - (min + 1)`. With `min` too
         // large that overflows (in release, wrapping the segment index).
@@ -79,26 +195,31 @@ impl<N: NailShape> Ellipse<N> {
             )
         }));
 
-        // Exact number of segments the iterator below will produce. Reserving
-        // once avoids repeated reallocations of a potentially huge vector.
-        let capacity = Self::segment_count(nail_count, min_nail_distance);
-        let mut segments = Vec::new();
-        try_reserve(&mut segments, capacity)?;
-        for (created, (big, small)) in Self::get_anchors(nail_count, min_nail_distance).enumerate()
-        {
-            if created % CANCEL_CHECK_INTERVAL == 0 && cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            let segment = shape
-                .segment(
-                    (&nails[small.nail], small.link),
-                    (&nails[big.nail], big.link),
-                )
-                .map_err(Error::Nail)?;
-            segments.push(segment);
-        }
+        Ok(nails)
+    }
 
-        Ok(Self {
+    fn segment_between(
+        shape: &N,
+        nails: &[N::Nail],
+        (big, small): (Anchor, Anchor),
+    ) -> Result<Segment<f32>, Error<N::Error>> {
+        shape
+            .segment(
+                (&nails[small.nail], small.link),
+                (&nails[big.nail], big.link),
+            )
+            .map_err(Error::Nail)
+    }
+
+    fn assemble(
+        rect: Rect<f32>,
+        shape: N,
+        nail_count: usize,
+        min_nail_distance: usize,
+        nails: Vec<N::Nail>,
+        segments: Vec<Segment<f32>>,
+    ) -> Self {
+        Self {
             segments,
             rect,
             shape,
@@ -106,7 +227,7 @@ impl<N: NailShape> Ellipse<N> {
             nail_count,
             reach: nail_count - 2 * min_nail_distance - 1,
             nails,
-        })
+        }
     }
 
     /// Whether `point` is inside the ellipse inscribed in the rectangle.
@@ -155,12 +276,7 @@ impl<N: NailShape> Ellipse<N> {
     /// segments.
     fn pair_count(nail_count: usize, min_nail_distance: usize) -> usize {
         (0..nail_count)
-            .map(|big| {
-                let dt_to_end = nail_count - big - 1;
-                let start = min_nail_distance.saturating_sub(dt_to_end);
-                let end = big.saturating_sub(min_nail_distance);
-                end.saturating_sub(start)
-            })
+            .map(|big| Self::partners(nail_count, min_nail_distance, big).len())
             .fold(0usize, usize::saturating_add)
     }
 
@@ -170,25 +286,22 @@ impl<N: NailShape> Ellipse<N> {
         min_nail_distance: usize,
     ) -> impl Iterator<Item = (Anchor, Anchor)> {
         (0..nail_count).flat_map(move |big| {
-            let dt_to_end = nail_count - big - 1;
-            let range =
-                min_nail_distance.saturating_sub(dt_to_end)..big.saturating_sub(min_nail_distance);
-            range.flat_map(move |small| {
-                N::links().flat_map(move |b_link| {
-                    N::links().map(move |s_link| {
-                        (
-                            Anchor {
-                                nail: big,
-                                link: b_link,
-                            },
-                            Anchor {
-                                nail: small,
-                                link: s_link,
-                            },
-                        )
-                    })
-                })
-            })
+            Self::partners(nail_count, min_nail_distance, big)
+                .flat_map(move |small| Self::links_between(big, small))
+        })
+    }
+
+    /// The nails before `big` it has segments with.
+    fn partners(nail_count: usize, min_nail_distance: usize, big: usize) -> Range<usize> {
+        let dt_to_end = nail_count - big - 1;
+        min_nail_distance.saturating_sub(dt_to_end)..big.saturating_sub(min_nail_distance)
+    }
+
+    /// The two ends of every segment between two nails.
+    fn links_between(big: usize, small: usize) -> impl Iterator<Item = (Anchor, Anchor)> {
+        let anchor = |nail| move |link| Anchor { nail, link };
+        N::links().flat_map(move |b_link| {
+            N::links().map(move |s_link| (anchor(big)(b_link), anchor(small)(s_link)))
         })
     }
 
@@ -395,5 +508,75 @@ mod test {
         let cancel = AtomicBool::new(true);
         let result = Ellipse::new_with_cancel(Rect::new(100.0, 100.0), Point, 512, 10, &cancel);
         assert!(matches!(result, Err(Error::Cancelled)));
+    }
+
+    /// A nail a thread can leave by three places.
+    struct Triangular;
+
+    impl NailShape for Triangular {
+        type Nail = geometry::Point<f32>;
+        type Error = std::convert::Infallible;
+        const LINKS: u8 = 3;
+
+        fn nail(&self, center: geometry::Point<f32>, _: f32) -> Self::Nail {
+            center
+        }
+
+        fn segment(
+            &self,
+            (from, a): (&Self::Nail, Link),
+            (to, b): (&Self::Nail, Link),
+        ) -> Result<Segment<f32>, Self::Error> {
+            let at = |p: &Self::Nail, link: Link| geometry::Point {
+                x: p.x + f32::from(link.0),
+                y: p.y,
+            };
+            Ok(Segment::new(at(from, a), at(to, b)))
+        }
+
+        fn reversed(&self, link: Link) -> Link {
+            link
+        }
+    }
+
+    fn assert_exec_agrees<N>(shape: impl Fn() -> N, nail_count: usize, min: usize)
+    where
+        N: NailShape<Nail: Sync, Error: Send> + Sync,
+    {
+        let exec = string_art_rayon::RayonExec::new(4);
+        let rect = Rect::new(80., 100.);
+        let ends = |board: &Ellipse<N>| -> Vec<[f32; 4]> {
+            let ends = |s: &Segment<f32>| [s.start.x, s.start.y, s.end.x, s.end.y];
+            board.segments.iter().map(ends).collect()
+        };
+        let serial = Ellipse::new(rect, shape(), nail_count, min).unwrap();
+        let never = AtomicBool::new(false);
+        let parallel =
+            Ellipse::new_with_exec(&exec, rect, shape(), nail_count, min, &never).unwrap();
+        assert!(ends(&serial) == ends(&parallel), "{nail_count} {min}");
+    }
+
+    #[test]
+    fn an_executor_builds_the_same_board() {
+        for (count, min) in [(10, 1), (11, 5), (300, 40), (400, 1)] {
+            assert_exec_agrees(|| Point, count, min);
+            assert_exec_agrees(|| Circular(0.5), count, min);
+            assert_exec_agrees(|| Triangular, count, min);
+        }
+    }
+
+    #[test]
+    fn an_executor_reports_the_same_error_and_stops_when_cancelled() {
+        let exec = string_art_rayon::RayonExec::new(4);
+        let rect = Rect::new(10., 10.);
+        // Nails that overlap.
+        let build = |cancel| {
+            let cancel = AtomicBool::new(cancel);
+            Ellipse::new_with_exec(&exec, rect, Circular(3.), 400, 1, &cancel).map(|_| ())
+        };
+        let serial = Ellipse::new(rect, Circular(3.), 400, 1).map(|_| ());
+        let message = |result: Result<(), Error<_>>| result.unwrap_err().to_string();
+        assert_eq!(message(build(false)), message(serial));
+        assert!(matches!(build(true), Err(Error::Cancelled)));
     }
 }

@@ -1924,6 +1924,7 @@ dependencies = [
  "string_art_nail_circular",
  "string_art_nail_point",
  "string_art_nails",
+ "string_art_rayon",
  "thiserror",
 ]
 
@@ -1967,6 +1968,8 @@ dependencies = [
  "string_art_core",
  "string_art_geometry",
  "string_art_grid",
+ "string_art_rayon",
+ "string_art_serial",
  "thiserror",
 ]
 

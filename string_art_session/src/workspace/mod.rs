@@ -8,6 +8,7 @@ mod run;
 mod suggest;
 
 use rust_i18n::t;
+use web_time::Instant;
 
 use crate::i18n;
 use crate::import::ImportedImage;
@@ -27,7 +28,7 @@ pub use preview::PreviewImage;
 
 use preview::Preview;
 
-use prepare::{Applied, Content, ImageKey, Preparation, PreparedComputation};
+use prepare::{Applied, Content, ImageKey, Preparation, PreparedComputation, Stage};
 use run::{DriverStatus, Run};
 use suggest::Search;
 
@@ -54,6 +55,10 @@ pub struct ComputationTab {
     /// The settings the computation was started with.
     settings: Settings,
     state: ComputationState,
+    /// What the board is waiting for, and for how long, while it is prepared.
+    stage: Stage,
+    created: Instant,
+    waited: u64,
     /// The computation, once launched. It stays after the end: its ring holds
     /// the result.
     run: Option<Run>,
@@ -419,8 +424,16 @@ impl Workspace {
         }
     }
 
-    /// Stops a computation for good. What was drawn stays.
+    /// Stops a computation for good. What was drawn stays. One whose board is
+    /// still being prepared never starts, and the board is given up if no other
+    /// computation waits for it.
     pub fn stop(&mut self, computation: usize) {
+        if let Some(waiting) = self.pending_tabs.iter().position(|&i| i == computation) {
+            self.pending_tabs.remove(waiting);
+            if self.pending_tabs.is_empty() {
+                self.preparation.cancel();
+            }
+        }
         if let Some(tab) = self.computations.get_mut(computation) {
             tab.stop();
         }
@@ -449,6 +462,12 @@ impl Workspace {
             self.change(|settings| settings.multi.set_colors(&colors));
             changed = true;
         }
+        let stage = self.preparation.stage();
+        for &index in &self.pending_tabs {
+            if let Some(tab) = self.computations.get_mut(index) {
+                changed |= tab.wait(stage);
+            }
+        }
         for (index, tab) in self.computations.iter_mut().enumerate() {
             changed |= tab.poll(shown && self.active == Some(index));
         }
@@ -473,6 +492,9 @@ impl ComputationTab {
             number,
             settings,
             state: ComputationState::PreparingBoard,
+            stage: Stage::default(),
+            created: Instant::now(),
+            waited: 0,
             run: None,
             preview: None,
         }
@@ -489,7 +511,14 @@ impl ComputationTab {
     /// The state, as shown to the user.
     pub fn status(&self) -> String {
         match &self.state {
-            ComputationState::PreparingBoard => t!("workspace.preparing_board").to_string(),
+            ComputationState::PreparingBoard => {
+                let stage = self.stage.label();
+                if self.waited == 0 {
+                    return stage;
+                }
+                let seconds = i18n::format_display_number(self.waited as f64);
+                t!("workspace.preparing_time", stage = stage, seconds = seconds).to_string()
+            }
             ComputationState::Running => t!("computation.state.running").to_string(),
             ComputationState::Paused => t!("computation.state.paused").to_string(),
             ComputationState::Finished => t!("computation.state.finished").to_string(),
@@ -512,12 +541,26 @@ impl ComputationTab {
         .to_string()
     }
 
+    /// Whether it can be stopped: also while its board is prepared.
+    pub fn is_stoppable(&self) -> bool {
+        self.is_controllable() || self.state == ComputationState::PreparingBoard
+    }
+
     /// Whether it can be paused, resumed and stopped.
     pub fn is_controllable(&self) -> bool {
         matches!(
             self.state,
             ComputationState::Running | ComputationState::Paused
         )
+    }
+
+    /// Notes what its board is waiting for. Returns whether that changes what
+    /// is shown.
+    fn wait(&mut self, stage: Stage) -> bool {
+        let before = (self.stage, self.waited);
+        self.stage = stage;
+        self.waited = self.created.elapsed().as_secs();
+        before != (self.stage, self.waited)
     }
 
     /// Starts computing with the prepared board.
@@ -619,12 +662,13 @@ impl ComputationTab {
     }
 
     fn stop(&mut self) {
-        if let Some(run) = &self.run
-            && self.is_controllable()
-        {
-            run.stop();
-            self.state = ComputationState::Stopped;
+        if !self.is_stoppable() {
+            return;
         }
+        if let Some(run) = &self.run {
+            run.stop();
+        }
+        self.state = ComputationState::Stopped;
     }
 }
 
@@ -795,6 +839,42 @@ mod tests {
             workspace.computations()[1].state(),
             &ComputationState::Running
         );
+    }
+
+    #[test]
+    fn stopping_while_the_board_is_prepared_gives_it_up() {
+        let mut workspace = workspace(64, 64);
+        // Enough work not to end between two ticks.
+        workspace.set_mode(Mode::Multi);
+        workspace.set_field(SettingField::ResolutionWidth, 2048.);
+        workspace.start();
+        tick_until(&mut workspace, |w| {
+            w.computations()[0].stage == Stage::Colors
+        });
+        assert!(workspace.computations()[0].is_stoppable());
+        workspace.stop(0);
+        assert!(!workspace.computations()[0].is_stoppable());
+
+        // The next one does not get stuck behind the one given up.
+        workspace.set_field(SettingField::ResolutionWidth, 128.);
+        workspace.start();
+        tick_until(&mut workspace, |w| {
+            w.computations()[1].state() == &ComputationState::Finished
+        });
+        let state = workspace.computations()[0].state();
+        assert_eq!(state, &ComputationState::Stopped);
+    }
+
+    #[test]
+    fn the_same_board_can_be_started_again_after_giving_it_up() {
+        let mut workspace = workspace(64, 64);
+        workspace.start();
+        workspace.stop(0);
+        tick_until(&mut workspace, |w| !w.needs_tick());
+        workspace.start();
+        tick_until(&mut workspace, |w| {
+            w.computations()[1].state() == &ComputationState::Finished
+        });
     }
 
     #[test]

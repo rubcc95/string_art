@@ -275,6 +275,7 @@ mod tests {
     use super::super::ellipse::EllipseFrame;
     use super::super::prepare::build::{build_computation, decay_from};
     use super::super::prepare::crop::{Content, ImageKey, prepare_image};
+    use super::super::prepare::progress::Progress;
     use super::*;
     use crate::settings::{Mode, SelectionCriterion, SettingField, Settings, Tracing};
     use crate::units::LengthUnit;
@@ -300,9 +301,15 @@ mod tests {
         };
         let image = prepare_image(&image, key).ok().expect("no image");
         let cancel = AtomicBool::new(false);
-        build_computation(&image, settings, pool.executor(), &cancel)
-            .ok()
-            .expect("the build failed")
+        build_computation(
+            &image,
+            settings,
+            pool.executor(),
+            &cancel,
+            &Progress::default(),
+        )
+        .ok()
+        .expect("the build failed")
     }
 
     fn wait_until(mut done: impl FnMut() -> bool) {

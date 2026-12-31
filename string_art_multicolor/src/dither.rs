@@ -44,6 +44,9 @@ pub enum Error {
     /// Only for the threads of a [`Multicolor`](crate::Multicolor).
     #[error("the thickness of color {color} is not positive")]
     InvalidThickness { color: usize },
+    /// Only for [`Multicolor::new_with_exec`](crate::Multicolor::new_with_exec).
+    #[error("the preparation was cancelled")]
+    Cancelled,
 }
 
 /// What a dithering leaves behind.
@@ -140,6 +143,26 @@ where
     C: Color,
     S: Selection,
 {
+    dither_while(image, palette, select, rings, |row, rows| {
+        progress(row, rows);
+        true
+    })
+}
+
+/// [`dither_in`] that ends with [`Error::Cancelled`] as soon as `go_on(row,
+/// rows)`, called before each row, says no.
+pub(crate) fn dither_while<I, C, S>(
+    image: &Image<I>,
+    palette: &[C],
+    select: &S,
+    rings: Option<Rings<'_>>,
+    mut go_on: impl FnMut(usize, usize) -> bool,
+) -> Result<DitherOutput, Error>
+where
+    I: Color,
+    C: Color,
+    S: Selection,
+{
     if palette.is_empty() {
         return Err(Error::EmptyPalette);
     }
@@ -166,7 +189,9 @@ where
     let mut ring_counts = vec![vec![0u64; ring_count]; palette.len()];
 
     for y in 0..height {
-        progress(y, height);
+        if !go_on(y, height) {
+            return Err(Error::Cancelled);
+        }
         let reverse = y % 2 == 1;
         for step in 0..width {
             let x = if reverse { width - 1 - step } else { step };
@@ -206,7 +231,7 @@ where
             }
         }
     }
-    progress(height, height);
+    go_on(height, height);
     Ok(DitherOutput {
         counts: ring_counts.iter().map(|row| row.iter().sum()).collect(),
         ring_counts,

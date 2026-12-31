@@ -1,5 +1,7 @@
 //! From the prepared image to the schedule of several threads.
 
+use std::sync::atomic::AtomicBool;
+
 use string_art::color::Image;
 use string_art::geometry::Rect;
 use string_art::multicolor::dither;
@@ -9,26 +11,29 @@ use string_art::{
     ActiveLayer, Board, Frac, Multicolor, MulticolorSchedule, RingPlane, Schedule, Thread,
 };
 
+use crate::pool::PoolExec;
 use crate::settings::{Settings, Tracing};
 
 use super::super::computation::IntoSchedule;
 
 /// The threads of `settings` for `image`.
 pub fn multicolor<B: Board>(
+    exec: &PoolExec,
     image: &Image<[u8; 3]>,
     board: &B,
     settings: &Settings,
+    cancel: &AtomicBool,
 ) -> Result<Threads, dither::Error> {
     let mix = settings.multi.mix;
     let soft = Soft::new(OkLab, settings.multi.softness);
     // `Frac` cannot represent 1, so the ends are not a blend.
     let threads = if mix <= 0. {
-        weighted(image, board, settings, Dithered)
+        weighted(exec, image, board, settings, cancel, Dithered)
     } else if mix >= 1. {
-        weighted(image, board, settings, soft)
+        weighted(exec, image, board, settings, cancel, soft)
     } else {
         let blend = Mix::new(soft, Dithered, Frac::from_num(mix));
-        weighted(image, board, settings, blend)
+        weighted(exec, image, board, settings, cancel, blend)
     };
     Ok(Threads {
         threads: threads?,
@@ -36,10 +41,12 @@ pub fn multicolor<B: Board>(
     })
 }
 
-fn weighted<B: Board, W: Weighting>(
+fn weighted<B: Board, W: Weighting<Prepared: Sync> + Sync>(
+    exec: &PoolExec,
     image: &Image<[u8; 3]>,
     board: &B,
     settings: &Settings,
+    cancel: &AtomicBool,
     weighting: W,
 ) -> Result<Multicolor<[f32; 4]>, dither::Error> {
     let Rect { width, height, .. } = *image.rect();
@@ -57,7 +64,8 @@ fn weighted<B: Board, W: Weighting>(
             )
         })
         .collect();
-    Multicolor::new(
+    Multicolor::new_with_exec(
+        exec,
         image,
         board,
         palette,
@@ -65,6 +73,7 @@ fn weighted<B: Board, W: Weighting>(
         settings.multi.dither_space,
         weighting,
         settings.multi.rings,
+        cancel,
     )
 }
 
@@ -146,15 +155,19 @@ mod tests {
     use string_art::{Ellipse, Plane};
 
     use super::*;
+    use crate::pool::Pool;
     use crate::settings::{Mode, SettingField};
+
+    fn prepare(gray: image::RgbImage, board: &Ellipse<Point>, settings: &Settings) -> Threads {
+        let (exec, never) = (Pool::new().executor(), AtomicBool::new(false));
+        multicolor(&exec, &gray.into(), board, settings, &never).unwrap()
+    }
 
     /// Opacity each layer wears the pixels out with.
     fn wear(settings: &Settings) -> Vec<f32> {
         let gray = image::RgbImage::from_pixel(64, 64, image::Rgb([90; 3]));
         let board = Ellipse::new(Rect::new(64., 64.), Point, 32, 2).unwrap();
-        let schedule = multicolor(&gray.into(), &board, settings)
-            .unwrap()
-            .into_schedule(100);
+        let schedule = prepare(gray, &board, settings).into_schedule(100);
         (0..settings.palette().len())
             .map(|layer| schedule.opacity(layer))
             .collect()
@@ -171,9 +184,7 @@ mod tests {
         settings.apply(SettingField::Softness, 0.5);
         let gray = image::RgbImage::from_pixel(64, 64, image::Rgb([120; 3]));
         let board = Ellipse::new(Rect::new(64., 64.), Point, 32, 2).unwrap();
-        let schedule = multicolor(&gray.into(), &board, &settings)
-            .unwrap()
-            .into_schedule(100);
+        let schedule = prepare(gray, &board, &settings).into_schedule(100);
         schedule
             .layers()
             .map(|(plane, _)| (0..plane.len()).map(|p| plane.get(p)).collect())

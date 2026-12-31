@@ -413,3 +413,15 @@ fn a_narrow_window_picks_images_from_a_sheet() {
     assert_eq!(window.runtime.state.active, Some(0));
     assert!(!window.runtime.state.picker.is_open());
 }
+
+#[test]
+fn a_computation_can_be_cancelled_while_its_board_is_prepared() {
+    let mut window = Window::with_image(1280.);
+    // The board waits a moment before it is built, in case of more changes.
+    window.click("start");
+    let state = |window: &Window| window.image().workspace.computations()[0].state().clone();
+    assert_eq!(state(&window), ComputationState::PreparingBoard);
+    window.click("cancel-preparation");
+    assert_eq!(state(&window), ComputationState::Stopped);
+    assert!(!window.shows("cancel-preparation"));
+}

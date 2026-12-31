@@ -13,6 +13,7 @@ use string_art::{
     computation::ComputationExecutor,
     ellipse,
     geometry::Rect,
+    multicolor::dither,
     nails::{Circular, NailShape, Point},
     walk::{Line, Raster, Strip},
 };
@@ -25,8 +26,9 @@ use super::super::computation::{
     Computation, IntoSchedule, LineLegend, NailLegend, Ready, Startable,
 };
 use super::crop::{Pixels, PreparedImage};
-use super::job::{PrepareError, out_of_memory};
+use super::job::{PrepareError, internal_error, out_of_memory};
 use super::multi::multicolor;
+use super::progress::{Progress, Stage};
 
 /// A prepared board, walker, criterion and schedule together with the share of
 /// the memory budget they hold. Turning it into a [`RunningComputation`] via
@@ -154,12 +156,13 @@ pub fn build_computation(
     settings: Settings,
     exec: PoolExec,
     cancel: &AtomicBool,
+    progress: &Progress,
 ) -> Result<PreparedComputation, PrepareError> {
     if settings.point_nails() {
-        build_with_nails(image, settings, exec, cancel, Point)
+        build_with_nails(image, settings, exec, cancel, progress, Point)
     } else {
         let radius = settings.nail_radius_px(image.width, image.height);
-        build_with_nails(image, settings, exec, cancel, Circular(radius))
+        build_with_nails(image, settings, exec, cancel, progress, Circular(radius))
     }
 }
 
@@ -169,10 +172,11 @@ fn build_with_nails<N>(
     settings: Settings,
     exec: PoolExec,
     cancel: &AtomicBool,
+    progress: &Progress,
     nails: N,
 ) -> Result<PreparedComputation, PrepareError>
 where
-    N: NailShape + 'static,
+    N: NailShape<Nail: Sync, Error: Send> + Sync + 'static,
     Ellipse<N>: Send + Sync + 'static,
 {
     let width = image.width as f32;
@@ -183,7 +187,9 @@ where
     let bytes = computation_bytes(&settings, image.width * image.height).unwrap_or(0);
     let lease = memory::try_lease(bytes).ok_or_else(|| out_of_memory(bytes))?;
 
-    let ellipse = Ellipse::new_with_cancel(
+    progress.enter(Stage::Board);
+    let ellipse = Ellipse::new_with_exec(
+        &exec,
         Rect::new(height, width),
         nails,
         settings.nail_count,
@@ -196,6 +202,7 @@ where
         error => PrepareError::Message(error.to_string()),
     })?;
 
+    let workers = exec.clone();
     if cancel.load(Ordering::Relaxed) {
         return Err(PrepareError::Cancelled);
     }
@@ -222,19 +229,29 @@ where
                 board: ellipse,
                 schedule,
             };
-            parts.walk(&settings, rect, cancel)?
+            parts.walk(&settings, rect, cancel, progress)?
         }
         Pixels::Colors(source) => {
-            let schedule = multicolor(source, &ellipse, &settings)
-                .map_err(|error| PrepareError::Message(error.to_string()))?;
+            progress.enter(Stage::Colors);
+            let schedule = multicolor(&exec, source, &ellipse, &settings, cancel).map_err(
+                |error| match error {
+                    dither::Error::Cancelled => PrepareError::Cancelled,
+                    error => PrepareError::Message(error.to_string()),
+                },
+            )?;
             let parts = Parts {
                 exec,
                 board: ellipse,
                 schedule,
             };
-            parts.walk(&settings, rect, cancel)?
+            parts.walk(&settings, rect, cancel, progress)?
         }
     };
+
+    // A panic on another thread may have left holes in the board or the weights.
+    if workers.is_poisoned() {
+        return Err(internal_error());
+    }
 
     Ok(PreparedComputation {
         startable,
@@ -276,12 +293,13 @@ where
         settings: &Settings,
         rect: Rect<usize>,
         cancel: &AtomicBool,
+        progress: &Progress,
     ) -> Result<(Box<dyn Startable>, Option<Lease<'static>>), PrepareError> {
         match settings.tracing {
-            Tracing::Pixel => self.with_raster(settings, rect, cancel, Line),
+            Tracing::Pixel => self.with_raster(settings, rect, cancel, progress, Line),
             Tracing::Antialiased => {
                 let strip = Strip::new(widest_px(settings, rect));
-                self.with_raster(settings, rect, cancel, strip)
+                self.with_raster(settings, rect, cancel, progress, strip)
             }
         }
     }
@@ -292,6 +310,7 @@ where
         settings: &Settings,
         rect: Rect<usize>,
         cancel: &AtomicBool,
+        progress: &Progress,
         raster: R,
     ) -> Result<(Box<dyn Startable>, Option<Lease<'static>>), PrepareError>
     where
@@ -300,6 +319,7 @@ where
         if !settings.cached {
             return Ok((self.with_walk(settings, Clip::with_raster(raster)), None));
         }
+        progress.enter(Stage::Cache);
         // `estimate` is an upper bound of the cache, known without building it.
         let estimate = Cached::estimate_with(&raster, self.board.segments());
         let mut lease = memory::try_lease(estimate).ok_or_else(|| cache_out_of_memory(estimate))?;
