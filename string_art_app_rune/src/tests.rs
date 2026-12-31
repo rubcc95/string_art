@@ -195,7 +195,7 @@ fn the_colors_are_applied() {
     let light = (x + w * 0.9, y + h / 2.);
     window.drag(light, light);
     assert_eq!(
-        window.image().workspace.settings().colors,
+        window.image().workspace.settings().mono.colors,
         Colors::WhiteOnBlack
     );
 }

@@ -4,6 +4,7 @@ mod criterion;
 mod field;
 mod length;
 mod mono;
+mod thread;
 
 use uom::si::f32::Length;
 use uom::si::length::millimeter;
@@ -12,7 +13,8 @@ use crate::units::UnitSystem;
 
 pub use criterion::SelectionCriterion;
 pub use field::SettingField;
-pub use mono::Colors;
+pub use mono::{Colors, Mono};
+pub use thread::ThreadStyle;
 
 use length::{LengthSpec, round};
 
@@ -39,13 +41,10 @@ pub enum Axis {
 /// The settings a computation is started with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
-    pub colors: Colors,
+    pub mono: Mono,
     pub nail_count: usize,
     pub min_nail_distance: usize,
     pub nail_radius: Length,
-    pub thread_width: Length,
-    /// How much of what lies below it the thread hides, in `(0, 1]`.
-    pub thread_opacity: f32,
     pub threads: u32,
     pub decay: f32,
     /// Physical size of the work.
@@ -80,12 +79,13 @@ impl Settings {
     pub fn new(units: UnitSystem) -> Self {
         let size = LengthSpec::size(units).default_length();
         Self {
-            colors: Colors::default(),
+            mono: Mono {
+                colors: Colors::default(),
+                style: ThreadStyle::new(units),
+            },
             nail_count: 512,
             min_nail_distance: 20,
             nail_radius: LengthSpec::radius(units).default_length(),
-            thread_width: LengthSpec::thread(units).default_length(),
-            thread_opacity: 1.,
             threads: DEFAULT_THREADS,
             decay: DEFAULT_DECAY,
             width: size,
@@ -161,7 +161,7 @@ impl Settings {
 
     /// The thread width in pixels of such an image.
     pub fn thread_width_px(&self, width: usize, height: usize) -> f32 {
-        self.thread_width.get::<millimeter>() * self.pixels_per_mm(width, height)
+        self.mono.style.width.get::<millimeter>() * self.pixels_per_mm(width, height)
     }
 
     /// The α the computation uses: zero unless the squared error is selected.
@@ -294,9 +294,9 @@ impl Settings {
             }
             SettingField::Radius => self.nail_radius = LengthSpec::radius(self.units).length(value),
             SettingField::ThreadWidth => {
-                self.thread_width = LengthSpec::thread(self.units).length(value)
+                self.mono.style.width = LengthSpec::thread(self.units).length(value)
             }
-            SettingField::ThreadOpacity => self.thread_opacity = round(value, 2) as f32,
+            SettingField::ThreadOpacity => self.mono.style.opacity = round(value, 2) as f32,
             SettingField::Threads => self.threads = value.round() as u32,
             SettingField::Decay => self.decay = round(value, 2) as f32,
             SettingField::Alpha => self.alpha = round(value, 2) as f32,

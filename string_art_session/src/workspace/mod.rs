@@ -142,7 +142,7 @@ impl Workspace {
     }
 
     pub fn set_colors(&mut self, colors: Colors) {
-        self.change(|settings| settings.colors = colors);
+        self.change(|settings| settings.mono.colors = colors);
     }
 
     pub fn set_units(&mut self, units: units::UnitSystem) {
@@ -161,7 +161,7 @@ impl Workspace {
             self.follow_physical_size(axis);
         }
         let image_changed =
-            settings.pixels() != before.pixels() || settings.colors != before.colors;
+            settings.pixels() != before.pixels() || settings.mono.colors != before.mono.colors;
         if image_changed && !self.dragging_slider {
             self.commit_image();
         }
@@ -248,7 +248,7 @@ impl Workspace {
         ImageKey {
             frame: self.ellipse.frame,
             pixels: self.settings.pixels(),
-            marks: self.settings.colors.marks(),
+            marks: self.settings.mono.colors.marks(),
         }
     }
 
@@ -479,8 +479,8 @@ impl ComputationTab {
         self.preview = Some(Preview::new(
             canvas,
             thickness,
-            self.settings.thread_opacity,
-            self.settings.colors,
+            self.settings.mono.style.opacity,
+            self.settings.mono.colors,
         ));
         self.state = ComputationState::Running;
     }

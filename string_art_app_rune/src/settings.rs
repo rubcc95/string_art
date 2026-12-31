@@ -124,7 +124,7 @@ fn form(image: usize, view: &ImageView, k: &Kit) -> El {
 
 /// The colors of the thread and of the board.
 fn colors(image: usize, view: &ImageView, k: &Kit) -> El {
-    let selected = view.workspace.settings().colors;
+    let selected = view.workspace.settings().mono.colors;
     let labels = Colors::ALL.map(Colors::label);
     let position = Colors::ALL.iter().position(|c| *c == selected);
     col()

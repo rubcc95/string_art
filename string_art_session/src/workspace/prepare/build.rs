@@ -191,7 +191,7 @@ where
     let rect = Rect::new(image.height, image.width);
     let schedule = Monochrome::new(rect, weights, settings.threads);
     let legend: Arc<dyn LineLegend> =
-        Arc::new(NailLegend::<N>::new(vec![settings.colors.thread()]));
+        Arc::new(NailLegend::<N>::new(vec![settings.mono.colors.thread()]));
 
     let mut cache_lease = None;
     let walk = if settings.cached {
@@ -276,7 +276,7 @@ where
 /// What each thread wears out with `settings`: its opacity scales the decay, and goes in here
 /// so that changing it does not rebuild the computation.
 pub fn decay_from(settings: Settings) -> Decay {
-    Decay::Flat(frac(settings.decay)).with_opacity(settings.thread_opacity)
+    Decay::Flat(frac(settings.decay)).with_opacity(settings.mono.style.opacity)
 }
 
 fn frac(value: f32) -> Frac {
