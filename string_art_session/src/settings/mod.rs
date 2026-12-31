@@ -1,11 +1,20 @@
 //! Computation settings model, independent from the UI.
 
-use rust_i18n::t;
-use string_art::Marks;
+mod criterion;
+mod field;
+mod length;
+mod mono;
+
 use uom::si::f32::Length;
 use uom::si::length::millimeter;
 
-use crate::units::{LengthUnit, UnitSystem};
+use crate::units::UnitSystem;
+
+pub use criterion::SelectionCriterion;
+pub use field::SettingField;
+pub use mono::Colors;
+
+use length::{LengthSpec, round};
 
 /// Default amount of energy removed when a thread passes over a pixel.
 const DEFAULT_DECAY: f32 = 0.9;
@@ -25,151 +34,6 @@ const MIN_SIDE_PX: f64 = 16.;
 pub enum Axis {
     Horizontal,
     Vertical,
-}
-
-/// How the next line is chosen. See [`string_art::criterion`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SelectionCriterion {
-    /// Mean remaining energy of the line.
-    #[default]
-    Mean,
-    /// Largest reduction of the squared error, divided by `L^α`.
-    SquaredError,
-}
-
-impl SelectionCriterion {
-    pub const ALL: [Self; 2] = [Self::Mean, Self::SquaredError];
-
-    pub fn label(self) -> String {
-        match self {
-            Self::Mean => t!("settings.criterion.mean"),
-            Self::SquaredError => t!("settings.criterion.squared"),
-        }
-        .to_string()
-    }
-
-    pub fn hint(self) -> String {
-        match self {
-            Self::Mean => t!("settings.criterion.mean_hint"),
-            Self::SquaredError => t!("settings.criterion.squared_hint"),
-        }
-        .to_string()
-    }
-}
-
-/// Colors of the thread and of the board.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Colors {
-    #[default]
-    BlackOnWhite,
-    WhiteOnBlack,
-}
-
-impl Colors {
-    pub const ALL: [Self; 2] = [Self::BlackOnWhite, Self::WhiteOnBlack];
-
-    pub fn thread(self) -> [u8; 3] {
-        match self {
-            Self::BlackOnWhite => [0; 3],
-            Self::WhiteOnBlack => [255; 3],
-        }
-    }
-
-    pub fn board(self) -> [u8; 3] {
-        match self {
-            Self::BlackOnWhite => [255; 3],
-            Self::WhiteOnBlack => [0; 3],
-        }
-    }
-
-    /// The part of the image the thread draws.
-    pub fn marks(self) -> Marks {
-        match self {
-            Self::BlackOnWhite => Marks::Dark,
-            Self::WhiteOnBlack => Marks::Light,
-        }
-    }
-
-    pub fn label(self) -> String {
-        match self {
-            Self::BlackOnWhite => t!("settings.colors.black_on_white"),
-            Self::WhiteOnBlack => t!("settings.colors.white_on_black"),
-        }
-        .to_string()
-    }
-}
-
-/// How a length is edited in one unit system: every number is in `unit`.
-#[derive(Clone, Copy, Debug)]
-struct LengthSpec {
-    unit: LengthUnit,
-    min: f64,
-    max: f64,
-    default: f64,
-    decimals: u8,
-}
-
-impl LengthSpec {
-    /// Physical width and height of the work.
-    fn size(units: UnitSystem) -> Self {
-        let (min, max, default) = match units {
-            UnitSystem::Metric => (10., 1000., 30.),
-            UnitSystem::Imperial => (4., 400., 12.),
-        };
-        Self {
-            unit: units.size_unit(),
-            min,
-            max,
-            default,
-            decimals: 1,
-        }
-    }
-
-    /// Radius of the nails; zero builds point nails.
-    fn radius(units: UnitSystem) -> Self {
-        let (max, default, decimals) = match units {
-            UnitSystem::Metric => (5., 0.6, 1),
-            UnitSystem::Imperial => (0.2, 0.025, 3),
-        };
-        Self {
-            unit: units.detail_unit(),
-            min: 0.,
-            max,
-            default,
-            decimals,
-        }
-    }
-
-    fn thread(units: UnitSystem) -> Self {
-        let (min, max, default, decimals) = match units {
-            UnitSystem::Metric => (0.05, 3., 0.3, 2),
-            UnitSystem::Imperial => (0.002, 0.12, 0.012, 3),
-        };
-        Self {
-            unit: units.detail_unit(),
-            min,
-            max,
-            default,
-            decimals,
-        }
-    }
-
-    fn length(self, value: f64) -> Length {
-        self.unit.length(round(value, self.decimals))
-    }
-
-    /// `length` as shown to the user.
-    fn value(self, length: Length) -> f64 {
-        round(self.unit.value(length), self.decimals)
-    }
-
-    fn range(self) -> (f64, f64) {
-        (self.min, self.max)
-    }
-
-    fn default_length(self) -> Length {
-        self.length(self.default)
-    }
 }
 
 /// The settings a computation is started with.
@@ -476,174 +340,6 @@ impl Settings {
     }
 }
 
-fn round(value: f64, decimals: u8) -> f64 {
-    let factor = 10f64.powi(i32::from(decimals));
-    (value * factor).round() / factor
-}
-
-/// One of the values edited in the settings view.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettingField {
-    Nails,
-    MinDistance,
-    Radius,
-    ThreadWidth,
-    ThreadOpacity,
-    Threads,
-    Decay,
-    Width,
-    Height,
-    Alpha,
-    ResolutionWidth,
-    ResolutionHeight,
-}
-
-impl SettingField {
-    pub const ALL: [Self; 12] = [
-        Self::Nails,
-        Self::MinDistance,
-        Self::Radius,
-        Self::ThreadWidth,
-        Self::ThreadOpacity,
-        Self::Threads,
-        Self::Decay,
-        Self::Width,
-        Self::Height,
-        Self::Alpha,
-        Self::ResolutionWidth,
-        Self::ResolutionHeight,
-    ];
-
-    /// Whether the field lives in the advanced section.
-    pub fn is_advanced(self) -> bool {
-        matches!(
-            self,
-            Self::Alpha | Self::ResolutionWidth | Self::ResolutionHeight
-        )
-    }
-
-    pub fn label(self) -> String {
-        match self {
-            Self::Nails => t!("settings.nails.label"),
-            Self::MinDistance => t!("settings.min_distance.label"),
-            Self::Radius => t!("settings.radius.label"),
-            Self::ThreadWidth => t!("settings.thread_width.label"),
-            Self::ThreadOpacity => t!("settings.thread_opacity.label"),
-            Self::Threads => t!("settings.threads.label"),
-            Self::Decay => t!("settings.decay.label"),
-            Self::Width => t!("settings.width.label"),
-            Self::Height => t!("settings.height.label"),
-            Self::Alpha => t!("settings.alpha.label"),
-            Self::ResolutionWidth => t!("settings.resolution_width.label"),
-            Self::ResolutionHeight => t!("settings.resolution_height.label"),
-        }
-        .to_string()
-    }
-
-    pub fn hint(self) -> String {
-        match self {
-            Self::Nails => t!("settings.nails.hint"),
-            Self::MinDistance => t!("settings.min_distance.hint"),
-            Self::Radius => t!("settings.radius.hint"),
-            Self::ThreadWidth => t!("settings.thread_width.hint"),
-            Self::ThreadOpacity => t!("settings.thread_opacity.hint"),
-            Self::Threads => t!("settings.threads.hint"),
-            Self::Decay => t!("settings.decay.hint"),
-            Self::Width => t!("settings.width.hint"),
-            Self::Height => t!("settings.height.hint"),
-            Self::Alpha => t!("settings.alpha.hint"),
-            Self::ResolutionWidth => t!("settings.resolution_width.hint"),
-            Self::ResolutionHeight => t!("settings.resolution_height.hint"),
-        }
-        .to_string()
-    }
-
-    /// How the field is edited, for the fields that are lengths.
-    fn length_spec(self, units: UnitSystem) -> Option<LengthSpec> {
-        match self {
-            Self::Radius => Some(LengthSpec::radius(units)),
-            Self::ThreadWidth => Some(LengthSpec::thread(units)),
-            Self::Width | Self::Height => Some(LengthSpec::size(units)),
-            _ => None,
-        }
-    }
-
-    pub fn suffix(self, units: UnitSystem) -> String {
-        match self {
-            Self::ResolutionWidth | Self::ResolutionHeight => t!("units.px").to_string(),
-            _ => self
-                .length_spec(units)
-                .map_or_else(String::new, |spec| spec.unit.symbol()),
-        }
-    }
-
-    pub fn decimals(self, units: UnitSystem) -> u8 {
-        match self {
-            Self::Nails
-            | Self::MinDistance
-            | Self::Threads
-            | Self::ResolutionWidth
-            | Self::ResolutionHeight => 0,
-            Self::ThreadOpacity | Self::Decay | Self::Alpha => 2,
-            Self::Radius => LengthSpec::radius(units).decimals,
-            Self::ThreadWidth => LengthSpec::thread(units).decimals,
-            Self::Width | Self::Height => LengthSpec::size(units).decimals,
-        }
-    }
-
-    /// One unit of the last decimal shown.
-    pub fn step(self, units: UnitSystem) -> f64 {
-        10f64.powi(-i32::from(self.decimals(units)))
-    }
-
-    pub fn value(self, settings: &Settings) -> f64 {
-        let length = |length: Length| {
-            self.length_spec(settings.units)
-                .map_or(0., |spec| spec.value(length))
-        };
-        match self {
-            Self::Nails => settings.nail_count as f64,
-            Self::MinDistance => settings.min_nail_distance as f64,
-            Self::Radius => length(settings.nail_radius),
-            Self::ThreadWidth => length(settings.thread_width),
-            Self::ThreadOpacity => f64::from(settings.thread_opacity),
-            Self::Threads => f64::from(settings.threads),
-            Self::Decay => f64::from(settings.decay),
-            Self::Width => length(settings.width),
-            Self::Height => length(settings.height),
-            Self::Alpha => f64::from(settings.alpha),
-            Self::ResolutionWidth => settings.resolution().0 as f64,
-            Self::ResolutionHeight => settings.resolution().1 as f64,
-        }
-    }
-
-    pub fn range(self, settings: &Settings) -> (f64, f64) {
-        match self {
-            Self::Nails => (32., 4096.),
-            Self::MinDistance => {
-                let max = (settings.nail_count.saturating_sub(1) / 2).max(1);
-                (1., max as f64)
-            }
-            Self::Threads => (1., 100_000.),
-            Self::ThreadOpacity => (0.05, 1.),
-            Self::Decay | Self::Alpha => (0., 1.),
-            Self::Radius => LengthSpec::radius(settings.units).range(),
-            Self::ThreadWidth => LengthSpec::thread(settings.units).range(),
-            Self::Width | Self::Height => LengthSpec::size(settings.units).range(),
-            Self::ResolutionWidth | Self::ResolutionHeight => {
-                let (min, max) = settings.pixel_range();
-                let aspect = f64::from(settings.aspect);
-                // Each side from the total: width² · aspect = pixels.
-                let side = |pixels: f64| match self {
-                    Self::ResolutionWidth => (pixels / aspect).sqrt(),
-                    _ => (pixels * aspect).sqrt(),
-                };
-                (side(min).ceil(), side(max).floor())
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,53 +455,6 @@ mod tests {
         assert!((settings.nail_radius_px(1024, 1024) - radius / 2.).abs() < 1e-4);
         // 0.6 mm on 600 mm drawn with 1024 pixels.
         assert!((settings.nail_radius_px(1024, 1024) - 1.024).abs() < 1e-3);
-    }
-
-    #[test]
-    fn imperial_lengths_are_edited_in_inches() {
-        let units = UnitSystem::Imperial;
-        let mut settings = Settings::new(units);
-        assert_eq!(value(&settings, SettingField::Width), 12.);
-        assert_eq!(value(&settings, SettingField::Radius), 0.025);
-        assert_eq!(SettingField::Radius.decimals(units), 3);
-
-        for field in [SettingField::Radius, SettingField::ThreadWidth] {
-            settings.apply(field, 0.031);
-            assert_eq!(value(&settings, field), 0.031);
-        }
-
-        settings.set_ellipse_aspect(0.5);
-        settings.apply(SettingField::Width, 25.3);
-        assert_eq!(value(&settings, SettingField::Width), 25.3);
-        assert_eq!(value(&settings, SettingField::Height), 12.7);
-        settings.apply(SettingField::Height, 1000.);
-        assert_eq!(value(&settings, SettingField::Height), 200.);
-        assert_eq!(value(&settings, SettingField::Width), 400.);
-        settings.apply(SettingField::Width, 0.);
-        assert_eq!(value(&settings, SettingField::Height), 4.);
-    }
-
-    #[test]
-    fn every_typed_value_is_read_back() {
-        for units in [UnitSystem::Metric, UnitSystem::Imperial] {
-            let mut settings = Settings::new(units);
-            settings.lock_aspect = false;
-            for field in [
-                SettingField::Radius,
-                SettingField::ThreadWidth,
-                SettingField::Width,
-                SettingField::Height,
-            ] {
-                let (min, max) = field.range(&settings);
-                let step = field.step(units);
-                let steps = ((max - min) / step).round() as u32;
-                for index in 0..=steps.min(2000) {
-                    let typed = round(min + f64::from(index) * step, field.decimals(units));
-                    settings.apply(field, typed);
-                    assert_eq!(field.value(&settings), typed, "{units:?} {field:?}");
-                }
-            }
-        }
     }
 
     #[test]

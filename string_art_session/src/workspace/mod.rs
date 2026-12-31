@@ -311,7 +311,7 @@ impl Workspace {
     /// when the board is built, and reported there.
     pub fn memory_shortfall(&self) -> Option<String> {
         let (width, height) = self.settings.resolution();
-        let needed = prepare::computation_bytes(&self.settings, self.settings.pixels())?
+        let needed = prepare::build::computation_bytes(&self.settings, self.settings.pixels())?
             .checked_add(Canvas::bytes(width, height))?;
         (needed > memory::limit()).then(|| {
             t!(
@@ -459,7 +459,7 @@ impl ComputationTab {
         let thickness = self.settings.thread_width_px(rect.width, rect.height);
         let threads = self.settings.threads;
         let total = threads as usize;
-        let decay = prepare::decay_from(self.settings);
+        let decay = prepare::build::decay_from(self.settings);
         // Dropped before the message is made, which reports what is left.
         let started = Canvas::try_new(rect.width, rect.height)
             .and_then(|canvas| Some((canvas, Run::start(pool, computation, decay, threads)?)));

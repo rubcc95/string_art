@@ -29,7 +29,7 @@ use crate::pool::{Pool, lock};
 
 pub use super::computation::Line;
 use super::computation::LineLegend;
-use super::prepare::{PreparedComputation, RunningComputation};
+use super::prepare::build::{PreparedComputation, RunningComputation};
 
 /// What the driver is doing, as far as it can tell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,7 +275,8 @@ mod tests {
     use super::*;
     use crate::settings::{SelectionCriterion, Settings};
     use super::super::ellipse::EllipseFrame;
-    use super::super::prepare::{ImageKey, build_computation, prepare_image};
+    use super::super::prepare::build::{build_computation, decay_from};
+    use super::super::prepare::crop::{ImageKey, prepare_image};
     use crate::units::LengthUnit;
 
     fn test_settings(threads: u32) -> Settings {
@@ -317,7 +318,7 @@ mod tests {
         Run::start(
             pool,
             computation_with(pool, settings),
-            super::super::prepare::decay_from(settings),
+            decay_from(settings),
             threads,
         )
     }
@@ -364,7 +365,7 @@ mod tests {
                 let run = Run::start(
                     &pool,
                     computation_with(&pool, settings),
-                    super::super::prepare::decay_from(settings),
+                    decay_from(settings),
                     settings.threads,
                 )
                 .unwrap();
