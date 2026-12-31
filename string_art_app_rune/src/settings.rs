@@ -89,7 +89,8 @@ fn form(image: usize, view: &ImageView, k: &Kit) -> El {
             k,
         ));
 
-    let locked = view.workspace.settings().lock_aspect;
+    let settings = view.workspace.settings();
+    let (locked, mode) = (settings.lock_aspect, settings.mode);
     let lock = IconButton::new(k.glyph.lock)
         .control_size(ControlSize::Regular)
         .label(format!(
@@ -104,7 +105,9 @@ fn form(image: usize, view: &ImageView, k: &Kit) -> El {
         .opacity(if locked { 1. } else { 0.5 });
 
     let simple = SettingField::ALL.into_iter().filter(|field| {
-        !field.is_advanced() && !matches!(field, SettingField::Width | SettingField::Height)
+        field.is_used(mode)
+            && !field.is_advanced()
+            && !matches!(field, SettingField::Width | SettingField::Height)
     });
     col()
         .w_full()

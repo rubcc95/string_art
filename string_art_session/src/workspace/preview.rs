@@ -1,12 +1,22 @@
 //! The live preview of one computation.
 
 use crate::raster::{Canvas, Rgb};
-use crate::settings::Colors;
+use crate::settings::{Settings, ThreadSettings};
 
 use super::run::Run;
 
 fn unit(color: [u8; 3]) -> Rgb {
     color.map(|channel| f32::from(channel) / 255.)
+}
+
+/// How the lines of one color are painted.
+#[derive(Clone, Copy)]
+struct Paint {
+    color: Rgb,
+    /// Width, in computation pixels.
+    thickness: f32,
+    /// How much of what is under it the thread hides.
+    opacity: f32,
 }
 
 /// Straight RGBA pixels, transparent outside the board.
@@ -19,12 +29,8 @@ pub struct PreviewImage {
 pub struct Preview {
     /// Released once every line is drawn and none can come.
     canvas: Option<Canvas>,
-    /// Thread width, in computation pixels.
-    thickness: f32,
-    /// How much of what is under it the thread hides.
-    opacity: f32,
-    /// Colour of the thread.
-    thread: Rgb,
+    /// One per color, as [`Line::color`](super::run::Line::color) counts them.
+    paints: Vec<Paint>,
     /// Colour of the board under the threads.
     board: Rgb,
     /// Lines already drawn into the canvas.
@@ -36,13 +42,18 @@ pub struct Preview {
 }
 
 impl Preview {
-    pub(super) fn new(canvas: Canvas, thickness: f32, opacity: f32, colors: Colors) -> Self {
+    /// The preview of a computation of `width` × `height` pixels started with
+    /// `settings`.
+    pub(super) fn new(canvas: Canvas, settings: &Settings, width: usize, height: usize) -> Self {
+        let paint = |thread: &ThreadSettings| Paint {
+            color: unit(thread.color),
+            thickness: settings.thread_width_px(thread.style, width, height),
+            opacity: thread.style.opacity,
+        };
         Self {
             canvas: Some(canvas),
-            thickness,
-            opacity,
-            thread: unit(colors.thread()),
-            board: unit(colors.board()),
+            paints: settings.palette().iter().map(paint).collect(),
+            board: unit(settings.board()),
             drawn: 0,
             image: None,
             started: false,
@@ -74,11 +85,11 @@ impl Preview {
             return false;
         }
 
-        let (drawn, thread) = (self.drawn, self.thread);
-        let (thickness, opacity) = (self.thickness, self.opacity);
+        let (drawn, paints) = (self.drawn, &self.paints);
         self.drawn = run.with_lines(|lines| {
             for line in lines.get(drawn..).unwrap_or_default() {
-                canvas.draw_under(&line.segment, thread, thickness, opacity);
+                let paint = paints[usize::from(line.color)];
+                canvas.draw_under(&line.segment, paint.color, paint.thickness, paint.opacity);
             }
             lines.len().max(drawn)
         });

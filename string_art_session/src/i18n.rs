@@ -316,16 +316,16 @@ mod tests {
 
     #[test]
     fn catalogues_have_the_same_keys_and_placeholders() {
-        let en = load_catalog(include_str!("../../string_art_app/locales/en.yml"));
+        let en = load_catalog(include_str!("../locales/en.yml"));
         let catalogues = [
-            ("es", include_str!("../../string_art_app/locales/es.yml")),
-            ("fr", include_str!("../../string_art_app/locales/fr.yml")),
-            ("pt", include_str!("../../string_art_app/locales/pt.yml")),
-            ("it", include_str!("../../string_art_app/locales/it.yml")),
-            ("de", include_str!("../../string_art_app/locales/de.yml")),
-            ("ca", include_str!("../../string_art_app/locales/ca.yml")),
-            ("gl", include_str!("../../string_art_app/locales/gl.yml")),
-            ("eu", include_str!("../../string_art_app/locales/eu.yml")),
+            ("es", include_str!("../locales/es.yml")),
+            ("fr", include_str!("../locales/fr.yml")),
+            ("pt", include_str!("../locales/pt.yml")),
+            ("it", include_str!("../locales/it.yml")),
+            ("de", include_str!("../locales/de.yml")),
+            ("ca", include_str!("../locales/ca.yml")),
+            ("gl", include_str!("../locales/gl.yml")),
+            ("eu", include_str!("../locales/eu.yml")),
         ];
 
         for (tag, yaml) in catalogues {

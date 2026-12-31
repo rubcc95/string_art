@@ -36,7 +36,6 @@ pub struct Line {
     #[allow(dead_code)] // Part of the result; read once it is exported.
     pub nail: u32,
     /// Position of the layer; see [`LineLegend::color`].
-    #[allow(dead_code)] // Part of the result; read once it is exported.
     pub color: u16,
     /// Link of the nail the thread leaves by (`Anchor::link`); see
     /// [`LineLegend::link`].
@@ -46,7 +45,7 @@ pub struct Line {
 
 impl Line {
     /// Reduces a core step. Fails if an index does not fit; with the nails
-    /// and layers of the app (at most 4096 nails, one color) it cannot.
+    /// and layers of the app (at most 4096 nails and a few colors) it cannot.
     fn from_step(step: Step<Anchor>) -> Result<Self, StepError> {
         Ok(Self {
             segment: step.segment,
@@ -170,19 +169,6 @@ impl IntoSchedule for Monochrome {
 
     fn into_schedule(self, threads: u32) -> Self::Schedule {
         self.with_threads(threads)
-    }
-}
-
-#[cfg(feature = "multicolor")]
-impl<C: Send> IntoSchedule for string_art::Multicolor<C> {
-    type Schedule = string_art::MulticolorSchedule;
-
-    fn rect(&self) -> Rect<usize> {
-        string_art::Multicolor::rect(self)
-    }
-
-    fn into_schedule(self, threads: u32) -> Self::Schedule {
-        self.start(threads)
     }
 }
 

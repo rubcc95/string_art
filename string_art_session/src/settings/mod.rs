@@ -4,6 +4,7 @@ mod criterion;
 mod field;
 mod length;
 mod mono;
+mod multi;
 mod thread;
 
 use uom::si::f32::Length;
@@ -14,6 +15,7 @@ use crate::units::UnitSystem;
 pub use criterion::SelectionCriterion;
 pub use field::SettingField;
 pub use mono::{Colors, Mono};
+pub use multi::{COLORS, MAX_THREADS, Multi, ThreadSettings};
 pub use thread::ThreadStyle;
 
 use length::{LengthSpec, round};
@@ -38,10 +40,22 @@ pub enum Axis {
     Vertical,
 }
 
+/// Whether the work is drawn with one thread or with several.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Mono,
+    Multi,
+}
+
 /// The settings a computation is started with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
+    /// Which of the two below counts. The other one is kept for when the user
+    /// comes back to it.
+    pub mode: Mode,
     pub mono: Mono,
+    pub multi: Multi,
     pub nail_count: usize,
     pub min_nail_distance: usize,
     pub nail_radius: Length,
@@ -79,6 +93,8 @@ impl Settings {
     pub fn new(units: UnitSystem) -> Self {
         let size = LengthSpec::size(units).default_length();
         Self {
+            mode: Mode::default(),
+            multi: Multi::new(units),
             mono: Mono {
                 colors: Colors::default(),
                 style: ThreadStyle::new(units),
@@ -102,8 +118,8 @@ impl Settings {
 }
 
 /// The settings that change the prebuilt computation. Everything else (decay,
-/// threads, thread width and, with point nails, the physical size) is applied
-/// when a computation starts.
+/// threads and, with one thread, its width, its opacity and the physical size
+/// if the nails are points) is applied when a computation starts.
 ///
 /// The walker and the criterion are part of the computation's type, so
 /// changing them rebuilds it too.
@@ -112,30 +128,69 @@ pub struct StructuralSettings {
     pub nail_count: usize,
     pub min_nail_distance: usize,
     pub nail_radius: Length,
-    /// The size of the work turns the radius into pixels. `None` with point
-    /// nails, which have no radius to turn.
+    /// The size of the work turns the radius and the widths of the palette into
+    /// pixels. `None` without any of them.
     pub size: Option<(Length, Length)>,
     pub cached: bool,
     pub criterion: SelectionCriterion,
     /// Only meaningful for the squared error; zero otherwise, so moving the
     /// slider with the mean selected rebuilds nothing.
     pub alpha: f32,
+    /// The palette and the rings, with several threads.
+    pub multi: Option<Multi>,
 }
 
 impl Settings {
+    /// Color of the board.
+    pub fn board(&self) -> [u8; 3] {
+        match self.mode {
+            Mode::Mono => self.mono.colors.board(),
+            Mode::Multi => self.multi.board,
+        }
+    }
+
+    /// The threads the work is drawn with, in the order of the layers of its
+    /// computation.
+    pub fn palette(&self) -> Vec<ThreadSettings> {
+        match self.mode {
+            Mode::Mono => vec![ThreadSettings {
+                color: self.mono.colors.thread(),
+                style: self.mono.style,
+            }],
+            Mode::Multi => self.multi.threads().to_vec(),
+        }
+    }
+
+    /// The style of the thread the form edits.
+    pub fn style(&self) -> &ThreadStyle {
+        match self.mode {
+            Mode::Mono => &self.mono.style,
+            Mode::Multi => &self.multi.thread().style,
+        }
+    }
+
+    fn style_mut(&mut self) -> &mut ThreadStyle {
+        match self.mode {
+            Mode::Mono => &mut self.mono.style,
+            Mode::Multi => &mut self.multi.thread_mut().style,
+        }
+    }
+
     pub fn aspect(&self) -> f32 {
         self.aspect
     }
 
     pub fn structural(&self) -> StructuralSettings {
+        let multi = self.mode == Mode::Multi;
         StructuralSettings {
             nail_count: self.nail_count,
             min_nail_distance: self.min_nail_distance,
             nail_radius: self.nail_radius,
-            size: (!self.point_nails()).then_some((self.width, self.height)),
+            size: (multi || !self.point_nails()).then_some((self.width, self.height)),
             cached: self.cached,
             criterion: self.criterion,
             alpha: self.effective_alpha(),
+            multi: multi.then(|| self.multi.unselected()),
         }
     }
 
@@ -159,9 +214,9 @@ impl Settings {
         self.nail_radius.get::<millimeter>() * self.pixels_per_mm(width, height)
     }
 
-    /// The thread width in pixels of such an image.
-    pub fn thread_width_px(&self, width: usize, height: usize) -> f32 {
-        self.mono.style.width.get::<millimeter>() * self.pixels_per_mm(width, height)
+    /// The width of `thread` in pixels of such an image.
+    pub fn thread_width_px(&self, thread: ThreadStyle, width: usize, height: usize) -> f32 {
+        thread.width.get::<millimeter>() * self.pixels_per_mm(width, height)
     }
 
     /// The α the computation uses: zero unless the squared error is selected.
@@ -294,9 +349,10 @@ impl Settings {
             }
             SettingField::Radius => self.nail_radius = LengthSpec::radius(self.units).length(value),
             SettingField::ThreadWidth => {
-                self.mono.style.width = LengthSpec::thread(self.units).length(value)
+                self.style_mut().width = LengthSpec::thread(self.units).length(value)
             }
-            SettingField::ThreadOpacity => self.mono.style.opacity = round(value, 2) as f32,
+            SettingField::ThreadOpacity => self.style_mut().opacity = round(value, 2) as f32,
+            SettingField::Rings => self.multi.rings = value.round() as u8,
             SettingField::Threads => self.threads = value.round() as u32,
             SettingField::Decay => self.decay = round(value, 2) as f32,
             SettingField::Alpha => self.alpha = round(value, 2) as f32,
@@ -376,6 +432,30 @@ mod tests {
     }
 
     #[test]
+    fn the_palette_is_structural_but_not_the_selected_thread() {
+        let mut settings = Settings::default();
+        settings.mode = Mode::Multi;
+        let structural = settings.structural();
+        settings.multi.select(2);
+        assert_eq!(settings.structural(), structural);
+        for field in [
+            SettingField::ThreadWidth,
+            SettingField::ThreadOpacity,
+            SettingField::Rings,
+        ] {
+            let mut changed = settings;
+            let (min, max) = field.range(&settings);
+            let value = if field.value(&settings) == min {
+                max
+            } else {
+                min
+            };
+            changed.apply(field, value);
+            assert_ne!(changed.structural(), structural, "{field:?}");
+        }
+    }
+
+    #[test]
     fn only_board_parameters_are_structural() {
         let settings = Settings::default();
         let structural = settings.structural();
@@ -440,7 +520,7 @@ mod tests {
         for units in [UnitSystem::Metric, UnitSystem::Imperial] {
             let settings = Settings::new(units);
             let radius = settings.nail_radius_px(1024, 1024);
-            let thread = settings.thread_width_px(1024, 1024);
+            let thread = settings.thread_width_px(*settings.style(), 1024, 1024);
             assert!((radius - 2.1).abs() < 0.2, "{units:?}: {radius}");
             assert!((thread - 1.).abs() < 0.1, "{units:?}: {thread}");
         }

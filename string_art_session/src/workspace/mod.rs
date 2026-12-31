@@ -13,7 +13,7 @@ use crate::import::ImportedImage;
 use crate::memory;
 use crate::pool::Pool;
 use crate::raster::Canvas;
-use crate::settings::{Axis, Colors, SelectionCriterion, SettingField, Settings};
+use crate::settings::{Axis, Colors, Mode, SelectionCriterion, SettingField, Settings};
 use crate::units;
 
 pub use ellipse::{
@@ -24,7 +24,7 @@ pub use preview::PreviewImage;
 
 use preview::Preview;
 
-use prepare::{Applied, ImageKey, Preparation, PreparedComputation};
+use prepare::{Applied, Content, ImageKey, Preparation, PreparedComputation};
 use run::{DriverStatus, Run};
 
 pub struct Workspace {
@@ -145,6 +145,34 @@ impl Workspace {
         self.change(|settings| settings.mono.colors = colors);
     }
 
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.change(|settings| settings.mode = mode);
+    }
+
+    /// Color of the board, with several threads.
+    pub fn set_board(&mut self, color: [u8; 3]) {
+        self.change(|settings| settings.multi.board = color);
+    }
+
+    /// Picks the thread of the palette the form edits.
+    pub fn select_thread(&mut self, thread: usize) {
+        self.change(|settings| settings.multi.select(thread));
+    }
+
+    /// Color of the selected thread of the palette.
+    pub fn set_thread_color(&mut self, color: [u8; 3]) {
+        self.change(|settings| settings.multi.thread_mut().color = color);
+    }
+
+    pub fn add_thread(&mut self) {
+        self.change(|settings| settings.multi.add());
+    }
+
+    /// Removes the selected thread of the palette.
+    pub fn remove_thread(&mut self) {
+        self.change(|settings| settings.multi.remove());
+    }
+
     pub fn set_units(&mut self, units: units::UnitSystem) {
         self.settings.units = units;
     }
@@ -161,7 +189,7 @@ impl Workspace {
             self.follow_physical_size(axis);
         }
         let image_changed =
-            settings.pixels() != before.pixels() || settings.mono.colors != before.mono.colors;
+            settings.pixels() != before.pixels() || Content::of(&settings) != Content::of(&before);
         if image_changed && !self.dragging_slider {
             self.commit_image();
         }
@@ -242,13 +270,13 @@ impl Workspace {
 
     // ---- Preparation ----
 
-    /// What the prepared image must match: the ellipse, the resolution and the
-    /// colors.
+    /// What the prepared image must match: the ellipse, the resolution and what
+    /// is read of it.
     fn image_key(&self) -> ImageKey {
         ImageKey {
             frame: self.ellipse.frame,
             pixels: self.settings.pixels(),
-            marks: self.settings.mono.colors.marks(),
+            content: Content::of(&self.settings),
         }
     }
 
@@ -456,7 +484,6 @@ impl ComputationTab {
     /// Starts computing with the prepared board.
     fn launch(&mut self, computation: PreparedComputation, pool: &Pool) {
         let rect = computation.rect();
-        let thickness = self.settings.thread_width_px(rect.width, rect.height);
         let threads = self.settings.threads;
         let total = threads as usize;
         let decay = prepare::build::decay_from(self.settings);
@@ -478,9 +505,9 @@ impl ComputationTab {
         self.run = Some(run);
         self.preview = Some(Preview::new(
             canvas,
-            thickness,
-            self.settings.mono.style.opacity,
-            self.settings.mono.colors,
+            &self.settings,
+            rect.width,
+            rect.height,
         ));
         self.state = ComputationState::Running;
     }
@@ -614,6 +641,45 @@ mod tests {
             let [board, thread] = [colors.board()[0], colors.thread()[0]].map(count);
             assert!(thread > 0 && board > thread, "{colors:?}: {board} {thread}");
         }
+    }
+
+    #[test]
+    fn several_threads_are_painted_with_their_colors() {
+        let mut workspace = workspace(64, 48);
+        workspace.set_mode(Mode::Multi);
+        workspace.set_board([10, 20, 30]);
+        workspace.start();
+        tick_until(&mut workspace, |w| {
+            w.computations()[0].state() == &ComputationState::Finished
+        });
+        tick_until(&mut workspace, |w| !w.needs_tick());
+
+        let image = workspace.take_preview(0).expect("no preview");
+        let shows = |[r, g, b]: [u8; 3]| image.pixels.chunks_exact(4).any(|p| p == [r, g, b, 255]);
+        assert!(shows([10, 20, 30]), "no board");
+        let threads = workspace.settings().multi.threads();
+        let shown = threads.iter().filter(|t| shows(t.color)).count();
+        assert!(shown > 2, "{shown} colors");
+    }
+
+    #[test]
+    fn each_mode_keeps_its_own_threads() {
+        let mut workspace = workspace(64, 48);
+        workspace.set_field(SettingField::ThreadOpacity, 0.5);
+        workspace.set_mode(Mode::Multi);
+        assert_eq!(
+            workspace.preparation.requested_key(),
+            Some(workspace.image_key())
+        );
+        workspace.select_thread(1);
+        workspace.set_field(SettingField::ThreadOpacity, 0.7);
+        let opacities = |w: &Workspace| -> Vec<f32> {
+            let palette = w.settings().palette();
+            palette.iter().map(|t| t.style.opacity).collect()
+        };
+        assert_eq!(opacities(&workspace), [1., 0.7, 1., 1., 1.]);
+        workspace.set_mode(Mode::Mono);
+        assert_eq!(opacities(&workspace), [0.5]);
     }
 
     #[test]

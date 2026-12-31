@@ -5,8 +5,8 @@ use uom::si::f32::Length;
 
 use crate::units::UnitSystem;
 
-use super::Settings;
 use super::length::LengthSpec;
+use super::{Mode, Settings};
 
 /// One of the values edited in the settings view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,8 +14,12 @@ pub enum SettingField {
     Nails,
     MinDistance,
     Radius,
+    /// Of the thread being edited, with several.
     ThreadWidth,
+    /// Of the thread being edited, with several.
     ThreadOpacity,
+    /// Only with several threads.
+    Rings,
     Threads,
     Decay,
     Width,
@@ -26,12 +30,13 @@ pub enum SettingField {
 }
 
 impl SettingField {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Nails,
         Self::MinDistance,
         Self::Radius,
         Self::ThreadWidth,
         Self::ThreadOpacity,
+        Self::Rings,
         Self::Threads,
         Self::Decay,
         Self::Width,
@@ -40,6 +45,11 @@ impl SettingField {
         Self::ResolutionWidth,
         Self::ResolutionHeight,
     ];
+
+    /// Whether the field means anything in `mode`.
+    pub fn is_used(self, mode: Mode) -> bool {
+        self != Self::Rings || mode == Mode::Multi
+    }
 
     /// Whether the field lives in the advanced section.
     pub fn is_advanced(self) -> bool {
@@ -56,6 +66,7 @@ impl SettingField {
             Self::Radius => t!("settings.radius.label"),
             Self::ThreadWidth => t!("settings.thread_width.label"),
             Self::ThreadOpacity => t!("settings.thread_opacity.label"),
+            Self::Rings => t!("settings.rings.label"),
             Self::Threads => t!("settings.threads.label"),
             Self::Decay => t!("settings.decay.label"),
             Self::Width => t!("settings.width.label"),
@@ -74,6 +85,7 @@ impl SettingField {
             Self::Radius => t!("settings.radius.hint"),
             Self::ThreadWidth => t!("settings.thread_width.hint"),
             Self::ThreadOpacity => t!("settings.thread_opacity.hint"),
+            Self::Rings => t!("settings.rings.hint"),
             Self::Threads => t!("settings.threads.hint"),
             Self::Decay => t!("settings.decay.hint"),
             Self::Width => t!("settings.width.hint"),
@@ -108,6 +120,7 @@ impl SettingField {
         match self {
             Self::Nails
             | Self::MinDistance
+            | Self::Rings
             | Self::Threads
             | Self::ResolutionWidth
             | Self::ResolutionHeight => 0,
@@ -132,8 +145,9 @@ impl SettingField {
             Self::Nails => settings.nail_count as f64,
             Self::MinDistance => settings.min_nail_distance as f64,
             Self::Radius => length(settings.nail_radius),
-            Self::ThreadWidth => length(settings.mono.style.width),
-            Self::ThreadOpacity => f64::from(settings.mono.style.opacity),
+            Self::ThreadWidth => length(settings.style().width),
+            Self::ThreadOpacity => f64::from(settings.style().opacity),
+            Self::Rings => f64::from(settings.multi.rings),
             Self::Threads => f64::from(settings.threads),
             Self::Decay => f64::from(settings.decay),
             Self::Width => length(settings.width),
@@ -151,6 +165,7 @@ impl SettingField {
                 let max = (settings.nail_count.saturating_sub(1) / 2).max(1);
                 (1., max as f64)
             }
+            Self::Rings => (1., 12.),
             Self::Threads => (1., 100_000.),
             Self::ThreadOpacity => (0.05, 1.),
             Self::Decay | Self::Alpha => (0., 1.),

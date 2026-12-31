@@ -273,10 +273,10 @@ mod tests {
     use image::RgbaImage;
 
     use super::*;
-    use crate::settings::{SelectionCriterion, Settings};
+    use crate::settings::{Mode, SelectionCriterion, SettingField, Settings};
     use super::super::ellipse::EllipseFrame;
     use super::super::prepare::build::{build_computation, decay_from};
-    use super::super::prepare::crop::{ImageKey, prepare_image};
+    use super::super::prepare::crop::{Content, ImageKey, prepare_image};
     use crate::units::LengthUnit;
 
     fn test_settings(threads: u32) -> Settings {
@@ -296,7 +296,7 @@ mod tests {
         let key = ImageKey {
             frame: EllipseFrame::FULL,
             pixels: settings.pixels(),
-            marks: settings.mono.colors.marks(),
+            content: Content::of(&settings),
         };
         let image = prepare_image(&image, key).ok().expect("no image");
         let cancel = AtomicBool::new(false);
@@ -377,6 +377,42 @@ mod tests {
                 );
                 assert_eq!(run.published(), 50);
             }
+        }
+    }
+
+    #[test]
+    fn several_threads_run_with_every_walker_and_criterion() {
+        let pool = Pool::new();
+        for (cached, criterion, rings) in [
+            (false, SelectionCriterion::Mean, 1),
+            (true, SelectionCriterion::Mean, 3),
+            (false, SelectionCriterion::SquaredError, 3),
+            (true, SelectionCriterion::SquaredError, 1),
+        ] {
+            let mut settings = test_settings(200);
+            settings.mode = Mode::Multi;
+            settings.apply(SettingField::ResolutionWidth, 128.);
+            settings.multi.board = [255, 0, 0];
+            settings.multi.rings = rings;
+            // One thread thicker than the others.
+            settings.apply(SettingField::ThreadWidth, 0.5);
+            settings.cached = cached;
+            settings.criterion = criterion;
+
+            let mut run = Run::start(
+                &pool,
+                computation_with(&pool, settings),
+                decay_from(settings),
+                settings.threads,
+            )
+            .unwrap();
+            wait_until(|| run.status() != DriverStatus::Running);
+            assert_eq!(run.status(), DriverStatus::Finished);
+            assert_eq!(run.published(), 200);
+            let palette = settings.palette().len();
+            let mut used =
+                |color| run.with_lines(|lines| lines.iter().any(|l| usize::from(l.color) == color));
+            assert!((0..palette).map(&mut used).filter(|&u| u).count() > 1);
         }
     }
 

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added (several threads in the application)
+- `string_art::multicolor`: the whole multicolor crate, for the selections and
+  the weightings.
+- `string_art_session` draws with several threads: `Settings::mode` and
+  `Settings::multi`, with the color of the board, the rings and up to 8 threads,
+  each with its color, width and opacity. A thinner thread wears the pixels out
+  in proportion to the widest one.
+
 ### Added (suggested threads)
 - `threads_for(coverage)` in `Multicolor` and `Monochrome`: the threads that
   cover that fraction of what the image asks for, given their thickness, their

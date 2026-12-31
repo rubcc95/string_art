@@ -8,8 +8,8 @@
 //! There are two caches:
 //!
 //! * The image stage crops the ellipse and rescales it to about 1 048 576
-//!   pixels. It depends only on the image and the ellipse frame, so no setting
-//!   invalidates it.
+//!   pixels. It depends only on the image and the ellipse frame, and on whether it is read in color, so few settings
+//!   invalidate it.
 //! * The computation stage builds the board from the prepared image. It depends
 //!   on the nail count, the minimum nail distance and the nail radius.
 //!
@@ -51,9 +51,10 @@ macro_rules! prep_log {
 pub mod build;
 pub mod crop;
 mod job;
+mod multi;
 
 pub use build::PreparedComputation;
-pub use crop::ImageKey;
+pub use crop::{Content, ImageKey};
 pub use job::Prepared;
 
 use crop::PreparedImage;
@@ -402,7 +403,7 @@ mod tests {
         Arc::new(PreparedImage {
             width: 2,
             height: 2,
-            weights: vec![Frac::ZERO; 4],
+            pixels: crop::Pixels::Weights(vec![Frac::ZERO; 4]),
             _lease: memory::try_lease(4 * size_of::<Frac>()).unwrap(),
         })
     }
@@ -432,7 +433,7 @@ mod tests {
         ImageKey {
             frame,
             pixels: 1 << 20,
-            marks: Marks::Dark,
+            content: Content::Weights(Marks::Dark),
         }
     }
 
@@ -449,10 +450,10 @@ mod tests {
         assert!(!preparation.has_image_for(ImageKey {
             frame: EllipseFrame::FULL,
             pixels: 2 << 20,
-            marks: Marks::Dark,
+            content: Content::Weights(Marks::Dark),
         }));
         assert!(!preparation.has_image_for(ImageKey {
-            marks: Marks::Light,
+            content: Content::Weights(Marks::Light),
             ..key(EllipseFrame::FULL)
         }));
     }

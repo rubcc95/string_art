@@ -8,21 +8,24 @@ use std::sync::{
 
 use rust_i18n::t;
 use string_art::{
-    Board, Cached, Clip, Criterion, Decay, Ellipse, Frac, Mean, Monochrome, SquaredError,
+    Board, Cached, Clip, Criterion, Decay, Ellipse, Frac, Mean, Monochrome, Schedule, SquaredError,
     SquaredErrorAlpha, Walk,
     computation::ComputationExecutor,
     ellipse,
     geometry::Rect,
-    nails::{Anchor, Circular, NailShape, Point},
+    nails::{Circular, NailShape, Point},
 };
 
 use crate::memory::{self, Lease};
 use crate::pool::PoolExec;
-use crate::settings::{SelectionCriterion, Settings};
+use crate::settings::{Mode, SelectionCriterion, Settings};
 
-use super::super::computation::{Computation, LineLegend, NailLegend, Ready, Startable};
-use super::crop::PreparedImage;
+use super::super::computation::{
+    Computation, IntoSchedule, LineLegend, NailLegend, Ready, Startable,
+};
+use super::crop::{Pixels, PreparedImage};
 use super::job::{PrepareError, out_of_memory};
+use super::multi::multicolor;
 
 /// A prepared board, walker, criterion and schedule together with the share of
 /// the memory budget they hold. Turning it into a [`RunningComputation`] via
@@ -90,8 +93,8 @@ impl DerefMut for RunningComputation {
 
 /// Bytes a computation built with `settings` on an image of `pixels` holds:
 /// the board, the flag of every drawn segment, its own copy of the weights
-/// and, for the squared error, the per-pixel reductions. `None` if the nail
-/// settings are invalid.
+/// and, for the squared error, the per-pixel reductions, both once per color.
+/// `None` if the nail settings are invalid.
 ///
 /// The line cache is not included: its size depends on the length of every
 /// segment, so it is only known, and leased, once the board is built.
@@ -99,6 +102,12 @@ pub fn computation_bytes(settings: &Settings, pixels: usize) -> Option<usize> {
     let maps = match settings.criterion {
         SelectionCriterion::Mean => 1,
         SelectionCriterion::SquaredError => 2,
+    };
+    // Several threads also take, while they are prepared, the weights of the
+    // board and a byte per pixel for its color and another for its ring.
+    let (maps, extra) = match settings.mode {
+        Mode::Mono => (maps, 0),
+        Mode::Multi => (maps * settings.multi.threads().len() + 1, 2),
     };
     let (count, min) = (settings.nail_count, settings.min_nail_distance);
     let (board, segments) = if settings.point_nails() {
@@ -114,7 +123,7 @@ pub fn computation_bytes(settings: &Settings, pixels: usize) -> Option<usize> {
     };
     board
         .checked_add(segments.checked_mul(size_of::<bool>())?)?
-        .checked_add(pixels.checked_mul(size_of::<Frac>())?.checked_mul(maps)?)
+        .checked_add(pixels.checked_mul(size_of::<Frac>().checked_mul(maps)? + extra)?)
 }
 
 /// The error shown when the line cache does not fit in memory.
@@ -160,7 +169,7 @@ where
 
     // The whole computation is leased before anything is allocated. Invalid
     // nail settings have no estimate; `Ellipse` reports them below.
-    let bytes = computation_bytes(&settings, image.weights.len()).unwrap_or(0);
+    let bytes = computation_bytes(&settings, image.width * image.height).unwrap_or(0);
     let lease = memory::try_lease(bytes).ok_or_else(|| out_of_memory(bytes))?;
 
     let ellipse = Ellipse::new_with_cancel(
@@ -180,44 +189,37 @@ where
         return Err(PrepareError::Cancelled);
     }
 
-    // The computation consumes its weights, so it gets its own copy; the
-    // prepared image stays cached for the next build.
-    let mut weights = Vec::new();
-    weights
-        .try_reserve_exact(image.weights.len())
-        .map_err(|_| out_of_memory(bytes))?;
-    weights.extend_from_slice(&image.weights);
-
     let rect = Rect::new(image.height, image.width);
-    let schedule = Monochrome::new(rect, weights, settings.threads);
-    let legend: Arc<dyn LineLegend> =
-        Arc::new(NailLegend::<N>::new(vec![settings.mono.colors.thread()]));
+    let colors = settings.palette().iter().map(|t| t.color).collect();
+    let legend: Arc<dyn LineLegend> = Arc::new(NailLegend::<N>::new(colors));
 
-    let mut cache_lease = None;
-    let walk = if settings.cached {
-        // `estimate` is an upper bound of the cache, known without building it.
-        let estimate = Cached::estimate(ellipse.segments());
-        let mut lease = memory::try_lease(estimate).ok_or_else(|| cache_out_of_memory(estimate))?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(PrepareError::Cancelled);
+    let (startable, cache_lease) = match &image.pixels {
+        Pixels::Weights(source) => {
+            // The computation consumes its weights, so it gets its own copy;
+            // the prepared image stays cached for the next build.
+            let mut weights = Vec::new();
+            weights
+                .try_reserve_exact(source.len())
+                .map_err(|_| out_of_memory(bytes))?;
+            weights.extend_from_slice(source);
+            let schedule = Monochrome::new(rect, weights, settings.threads);
+            let parts = Parts {
+                exec,
+                board: ellipse,
+                schedule,
+            };
+            parts.walk(&settings, rect, cancel)?
         }
-        let walk = Cached::from_segments(ellipse.segments(), rect, estimate)
-            .map_err(|error| cache_out_of_memory(error.needed))?;
-        lease.shrink_to(walk.bytes());
-        cache_lease = Some(lease);
-        Some(walk)
-    } else {
-        None
-    };
-
-    let parts = Parts {
-        exec,
-        board: ellipse,
-        schedule,
-    };
-    let startable = match walk {
-        Some(cached) => parts.with_walk(&settings, cached),
-        None => parts.with_walk(&settings, Clip::new()),
+        Pixels::Colors(source) => {
+            let schedule = multicolor(source, &ellipse, &settings)
+                .map_err(|error| PrepareError::Message(error.to_string()))?;
+            let parts = Parts {
+                exec,
+                board: ellipse,
+                schedule,
+            };
+            parts.walk(&settings, rect, cancel)?
+        }
     };
 
     Ok(PreparedComputation {
@@ -229,17 +231,43 @@ where
 }
 
 /// Everything a computation needs except the walker and the criterion, which
-/// pick its type, together with the nails.
-struct Parts<B> {
+/// pick its type, together with the nails and the schedule.
+struct Parts<B, P> {
     exec: PoolExec,
     board: B,
-    schedule: Monochrome,
+    schedule: P,
 }
 
-impl<B> Parts<B>
+impl<N, P> Parts<Ellipse<N>, P>
 where
-    B: Board<Anchor = Anchor> + Send + Sync + 'static,
+    N: NailShape + 'static,
+    Ellipse<N>: Send + Sync + 'static,
+    P: IntoSchedule + 'static,
+    P::Schedule: Send,
+    <P::Schedule as Schedule>::Plane: Send + Sync,
 {
+    /// Picks the walker of `settings`, with the budget share of its cache.
+    fn walk(
+        self,
+        settings: &Settings,
+        rect: Rect<usize>,
+        cancel: &AtomicBool,
+    ) -> Result<(Box<dyn Startable>, Option<Lease<'static>>), PrepareError> {
+        if !settings.cached {
+            return Ok((self.with_walk(settings, Clip::new()), None));
+        }
+        // `estimate` is an upper bound of the cache, known without building it.
+        let estimate = Cached::estimate(self.board.segments());
+        let mut lease = memory::try_lease(estimate).ok_or_else(|| cache_out_of_memory(estimate))?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(PrepareError::Cancelled);
+        }
+        let walk = Cached::from_segments(self.board.segments(), rect, estimate)
+            .map_err(|error| cache_out_of_memory(error.needed))?;
+        lease.shrink_to(walk.bytes());
+        Ok((self.with_walk(settings, walk), Some(lease)))
+    }
+
     /// Picks the criterion of `settings` for `walk`.
     fn with_walk<W>(self, settings: &Settings, walk: W) -> Box<dyn Startable>
     where
@@ -260,8 +288,8 @@ where
     where
         W: Walk + 'static,
         C: Criterion + 'static,
-        PoolExec: ComputationExecutor<B, W, C>,
-        Ready<B, W, C, Monochrome, PoolExec>: Startable,
+        PoolExec: ComputationExecutor<Ellipse<N>, W, C, <P::Schedule as Schedule>::Plane>,
+        Ready<Ellipse<N>, W, C, P, PoolExec>: Startable,
     {
         Box::new(Ready {
             exec: self.exec,
@@ -273,10 +301,15 @@ where
     }
 }
 
-/// What each thread wears out with `settings`: its opacity scales the decay, and goes in here
-/// so that changing it does not rebuild the computation.
+/// What an opaque thread wears out with `settings`. The opacity of the only
+/// thread goes in here, so that changing it does not rebuild the computation;
+/// several bring their own in the schedule.
 pub fn decay_from(settings: Settings) -> Decay {
-    Decay::Flat(frac(settings.decay)).with_opacity(settings.mono.style.opacity)
+    let decay = Decay::Flat(frac(settings.decay));
+    match settings.mode {
+        Mode::Mono => decay.with_opacity(settings.mono.style.opacity),
+        Mode::Multi => decay,
+    }
 }
 
 fn frac(value: f32) -> Frac {
