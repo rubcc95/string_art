@@ -8,7 +8,7 @@
 //! * With `panic = "abort"` (wasm) nothing can stop the thread from dying, but
 //!   the panic hook still runs on it before the abort. The hook walks the
 //!   `guarded` calls active on that thread and runs their `on_panic`, so the
-//!   code waiting for the work (a `for_each`, the main thread) is released
+//!   code waiting for the work (an `execute`, the main thread) is released
 //!   instead of waiting forever. `guarded` itself never returns in that case.
 //!
 //! Panics outside any `guarded` call are not expected; they raise the flag

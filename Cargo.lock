@@ -5085,10 +5085,11 @@ dependencies = [
  "string_art_nail_circular",
  "string_art_nail_point",
  "string_art_nails",
+ "string_art_pool",
  "string_art_raster",
+ "string_art_rayon",
  "string_art_serial",
  "string_art_squared_error",
- "string_art_threads",
 ]
 
 [[package]]

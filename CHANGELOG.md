@@ -59,6 +59,21 @@
 - `Color::a()`, straight and opaque by default. `[T; 4]`, `(T, T, T, T)` and
   `image::Rgba<T>` are colors.
 
+### Changed (executors)
+- `Executor` decides how to split the work. `Executor<T, W>` is now
+  `Executor<W>`, with a single method: `execute(len, work)` evaluates `0..len`
+  once and returns the merged result. `workers` and `for_each` are gone, and
+  with them the requirement of passing one buffer per worker.
+- `Work<T>` is now `Work`, with an `Output`, `run(range)` and `merge(left,
+  right)`. Closures no longer implement it: build one with `work_fn(run,
+  merge)`. `computation::Slot` is gone.
+- `string_art_executor` gains `block` (the range of each block) and
+  `assert_contract` (a check for the tests of the backends), and `string_art`
+  re-exports it as `executor`.
+- The default parallel backend of `string_art` is `string_art_pool`: the
+  feature `threads` and `ThreadsExec` are replaced by `pool`, `Pool` and
+  `PoolExec`. `string_art_threads` is still available as a crate of its own.
+
 ### Performance
 - `Rect::for_each_pixel_index_in_segment` advances the index of the pixel
   directly for segments inside the rectangle, instead of multiplying on every

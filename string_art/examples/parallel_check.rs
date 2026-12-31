@@ -1,4 +1,4 @@
-//! Compares the serial backend with the standard-thread backend.
+//! Compares the serial backend with the pool backend.
 //!
 //! Both must produce exactly the same steps; if the work distribution changes,
 //! the example exits with an error. It also prints how long each run takes, so
@@ -14,7 +14,6 @@ use string_art::computation::ComputationExecutor;
 use string_art::geometry::Rect;
 use string_art::nails;
 use string_art::*;
-use string_art::{SerialExec, ThreadsExec};
 
 const SIZE: u32 = 256;
 const NAILS: usize = 64;
@@ -75,10 +74,10 @@ fn main() {
     let serial = run(SerialExec);
     let serial_ms = start.elapsed().as_secs_f64() * 1000.0;
 
-    let par = ThreadsExec::auto();
-    let workers = par.threads();
+    let pool = Pool::new();
+    let workers = pool.workers();
     let start = Instant::now();
-    let parallel = run(par);
+    let parallel = run(pool.executor());
     let parallel_ms = start.elapsed().as_secs_f64() * 1000.0;
 
     println!(
@@ -87,7 +86,7 @@ fn main() {
         serial.len()
     );
     println!(
-        "threads:{:>8.1} ms  ({} steps, {workers} threads)",
+        "pool:   {:>8.1} ms  ({} steps, {workers} threads)",
         parallel_ms,
         parallel.len()
     );

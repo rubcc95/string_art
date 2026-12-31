@@ -12,15 +12,9 @@ use string_art::*;
 #[derive(Clone, Copy)]
 struct Serial;
 
-impl<T, W: Work<T>> Executor<T, W> for Serial {
-    fn workers(&self) -> usize {
-        1
-    }
-
-    fn for_each(&self, buffers: &mut [T], work: W) {
-        for (index, buffer) in buffers.iter_mut().enumerate() {
-            work.run(index, buffer);
-        }
+impl<W: Work> Executor<W> for Serial {
+    fn execute(&self, len: usize, work: W) -> W::Output {
+        work.run(0..len)
     }
 }
 

@@ -12,21 +12,22 @@ use crate::plane::Plane;
 use crate::schedule::Schedule;
 use crate::walk::Walk;
 
-pub use search::{Best, Search, Slot};
+pub use search::{Best, Search};
 
 /// An executor that can run the search of a computation on board `B`, walker
 /// `W`, criterion `C` and plane `P`.
-pub trait ComputationExecutor<B: Board, W, C: Criterion, P: Plane = Vec<Frac>>:
-    for<'a> Executor<Slot<B::Anchor, C::Score>, Search<'a, B, W, C, P>>
+pub trait ComputationExecutor<B: Board, W: Walk, C: Criterion, P: Plane = Vec<Frac>>:
+    for<'a> Executor<Search<'a, B, W, C, P>>
 {
 }
 
 impl<X, B, W, C, P> ComputationExecutor<B, W, C, P> for X
 where
     B: Board,
+    W: Walk,
     C: Criterion,
     P: Plane,
-    X: for<'a> Executor<Slot<B::Anchor, C::Score>, Search<'a, B, W, C, P>>,
+    X: for<'a> Executor<Search<'a, B, W, C, P>>,
 {
 }
 
@@ -42,7 +43,7 @@ mod search {
     use crate::plane::Plane;
     use crate::walk::Walk;
 
-    /// The best candidate of a batch.
+    /// The best candidate of a range.
     #[derive(Clone, Debug)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     pub struct Best<A, S> {
@@ -51,10 +52,8 @@ mod search {
         pub score: S,
     }
 
-    /// What every batch of the search writes.
-    pub type Slot<A, S> = Option<Best<A, S>>;
-
-    /// The search of the best candidate from one anchor, split in batches.
+    /// The search of the best candidate from one anchor. Its positions are the
+    /// candidates of the anchor.
     pub struct Search<'a, B: Board, W, C: Criterion, P = Vec<Frac>> {
         pub(super) board: &'a B,
         pub(super) walk: &'a W,
@@ -65,37 +64,30 @@ mod search {
         pub(super) state: &'a C::State,
         pub(super) rect: Rect<usize>,
         pub(super) width: f32,
-        pub(super) degree: usize,
-        pub(super) per_batch: usize,
         pub(super) cancel: Option<&'a AtomicBool>,
     }
 
-    impl<B: Board, W, C: Criterion, P> Search<'_, B, W, C, P> {
-        /// The candidates of batch `index`.
-        #[inline]
-        fn range(&self, index: usize) -> Range<usize> {
-            let start = index.saturating_mul(self.per_batch).min(self.degree);
-            start..start.saturating_add(self.per_batch).min(self.degree)
-        }
-    }
-
-    impl<B, W, C, P> Work<Slot<B::Anchor, C::Score>> for Search<'_, B, W, C, P>
+    impl<B, W, C, P> Work for Search<'_, B, W, C, P>
     where
         B: Board,
         W: Walk,
         C: Criterion,
         P: Plane,
     {
-        fn run(&self, index: usize, best: &mut Slot<B::Anchor, C::Score>) {
-            *best = None;
+        type Output = Option<Best<B::Anchor, C::Score>>;
+
+        /// The best candidate of `range`, or `None` if they are all drawn or the
+        /// search was cancelled.
+        fn run(&self, range: Range<usize>) -> Self::Output {
             if self
                 .cancel
                 .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
             {
-                return;
+                return None;
             }
+            let mut best: Self::Output = None;
             let (criterion, state, plane) = (self.criterion, self.state, self.plane);
-            for candidate in self.board.neighbors(self.anchor, self.range(index)) {
+            for candidate in self.board.neighbors(self.anchor, range) {
                 if self.used[candidate.id] {
                     continue;
                 }
@@ -112,17 +104,33 @@ mod search {
                 );
                 let score = criterion.finish(state, acc);
 
-                let better = match best {
+                let better = match &best {
                     Some(current) => (score, candidate.id) > (current.score, current.id),
                     None => true,
                 };
                 if better {
-                    *best = Some(Best {
+                    best = Some(Best {
                         id: candidate.id,
                         anchor: candidate.anchor,
                         score,
                     });
                 }
+            }
+            best
+        }
+
+        /// The best of both. The ids are unique, so there are no ties and it
+        /// does not matter how the candidates were split.
+        fn merge(&self, left: Self::Output, right: Self::Output) -> Self::Output {
+            match (left, right) {
+                (Some(left), Some(right)) => {
+                    if (right.score, right.id) > (left.score, left.id) {
+                        Some(right)
+                    } else {
+                        Some(left)
+                    }
+                }
+                (left, right) => left.or(right),
             }
         }
     }
@@ -171,7 +179,6 @@ pub struct Computation<B: Board, W, C: Criterion, S: Schedule, X> {
     states: Vec<C::State>,
     /// Segments already drawn, by id.
     used: Vec<bool>,
-    bufs: Vec<Slot<B::Anchor, C::Score>>,
 }
 
 impl<B: Board, W, C: Criterion, S: Schedule, X> Computation<B, W, C, S, X> {
@@ -225,7 +232,6 @@ fn search<B, W, C, P, X>(
     walk: &W,
     criterion: &C,
     used: &[bool],
-    bufs: &mut [Slot<B::Anchor, C::Score>],
     anchor: &B::Anchor,
     state: &C::State,
     plane: &P,
@@ -240,7 +246,6 @@ where
     P: Plane,
     X: ComputationExecutor<B, W, C, P>,
 {
-    let degree = board.degree(anchor);
     let work = Search {
         board,
         walk,
@@ -251,14 +256,9 @@ where
         state,
         rect,
         width,
-        degree,
-        per_batch: degree.div_ceil(bufs.len()),
         cancel,
     };
-    exec.for_each(bufs, work);
-    bufs.iter_mut()
-        .filter_map(Option::take)
-        .max_by(|a, b| (a.score, a.id).cmp(&(b.score, b.id)))
+    exec.execute(board.degree(anchor), work)
 }
 
 /// Draws segment `id` on `plane`: decays its pixels and keeps the criterion in
@@ -320,7 +320,6 @@ where
         decay: Decay,
         cancel: &AtomicBool,
     ) -> Result<Self, Cancelled> {
-        let workers = exec.workers().max(1);
         let rect = schedule.rect();
         let layer_count = schedule.layers().len();
         let decays: Vec<Decay> = (0..layer_count)
@@ -330,7 +329,6 @@ where
         let mut anchors = vec![start; layer_count];
         let mut states = Vec::with_capacity(layer_count);
         let used = vec![false; board.len()];
-        let mut bufs = vec![None; workers];
 
         for (index, (plane, width)) in schedule.layers().enumerate() {
             assert_eq!(plane.len(), rect.area(), "plane must cover schedule rect");
@@ -344,7 +342,6 @@ where
                 &walk,
                 &criterion,
                 &used,
-                &mut bufs,
                 &anchors[index],
                 &state,
                 plane,
@@ -371,7 +368,6 @@ where
             anchors,
             states,
             used,
-            bufs,
         })
     }
 
@@ -407,7 +403,6 @@ where
             &self.walk,
             &self.criterion,
             &self.used,
-            &mut self.bufs,
             &self.anchors[layer],
             &self.states[layer],
             active.plane,

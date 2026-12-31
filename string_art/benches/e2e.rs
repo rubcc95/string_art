@@ -20,9 +20,10 @@ use string_art::geometry::Rect;
 use string_art::nails::Circular;
 use string_art::walk::{Cached, Clip};
 use string_art::{
-    Board, Computation, Criterion, Decay, Ellipse, Frac, Mean, Monochrome, SerialExec,
-    SquaredError, SquaredErrorAlpha, ThreadsExec, Walk,
+    Board, Computation, Criterion, Decay, Ellipse, Frac, Mean, Monochrome, Pool, SerialExec,
+    SquaredError, SquaredErrorAlpha, Walk,
 };
+use string_art_rayon::RayonExec;
 
 type BenchBoard = Ellipse<Circular>;
 
@@ -63,8 +64,13 @@ where
     C: Criterion,
     W: Walk,
 {
-    let ellipse = Ellipse::new(Rect::new(size as f32, size as f32), Circular(0.1), nails, min)
-        .expect("board");
+    let ellipse = Ellipse::new(
+        Rect::new(size as f32, size as f32),
+        Circular(0.1),
+        nails,
+        min,
+    )
+    .expect("board");
     let rect = Rect::new(size, size);
     let schedule = Monochrome::new(rect, weights(size), steps);
     let setup = Instant::now();
@@ -84,7 +90,11 @@ where
     let mut n = 0u32;
     for step in computation {
         let step = step.expect("step");
-        for v in [step.segment.start.x, step.segment.start.y, step.segment.end.x] {
+        for v in [
+            step.segment.start.x,
+            step.segment.start.y,
+            step.segment.end.x,
+        ] {
             hash = (hash ^ u64::from(v.to_bits())).wrapping_mul(0x100_0000_01b3);
         }
         n += 1;
@@ -111,7 +121,10 @@ fn main() {
     let steps = env("E2E_STEPS", 600) as u32;
     let reps = env("E2E_REPS", 5);
     println!("size {size}, nails {nails}, min {min}, steps {steps}, best of {reps}");
-    println!("{:<34} {:>11} {:>10}  checksum", "row", "ms/step", "setup ms");
+    println!(
+        "{:<34} {:>11} {:>10}  checksum",
+        "row", "ms/step", "setup ms"
+    );
 
     let only = std::env::var("E2E_ONLY").unwrap_or_default();
     macro_rules! row {
@@ -119,7 +132,12 @@ fn main() {
             if $label.contains(only.as_str()) {
                 let (ms, setup, hash) =
                     best(reps, || run($exec, $crit, $walk, size, nails, min, steps));
-                println!("{:<34} {:>11.4} {:>10.1}  {hash:016x}", $label, ms, setup * 1e3);
+                println!(
+                    "{:<34} {:>11.4} {:>10.1}  {hash:016x}",
+                    $label,
+                    ms,
+                    setup * 1e3
+                );
             }
         }};
     }
@@ -131,12 +149,30 @@ fn main() {
 
     row!("serial  clip   mean", SerialExec, Mean, clip);
     row!("serial  clip   sq", SerialExec, SquaredError, clip);
-    row!("serial  clip   sq-alpha.5", SerialExec, SquaredErrorAlpha::new(0.5), clip);
+    row!(
+        "serial  clip   sq-alpha.5",
+        SerialExec,
+        SquaredErrorAlpha::new(0.5),
+        clip
+    );
     row!("serial  cached mean", SerialExec, Mean, cached);
     row!("serial  cached sq", SerialExec, SquaredError, cached);
-    row!("serial  cached sq-alpha.5", SerialExec, SquaredErrorAlpha::new(0.5), cached);
-    row!("threads clip   mean", ThreadsExec::auto(), Mean, clip);
-    row!("threads clip   sq", ThreadsExec::auto(), SquaredError, clip);
-    row!("threads cached mean", ThreadsExec::auto(), Mean, cached);
-    row!("threads cached sq", ThreadsExec::auto(), SquaredError, cached);
+    row!(
+        "serial  cached sq-alpha.5",
+        SerialExec,
+        SquaredErrorAlpha::new(0.5),
+        cached
+    );
+
+    // The threads of a `Pool` live as long as the process: one for every row.
+    let pool = Pool::new();
+    row!("pool    clip   mean", pool.executor(), Mean, clip);
+    row!("pool    clip   sq", pool.executor(), SquaredError, clip);
+    row!("pool    cached mean", pool.executor(), Mean, cached);
+    row!("pool    cached sq", pool.executor(), SquaredError, cached);
+    let rayon = RayonExec::auto();
+    row!("rayon   clip   mean", rayon.clone(), Mean, clip);
+    row!("rayon   clip   sq", rayon.clone(), SquaredError, clip);
+    row!("rayon   cached mean", rayon.clone(), Mean, cached);
+    row!("rayon   cached sq", rayon.clone(), SquaredError, cached);
 }

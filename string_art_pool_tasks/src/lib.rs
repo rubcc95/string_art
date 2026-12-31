@@ -2,7 +2,7 @@
 //!
 //! [`TaskPool`] wraps a [`Pool`] with an [`IdleWork`] queue backed by
 //! `concurrent_queue::ConcurrentQueue`, so workers run general background tasks
-//! whenever no `for_each` batch is active, while keeping [`PoolExec`] identical
+//! whenever no batch is active, while keeping [`PoolExec`] identical
 //! to the base crate.
 
 use std::sync::Arc;
@@ -58,7 +58,7 @@ impl IdleWork for TaskQueue {
     }
 }
 
-/// Thread pool supporting both lock-free `for_each` batches (via [`PoolExec`])
+/// Thread pool supporting both lock-free batches (via [`PoolExec`])
 /// and general background tasks (via [`Self::spawn`]).
 #[derive(Clone)]
 pub struct TaskPool {
@@ -135,7 +135,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use string_art_executor::Executor;
+    use string_art_executor::{Executor, Positions, assert_contract};
 
     use super::*;
 
@@ -155,14 +155,12 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let pool_exec = pool.executor();
         std::thread::spawn(move || {
-            let mut bufs = vec![0usize; WORKERS];
-            pool_exec.for_each(&mut bufs, |index, buf: &mut usize| *buf = index + 1);
-            let _ = tx.send(bufs);
+            let _ = tx.send(pool_exec.execute(100, Positions));
         });
-        let bufs = rx.recv_timeout(Duration::from_secs(10));
+        let positions = rx.recv_timeout(Duration::from_secs(10));
         drop(release);
-        let bufs = bufs.expect("for_each waited for helpers that could not start");
-        assert!(bufs.iter().enumerate().all(|(i, &b)| b == i + 1), "{bufs:?}");
+        let positions = positions.expect("execute waited for helpers that could not start");
+        assert!(positions.into_iter().eq(0..100));
     }
 
     #[test]
@@ -178,19 +176,15 @@ mod tests {
     }
 
     #[test]
-    fn pool_worker_calling_for_each_uses_fast_waiter() {
+    fn a_pool_worker_can_execute() {
         let pool = TaskPool::with_workers(WORKERS);
         let exec = pool.executor();
         let (tx, rx) = mpsc::channel();
         pool.spawn(move || {
-            let mut bufs = vec![0usize; WORKERS];
-            for _ in 0..200 {
-                exec.for_each(&mut bufs, |index, buf: &mut usize| *buf += index + 1);
-            }
-            let _ = tx.send(bufs);
+            assert_contract(&exec);
+            let _ = tx.send(());
         });
-        let bufs = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!(bufs, [200, 400, 600, 800]);
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
     }
 
     #[test]

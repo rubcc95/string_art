@@ -14,6 +14,8 @@
 //! | `squared-error`       | [`criterion::SquaredError`], [`criterion::SquaredErrorAlpha`] |
 //! | `monochrome`           | [`Monochrome`], [`Marks`]                      |
 //! | `multicolor`           | [`Multicolor`]                                 |
+//! | `serial`              | [`SerialExec`]                                |
+//! | `pool`                | [`Pool`] and its [`PoolExec`]                 |
 //!
 //! Both walkers take a [`walk::Raster`]: [`walk::Line`] or, to anti-alias a
 //! thread of any width, [`walk::Strip`].
@@ -28,8 +30,8 @@
 pub use string_art_color as color;
 pub use string_art_core::{
     ActiveLayer, Candidate, Coverage, Criterion, Decay, Executor, Frac, Plane, Scalar, Schedule,
-    SegmentId, Walk, Work, board, computation, coverage, geometry, plane, scalar_from_frac,
-    schedule,
+    SegmentId, Walk, Work, board, computation, coverage, executor, geometry, plane,
+    scalar_from_frac, schedule,
 };
 #[cfg(feature = "ellipse")]
 pub use string_art_ellipse as ellipse;
@@ -89,10 +91,10 @@ pub use string_art_monochrome::{Marks, Monochrome};
 pub use string_art_multicolor::select::{SelectOptions, select_palette};
 #[cfg(feature = "multicolor")]
 pub use string_art_multicolor::{Multicolor, MulticolorSchedule, Plan, RingPlane, Thread};
+#[cfg(feature = "pool")]
+pub use string_art_pool::{Pool, PoolExec};
 #[cfg(feature = "serial")]
 pub use string_art_serial::SerialExec;
-#[cfg(feature = "threads")]
-pub use string_art_threads::ThreadsExec;
 #[cfg(feature = "clip")]
 pub use walk::Clip;
 #[cfg(any(feature = "cached", feature = "clip"))]

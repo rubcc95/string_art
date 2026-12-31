@@ -1,26 +1,134 @@
 //! Execution primitives shared by the computation core and its backends.
+//!
+//! A [`Work`] knows how to evaluate a range of positions and how to combine two
+//! results; an [`Executor`] decides how to split the positions, where to run
+//! every block and where to keep the partial results.
 
-/// A unit of work that can be run against one mutable buffer.
-pub trait Work<T> {
-    fn run(&self, index: usize, buffer: &mut T);
+use std::ops::Range;
+
+/// Work that can be split over the positions `0..len`.
+pub trait Work {
+    /// The result of a range. `Default` is the result of evaluating nothing.
+    type Output: Default;
+
+    /// Evaluates the positions of `range`.
+    fn run(&self, range: Range<usize>) -> Self::Output;
+
+    /// Combines the results of two contiguous ranges, `left` before `right`.
+    ///
+    /// It must be associative, with `Default` as its neutral element: how the
+    /// positions are split must not change the result.
+    fn merge(&self, left: Self::Output, right: Self::Output) -> Self::Output;
 }
 
-impl<T, F> Work<T> for F
-where
-    F: Fn(usize, &mut T),
-{
-    #[inline]
-    fn run(&self, index: usize, buffer: &mut T) {
-        self(index, buffer);
-    }
-}
-
-/// Executes typed work over independent mutable buffers.
+/// Runs a [`Work`].
 ///
 /// The bounds required to cross threads belong to each backend implementation,
 /// not to the core or to this trait.
-pub trait Executor<T, W: Work<T>> {
-    fn workers(&self) -> usize;
+pub trait Executor<W: Work> {
+    /// Evaluates every position of `0..len` exactly once and merges the partial
+    /// results in order.
+    ///
+    /// A backend that stops working after a panic may return `Default` without
+    /// evaluating anything; it must offer a way to find out.
+    fn execute(&self, len: usize, work: W) -> W::Output;
+}
 
-    fn for_each(&self, buffers: &mut [T], work: W);
+/// The range of block `index` when `0..len` is split into `blocks` contiguous
+/// blocks. Their sizes differ in one position at most; with more blocks than
+/// positions, the last ones are empty.
+#[inline]
+pub fn block(len: usize, blocks: usize, index: usize) -> Range<usize> {
+    debug_assert!(index < blocks);
+    let (size, extra) = (len / blocks, len % blocks);
+    let start = index * size + index.min(extra);
+    start..start + size + usize::from(index < extra)
+}
+
+/// A [`Work`] made of two closures. See [`work_fn`].
+#[derive(Clone, Copy, Debug)]
+pub struct WorkFn<R, M> {
+    run: R,
+    merge: M,
+}
+
+/// Builds a [`Work`] from the closures of [`Work::run`] and [`Work::merge`].
+pub fn work_fn<O, R, M>(run: R, merge: M) -> WorkFn<R, M>
+where
+    O: Default,
+    R: Fn(Range<usize>) -> O,
+    M: Fn(O, O) -> O,
+{
+    WorkFn { run, merge }
+}
+
+impl<O, R, M> Work for WorkFn<R, M>
+where
+    O: Default,
+    R: Fn(Range<usize>) -> O,
+    M: Fn(O, O) -> O,
+{
+    type Output = O;
+
+    #[inline]
+    fn run(&self, range: Range<usize>) -> O {
+        (self.run)(range)
+    }
+
+    #[inline]
+    fn merge(&self, left: O, right: O) -> O {
+        (self.merge)(left, right)
+    }
+}
+
+/// The work [`assert_contract`] runs: lists the positions it evaluates.
+#[derive(Clone, Copy, Debug)]
+pub struct Positions;
+
+impl Work for Positions {
+    type Output = Vec<usize>;
+
+    fn run(&self, range: Range<usize>) -> Vec<usize> {
+        range.collect()
+    }
+
+    fn merge(&self, mut left: Vec<usize>, right: Vec<usize>) -> Vec<usize> {
+        left.extend(right);
+        left
+    }
+}
+
+/// Checks the contract of [`Executor::execute`], for the tests of the backends:
+/// every position is evaluated once and merged in order, also with fewer
+/// positions than threads and with none.
+///
+/// # Panics
+///
+/// If `exec` breaks the contract.
+pub fn assert_contract(exec: &impl Executor<Positions>) {
+    for len in (0..70).chain([127, 128, 1000]) {
+        let positions = exec.execute(len, Positions);
+        assert!(
+            positions.iter().copied().eq(0..len),
+            "0..{len} was evaluated as {positions:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_cover_every_position_in_order_and_are_balanced() {
+        for blocks in 1..20 {
+            for len in 0..100 {
+                let ranges: Vec<_> = (0..blocks).map(|i| block(len, blocks, i)).collect();
+                assert!(ranges.iter().cloned().flatten().eq(0..len));
+                let sizes = ranges.iter().map(ExactSizeIterator::len);
+                let (min, max) = (sizes.clone().min(), sizes.max());
+                assert!(max.unwrap() - min.unwrap() <= 1, "{ranges:?}");
+            }
+        }
+    }
 }

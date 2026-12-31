@@ -13,15 +13,9 @@ use string_art::{
 #[derive(Clone, Copy)]
 struct Serial;
 
-impl<T, W: Work<T>> Executor<T, W> for Serial {
-    fn workers(&self) -> usize {
-        1
-    }
-
-    fn for_each(&self, buffers: &mut [T], work: W) {
-        for (index, buffer) in buffers.iter_mut().enumerate() {
-            work.run(index, buffer);
-        }
+impl<W: Work> Executor<W> for Serial {
+    fn execute(&self, len: usize, work: W) -> W::Output {
+        work.run(0..len)
     }
 }
 
@@ -160,14 +154,7 @@ fn cached_computation_matches_clip() {
             .collect::<Vec<_>>()
     };
 
-    let clip = Computation::new(
-        Serial,
-        ellipse(),
-        Clip::new(),
-        Mean,
-        schedule(),
-        decay,
-    );
+    let clip = Computation::new(Serial, ellipse(), Clip::new(), Mean, schedule(), decay);
     let clip_steps: Vec<_> = clip.map(|step| step.expect("step failed")).collect();
 
     let board = ellipse();
@@ -210,8 +197,12 @@ fn only_the_strip_covers_in_part() {
     let mut line_partial = false;
     let mut strip_partial = false;
     for (key, segment) in &segments {
-        line.for_each(&rect, *key, segment, 2.0, |_, c| line_partial |= c != Coverage::FULL);
-        clip.for_each(&rect, *key, segment, 2.0, |_, c| strip_partial |= c != Coverage::FULL);
+        line.for_each(&rect, *key, segment, 2.0, |_, c| {
+            line_partial |= c != Coverage::FULL
+        });
+        clip.for_each(&rect, *key, segment, 2.0, |_, c| {
+            strip_partial |= c != Coverage::FULL
+        });
     }
     assert!(!line_partial);
     assert!(strip_partial);
@@ -337,7 +328,11 @@ fn the_line_ignores_the_width() {
 type Trace = Vec<(f32, f32, f32, f32)>;
 
 /// The steps and the final weights of a run with a thread of `width`.
-fn run<W: Walk>(width: f32, decay: Decay, walk: impl FnOnce(&TestBoard) -> W) -> (Trace, Vec<Frac>) {
+fn run<W: Walk>(
+    width: f32,
+    decay: Decay,
+    walk: impl FnOnce(&TestBoard) -> W,
+) -> (Trace, Vec<Frac>) {
     let rect = Rect::new(SIZE, SIZE);
     let board = ellipse();
     let walk = walk(&board);
@@ -391,7 +386,9 @@ fn strip_computation_matches_between_clip_and_cached() {
     for decay in RUN_DECAYS {
         for width in [0.4f32, 1.0, 2.5] {
             let clip = run(width, decay, |_| Clip::with_raster(strip()));
-            let cached = run(width, decay, |board| strip_cache(board, rect, 64 * 1024 * 1024));
+            let cached = run(width, decay, |board| {
+                strip_cache(board, rect, 64 * 1024 * 1024)
+            });
             assert_eq!(clip, cached, "width {width}");
         }
     }
@@ -406,8 +403,8 @@ fn strip_cache_is_larger_and_budgeted() {
     assert!(wide.bytes() > line.bytes());
     let estimate = Cached::estimate_with(&strip(), board.segments());
     assert!(estimate >= wide.bytes());
-    let error = Cached::from_segments_with(strip(), board.segments(), rect, 16)
-        .expect_err("16 bytes");
+    let error =
+        Cached::from_segments_with(strip(), board.segments(), rect, 16).expect_err("16 bytes");
     assert!(error.needed > 16);
 }
 

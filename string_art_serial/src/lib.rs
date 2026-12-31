@@ -4,15 +4,10 @@ use string_art_executor::{Executor, Work};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SerialExec;
 
-impl<T, W: Work<T>> Executor<T, W> for SerialExec {
-    fn workers(&self) -> usize {
-        1
-    }
-
-    fn for_each(&self, buffers: &mut [T], work: W) {
-        for (index, buffer) in buffers.iter_mut().enumerate() {
-            work.run(index, buffer);
-        }
+impl<W: Work> Executor<W> for SerialExec {
+    #[inline]
+    fn execute(&self, len: usize, work: W) -> W::Output {
+        work.run(0..len)
     }
 }
 
@@ -20,23 +15,18 @@ impl<T, W: Work<T>> Executor<T, W> for SerialExec {
 mod tests {
     use super::*;
     use std::rc::Rc;
+    use string_art_executor::{assert_contract, work_fn};
 
     #[test]
-    fn accepts_non_send_buffers_and_work() {
-        let value = Rc::new(7);
-        let mut buffers = [Rc::new(0)];
-        SerialExec.for_each(&mut buffers, {
-            let value = value.clone();
-            move |_, buffer: &mut Rc<usize>| *buffer = value.clone()
-        });
-        assert_eq!(*buffers[0], 7);
-        assert!(Rc::ptr_eq(&buffers[0], &value));
+    fn keeps_the_contract() {
+        assert_contract(&SerialExec);
     }
 
     #[test]
-    fn executes_each_buffer() {
-        let mut buffers = [0, 0, 0];
-        SerialExec.for_each(&mut buffers, |index, buffer: &mut usize| *buffer = index);
-        assert_eq!(buffers, [0, 1, 2]);
+    fn accepts_non_send_work_and_output() {
+        let value = Rc::new(7);
+        let work = work_fn(|_| Some(value.clone()), |left, right| left.or(right));
+        let output = SerialExec.execute(1, work);
+        assert!(output.is_some_and(|output| Rc::ptr_eq(&output, &value)));
     }
 }

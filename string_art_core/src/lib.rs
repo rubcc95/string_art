@@ -36,5 +36,6 @@ pub use decay::Decay;
 pub use num::{Frac, Scalar, frac_from_f32, frac_from_u8, scalar_from_frac};
 pub use plane::Plane;
 pub use schedule::{ActiveLayer, Schedule};
+pub use string_art_executor as executor;
 pub use string_art_executor::{Executor, Work};
 pub use walk::Walk;

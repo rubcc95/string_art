@@ -5,6 +5,7 @@
 //! cargo bench -p string_art_pool --bench dispatch
 //! ```
 
+use std::ops::Range;
 use std::time::Instant;
 
 use string_art_executor::{Executor, Work};
@@ -13,20 +14,36 @@ use string_art_pool::{Pool, PoolExec};
 #[derive(Clone, Copy)]
 struct Noop;
 
-impl Work<usize> for Noop {
-    fn run(&self, _: usize, _: &mut usize) {}
+impl Work for Noop {
+    type Output = usize;
+
+    fn run(&self, _: Range<usize>) -> usize {
+        0
+    }
+
+    fn merge(&self, left: usize, right: usize) -> usize {
+        left ^ right
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Busy(usize);
 
-impl Work<usize> for Busy {
-    fn run(&self, _: usize, buffer: &mut usize) {
-        let mut value = *buffer;
+impl Work for Busy {
+    type Output = usize;
+
+    fn run(&self, range: Range<usize>) -> usize {
+        let mut value = std::hint::black_box(range.start);
         for _ in 0..self.0 {
-            value = value.wrapping_mul(6364136223846793005u64 as usize).wrapping_add(1);
+            value = value
+                .wrapping_mul(6364136223846793005u64 as usize)
+                .wrapping_add(1);
         }
-        *buffer = value;
+        value
+    }
+
+    fn merge(&self, left: usize, right: usize) -> usize {
+        left ^ right
     }
 }
 
@@ -45,25 +62,22 @@ fn env_usize(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-fn measure<W: Work<usize> + Copy + Send + Sync>(
+fn measure<W: Work<Output = usize> + Copy + Sync>(
     exec: &PoolExec,
     workers: usize,
     work: W,
     reps: usize,
 ) -> f64 {
-    let mut buffers = vec![0usize; workers];
-
     for _ in 0..100 {
-        exec.for_each(&mut buffers, work);
+        std::hint::black_box(exec.execute(workers, work));
     }
 
     let start = Instant::now();
     for _ in 0..reps {
-        exec.for_each(&mut buffers, work);
+        std::hint::black_box(exec.execute(workers, work));
     }
     let elapsed = start.elapsed().as_secs_f64();
 
-    std::hint::black_box(&buffers);
     elapsed * 1e6 / reps as f64
 }
 
@@ -73,7 +87,7 @@ fn main() {
     let reps = env_usize("DISPATCH_REPS", 5000).max(1);
 
     println!(
-        "pool dispatch | {iters} arithmetic iterations per buffer, {reps} calls\n\
+        "pool dispatch | {iters} arithmetic iterations per batch, {reps} calls\n\
          {:>8} {:>16} {:>16}",
         "workers", "no-op (us/call)", "busy (us/call)"
     );

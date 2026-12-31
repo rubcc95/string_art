@@ -1,16 +1,17 @@
 //! Minimal parallel executor built on `std::thread`.
 //!
-//! [`ThreadsExec`] keeps a small pool of OS threads alive and hands each
-//! `for_each` call one buffer per worker, in the same way as
+//! [`ThreadsExec`] keeps a small pool of OS threads alive and splits each
+//! `execute` call into one batch per worker, in the same way as
 //! `string_art_rayon`, but without pulling a dependency or a work-stealing
 //! scheduler:
 //!
 //! * The caller thread runs one of the batches while the pool threads run the
-//!   rest, so `workers()` threads do all the work (there is no extra waiting
+//!   rest, so [`ThreadsExec::threads`] threads do all the work (there is no extra waiting
 //!   thread).
 //! * A call publishes its state (a [`Call`] on the caller's stack) and bumps a
 //!   generation counter; the workers run their batch, count their completion
-//!   and wake the caller. No locks, no queues, no allocations.
+//!   and wake the caller. No locks and no queues; the only allocation holds the
+//!   partial results.
 //! * Workers yield briefly waiting for the next call and then park. Yield is
 //!   cheaper than a futex wake-up when consecutive steps are close, but unlike
 //!   busy-spinning it does not compete with the caller on CPUs with SMT.
@@ -18,19 +19,18 @@
 //! The intended use is a plain `main` that runs one computation:
 //!
 //! ```
-//! use string_art_executor::Executor;
+//! use string_art_executor::{Executor, work_fn};
 //! use string_art_threads::ThreadsExec;
 //!
 //! let exec = ThreadsExec::auto();
-//! let mut buffers = vec![0usize; exec.threads()];
-//! exec.for_each(&mut buffers, |index, buffer: &mut usize| *buffer = index);
-//! assert_eq!(buffers[0], 0);
+//! let sum = work_fn(|range| range.sum::<usize>(), |left, right| left + right);
+//! assert_eq!(exec.execute(100, sum), 4950);
 //! ```
 //!
 //! # Limitations
 //!
-//! [`Executor::for_each`] blocks. A single executor does not support reentrant
-//! calls (calling `for_each` on the same executor from inside one of its own
+//! [`Executor::execute`] blocks. A single executor does not support reentrant
+//! calls (calling `execute` on the same executor from inside one of its own
 //! tasks): they would wait for a pool that is already busy waiting for the
 //! caller, so they panic instead of deadlocking. Concurrent calls from
 //! different threads are serialized: the second caller yields until the first
@@ -46,16 +46,16 @@
 //!
 //! # Safety
 //!
-//! The pool shares borrowed buffers and work with its threads. All the
+//! The pool shares a borrowed [`Call`] with its threads. All the
 //! `unsafe` is confined to this module and rests on a single invariant: **a
 //! worker never touches the published [`Call`] after publishing its
 //! completion**. The caller writes the call, publishes its pointer and a new
 //! generation with `Release`, and does not free the stack `Call` until
 //! `done == total` is observed with `Acquire`, so:
 //!
-//! * A worker that observes the new generation sees the call and the buffers
-//!   published for it (release/acquire on the generation).
-//! * Seeing `done == total` publishes every worker's buffer writes (the
+//! * A worker that observes the new generation sees the call published
+//!   for it (release/acquire on the generation).
+//! * Seeing `done == total` publishes every worker's partial result (the
 //!   release sequence of the `done` counter).
 //! * [`DoneGuard`] reads `total` and clones `waiter` *before* its `fetch_add`,
 //!   and the panic flag is stored before it too. After a worker publishes its
@@ -66,7 +66,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![forbid(missing_docs)]
 
-use std::cell::Cell;
+use std::cell::{Cell, UnsafeCell};
 use std::hint::spin_loop;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::ptr;
@@ -75,7 +75,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-use string_art_executor::{Executor, Work};
+use string_art_executor::{Executor, Work, block};
 
 /// Rounds a worker yields while waiting for the next generation.
 ///
@@ -95,20 +95,16 @@ const SPIN_CHUNK: usize = 64;
 #[repr(align(64))]
 struct Padded<T>(T);
 
-/// State of one `for_each` call, living on the caller's stack.
+/// State of one `execute` call, living on the caller's stack.
 ///
 /// Workers access it through the pointer published in [`Shared`], but only
 /// until they publish their completion ([`DoneGuard`]): the last access of
 /// each participant is its `fetch_add` on `done`.
 struct Call {
-    /// Monomorphized trampoline that calls `Work::run` for this `T`/`W`.
-    run: unsafe fn(*const (), *mut (), usize),
-    /// `*const W`, read-only for every worker.
-    work: *const (),
-    /// Base of the `&mut [T]`, split by index with `stride`.
-    buffers: *mut (),
-    /// `size_of::<T>()`.
-    stride: usize,
+    /// Monomorphized trampoline to [`Batches::run`] for this `W`.
+    run: unsafe fn(*const (), usize),
+    /// `*const Batches<W>`, also on the caller's stack.
+    batches: *const (),
     /// Participants that finished, the caller's batch included.
     done: Padded<AtomicUsize>,
     /// Number of participants: one batch per worker, the caller included.
@@ -126,7 +122,7 @@ struct Call {
 struct Shared {
     /// Incremented by the caller once a call is published.
     generation: Padded<AtomicUsize>,
-    /// The published call. Null until the first `for_each`.
+    /// The published call. Null until the first `execute`.
     call: AtomicPtr<Call>,
     /// Set on drop so the workers leave their loop.
     stop: AtomicBool,
@@ -136,7 +132,7 @@ struct Shared {
 }
 
 thread_local! {
-    /// Pool whose `for_each` this thread is currently inside. The workers set
+    /// Pool whose `execute` this thread is currently inside. The workers set
     /// it for their whole life; the caller only while dispatching. Entering
     /// the same pool twice from the same thread would wait for a pool that is
     /// already busy waiting for the caller, so it panics instead.
@@ -183,7 +179,7 @@ impl Enter {
         let previous = INSIDE_POOL.with(|inside| {
             assert!(
                 inside.get() != pool,
-                "for_each on an executor from inside one of its own tasks would \
+                "execute on an executor from inside one of its own tasks would \
                  wait for a pool that is already busy waiting for this thread; \
                  use a different executor"
             );
@@ -199,7 +195,7 @@ impl Drop for Enter {
     }
 }
 
-/// Serializes calls: at most one `for_each` may publish a call at a time.
+/// Serializes calls: at most one `execute` may publish a call at a time.
 ///
 /// Not an OS lock: a contender yields until the gate is free.
 struct Gate<'a> {
@@ -332,7 +328,7 @@ impl ThreadsExec {
         Self::new(workers)
     }
 
-    /// Number of batches a call must provide.
+    /// Number of threads that run each call, the caller included.
     pub fn threads(&self) -> usize {
         self.inner.workers
     }
@@ -344,46 +340,82 @@ impl Default for ThreadsExec {
     }
 }
 
-impl<T, W> Executor<T, W> for ThreadsExec
-where
-    T: Send,
-    W: Work<T> + Send + Sync,
-{
-    fn workers(&self) -> usize {
-        self.inner.workers
+/// The work of one `execute` and its partial results, one per batch.
+struct Batches<W: Work> {
+    work: W,
+    len: usize,
+    /// Each one is written only by the participant with its index. `None` until
+    /// then, or if the batch has no positions.
+    partials: Box<[UnsafeCell<Option<W::Output>>]>,
+}
+
+impl<W: Work> Batches<W> {
+    fn new(work: W, len: usize, count: usize) -> Self {
+        Self {
+            work,
+            len,
+            partials: (0..count).map(|_| UnsafeCell::new(None)).collect(),
+        }
     }
 
-    fn for_each(&self, buffers: &mut [T], work: W) {
+    /// Runs batch `index` and stores its result.
+    ///
+    /// # Safety
+    ///
+    /// No other thread may run or read batch `index` at the same time.
+    #[inline]
+    unsafe fn run(&self, index: usize) {
+        let range = block(self.len, self.partials.len(), index);
+        if !range.is_empty() {
+            let output = self.work.run(range);
+            // SAFETY: nobody else touches this partial (see the contract).
+            unsafe { *self.partials[index].get() = Some(output) };
+        }
+    }
+
+    /// Merges the results of the batches, in order.
+    fn finish(self) -> W::Output {
+        let Self { work, partials, .. } = self;
+        partials
+            .into_iter()
+            .filter_map(UnsafeCell::into_inner)
+            .reduce(|left, right| work.merge(left, right))
+            .unwrap_or_default()
+    }
+}
+
+impl<W> Executor<W> for ThreadsExec
+where
+    W: Work + Sync,
+    W::Output: Send,
+{
+    fn execute(&self, len: usize, work: W) -> W::Output {
         let inner = &*self.inner;
-        assert_eq!(
-            buffers.len(),
-            inner.workers,
-            "for_each expects one buffer per worker: the index is the board batch",
-        );
 
         // No parallelism possible: inline, without touching the pool.
         if inner.workers == 1 {
             let _entered = Enter::new(&inner.shared);
-            work.run(0, &mut buffers[0]);
-            return;
+            return work.run(0..len);
         }
 
         let gate = Gate::acquire(&inner.shared);
+        if len == 0 {
+            return W::Output::default();
+        }
+        let batches = Batches::new(work, len, inner.workers);
 
         // Per-call state, published to the workers. It lives on this stack and
         // may be freed as soon as every participant signals completion.
         let call = Call {
-            run: run_erased::<T, W>,
-            work: (&work as *const W).cast(),
-            buffers: buffers.as_mut_ptr().cast(),
-            stride: std::mem::size_of::<T>(),
+            run: run_erased::<W>,
+            batches: (&raw const batches).cast(),
             done: Padded(AtomicUsize::new(0)),
             total: inner.workers,
             waiter: thread::current(),
             panicked: AtomicBool::new(false),
         };
 
-        // SAFETY: `call` stays alive until `done == total` below, and every
+        // SAFETY: `call` and `batches` stay alive until `done == total` below, and every
         // participant reports completion before that (`DoneGuard`, `Barrier`).
         inner
             .shared
@@ -396,7 +428,10 @@ where
         }
 
         let barrier = Barrier::new(&call);
-        let caller_panic = catch_unwind(AssertUnwindSafe(|| work.run(0, &mut buffers[0])));
+        let caller_panic = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: the threads run `1..workers`; batch `0` is the caller's.
+            unsafe { batches.run(0) }
+        }));
         drop(barrier);
         drop(gate);
 
@@ -410,13 +445,15 @@ where
         if call.panicked.load(Ordering::Acquire) {
             resume_unwind(Box::new("a worker of the string_art pool panicked"));
         }
+
+        batches.finish()
     }
 }
 
 /// Body of a worker thread.
 fn worker(shared: Arc<Shared>, index: usize) {
     // The whole life of this thread runs inside the pool: a task that calls
-    // this pool's `for_each` from this thread panics instead of deadlocking.
+    // this pool's `execute` from this thread panics instead of deadlocking.
     INSIDE_POOL.with(|inside| inside.set(Arc::as_ptr(&shared)));
 
     let mut seen = 0usize;
@@ -458,14 +495,9 @@ fn worker(shared: Arc<Shared>, index: usize) {
         // The guard also reports completion if the work panics.
         let done = DoneGuard { call };
         let result = catch_unwind(AssertUnwindSafe(|| unsafe {
-            // SAFETY: the caller published these pointers for this generation,
-            // one buffer per worker. `index` is in `1..workers`, so the offset
-            // stays inside `buffers`.
-            (call.run)(
-                call.work,
-                call.buffers.cast::<u8>().add(index * call.stride).cast(),
-                index,
-            );
+            // SAFETY: the caller published these batches for this generation,
+            // one per worker, and only this thread has this `index`.
+            (call.run)(call.batches, index);
         }));
 
         if result.is_err() {
@@ -533,206 +565,110 @@ impl Drop for Barrier<'_> {
     }
 }
 
-/// Trampoline that restores the types erased in [`Call`].
+/// Trampoline that restores the type erased in [`Call`].
 ///
 /// # Safety
 ///
-/// `work` must be a live `*const W` and `buffer` a live, exclusively borrowed
-/// `*mut T` published by `for_each`, with `index` inside the buffer slice.
-unsafe fn run_erased<T, W>(work: *const (), buffer: *mut (), index: usize)
-where
-    T: Send,
-    W: Work<T> + Send + Sync,
-{
+/// `batches` must point to the live `Batches<W>` published by `execute`, plus
+/// the contract of [`Batches::run`].
+unsafe fn run_erased<W: Work>(batches: *const (), index: usize) {
     // SAFETY: guaranteed by the caller (see the function docs).
-    let work = unsafe { &*work.cast::<W>() };
-    // SAFETY: guaranteed by the caller (see the function docs).
-    let buffer = unsafe { &mut *buffer.cast::<T>() };
-    work.run(index, buffer);
+    unsafe { (*batches.cast::<Batches<W>>()).run(index) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use string_art_executor::{assert_contract, work_fn};
 
-    struct Noop;
+    /// Work that adds up the positions it evaluates.
+    fn sum() -> impl Work<Output = usize> + Copy + Send + Sync {
+        work_fn(|range| range.sum::<usize>(), |left, right| left + right)
+    }
 
-    impl Work<usize> for Noop {
-        fn run(&self, _: usize, _: &mut usize) {}
+    /// Runs one position per thread and panics on those `boom` selects. Returns
+    /// whether the panic reached the caller.
+    fn panics(exec: &ThreadsExec, boom: impl Fn(usize) -> bool + Sync) -> bool {
+        let work = work_fn(|mut range| assert!(!range.any(&boom), "boom"), |(), ()| ());
+        catch_unwind(AssertUnwindSafe(|| exec.execute(exec.threads(), work))).is_err()
     }
 
     #[test]
-    fn workers_is_at_least_one() {
-        let exec = ThreadsExec::new(0);
-        assert_eq!(exec.threads(), 1);
-        assert_eq!(<ThreadsExec as Executor<usize, Noop>>::workers(&exec), 1);
+    fn there_is_at_least_one_thread() {
+        assert_eq!(ThreadsExec::new(0).threads(), 1);
     }
 
     #[test]
-    fn runs_every_buffer() {
-        let exec = ThreadsExec::new(4);
-        let mut buffers = vec![0usize; exec.threads()];
-        exec.for_each(&mut buffers, |index, buffer: &mut usize| {
-            *buffer = index * 10
-        });
-        assert_eq!(buffers, [0, 10, 20, 30]);
-    }
-
-    #[test]
-    fn reuses_the_pool() {
-        let exec = ThreadsExec::new(4);
-        let mut buffers = vec![0usize; exec.threads()];
-
-        for _ in 0..1_000 {
-            exec.for_each(&mut buffers, |_, buffer: &mut usize| *buffer += 1);
+    fn keeps_the_contract() {
+        for threads in [1, 2, 4, 9] {
+            let exec = ThreadsExec::new(threads);
+            for _ in 0..20 {
+                assert_contract(&exec);
+            }
         }
-
-        assert_eq!(buffers, [1_000; 4]);
     }
 
     #[test]
     fn accepts_borrowed_non_static_work() {
-        let factor = 7usize;
-        let exec = ThreadsExec::new(3);
-        let mut buffers = vec![0usize; exec.threads()];
-        exec.for_each(&mut buffers, |index, buffer: &mut usize| {
-            *buffer = index * factor
-        });
-        assert_eq!(buffers, [0, 7, 14]);
+        let factors = [7usize, 3];
+        let work = work_fn(
+            |range| range.map(|i| i * factors[0]).sum::<usize>(),
+            |left, right| left + right,
+        );
+        assert_eq!(ThreadsExec::new(3).execute(3, work), 21);
     }
 
     #[test]
-    fn caller_panic_propagates_and_pool_survives() {
+    fn a_panic_propagates_and_the_pool_survives() {
         let exec = ThreadsExec::new(4);
-        let mut buffers = vec![0usize; exec.threads()];
-
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            exec.for_each(&mut buffers, |index, _: &mut usize| {
-                if index == 0 {
-                    panic!("caller boom");
-                }
-            });
-        }));
-        assert!(result.is_err());
-
-        exec.for_each(&mut buffers, |index, buffer: &mut usize| *buffer = index);
-        assert_eq!(buffers, [0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn worker_panic_propagates_and_pool_survives() {
-        let exec = ThreadsExec::new(4);
-        let mut buffers = vec![0usize; exec.threads()];
-
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            exec.for_each(&mut buffers, |index, _: &mut usize| {
-                if index == 2 {
-                    panic!("worker boom");
-                }
-            });
-        }));
-        assert!(result.is_err());
-
-        exec.for_each(&mut buffers, |index, buffer: &mut usize| *buffer = index);
-        assert_eq!(buffers, [0, 1, 2, 3]);
+        // Batch 0 runs on the caller, the others on the threads.
+        for index in 0..4 {
+            assert!(panics(&exec, |i| i == index));
+            assert_eq!(exec.execute(100, sum()), 4950);
+        }
     }
 
     #[test]
     fn concurrent_callers_are_serialized() {
-        let exec = Arc::new(ThreadsExec::new(4));
-        let mut callers = Vec::new();
-
-        for _ in 0..4 {
-            let exec = Arc::clone(&exec);
-            callers.push(thread::spawn(move || {
-                let mut buffers = vec![0usize; exec.threads()];
-                for _ in 0..200 {
-                    exec.for_each(&mut buffers, |index, buffer: &mut usize| *buffer += index);
-                }
-                buffers
-            }));
-        }
-
-        for buffers in callers {
-            assert_eq!(buffers.join().expect("caller crashed"), [0, 200, 400, 600]);
+        let exec = ThreadsExec::new(4);
+        let callers: Vec<_> = (0..4)
+            .map(|_| {
+                let exec = exec.clone();
+                thread::spawn(move || (0..200).all(|_| exec.execute(100, sum()) == 4950))
+            })
+            .collect();
+        for caller in callers {
+            assert!(caller.join().expect("caller crashed"));
         }
     }
 
     #[test]
     fn panics_do_not_lose_completions() {
         let exec = ThreadsExec::new(8);
-
         for _ in 0..50 {
-            let mut buffers = vec![0usize; exec.threads()];
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                exec.for_each(&mut buffers, |index, _: &mut usize| {
-                    if index % 2 == 0 {
-                        panic!("boom");
-                    }
-                });
-            }));
-            assert!(result.is_err());
+            assert!(panics(&exec, |i| i % 2 == 0));
         }
-
-        let mut buffers = vec![0usize; exec.threads()];
-        exec.for_each(&mut buffers, |index, buffer: &mut usize| *buffer = index);
-        assert_eq!(buffers, (0..8).collect::<Vec<_>>());
+        assert_eq!(exec.execute(100, sum()), 4950);
     }
 
     #[test]
-    fn caller_reentrancy_panics_instead_of_deadlocking() {
+    fn reentrancy_panics_instead_of_deadlocking() {
         let exec = ThreadsExec::new(4);
-        let mut buffers = vec![0usize; exec.threads()];
-
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            exec.for_each(&mut buffers, |_, _: &mut usize| {
-                let mut nested = vec![0usize; exec.threads()];
-                exec.for_each(&mut nested, |_, _: &mut usize| {});
-            });
-        }));
-        assert!(result.is_err());
-
-        exec.for_each(&mut buffers, |index, buffer: &mut usize| *buffer = index);
-        assert_eq!(buffers, [0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn worker_reentrancy_panics_instead_of_deadlocking() {
-        let exec = ThreadsExec::new(4);
-        let mut buffers = vec![0usize; exec.threads()];
-
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            exec.for_each(&mut buffers, |index, _: &mut usize| {
-                if index != 0 {
-                    let mut nested = vec![0usize; exec.threads()];
-                    exec.for_each(&mut nested, |_, _: &mut usize| {});
-                }
-            });
-        }));
-        assert!(result.is_err());
-
-        exec.for_each(&mut buffers, |index, buffer: &mut usize| *buffer = index);
-        assert_eq!(buffers, [0, 1, 2, 3]);
+        // From the caller (batch 0) and from a thread of the pool.
+        for index in [0, 2] {
+            assert!(panics(&exec, |i| i == index && exec.execute(4, sum()) == 6));
+            assert_eq!(exec.execute(100, sum()), 4950);
+        }
     }
 
     #[test]
     fn nesting_across_executors_is_allowed() {
         let outer = ThreadsExec::new(2);
         let inner = ThreadsExec::new(2);
-        let mut outer_bufs = vec![0usize; outer.threads()];
-        let inner_runs = Arc::new(AtomicUsize::new(0));
-
-        outer.for_each(&mut outer_bufs, |_, buffer: &mut usize| {
-            let mut nested = vec![0usize; inner.threads()];
-            let inner_runs = Arc::clone(&inner_runs);
-            inner.for_each(&mut nested, move |_, _: &mut usize| {
-                inner_runs.fetch_add(1, Ordering::Relaxed);
-            });
-            *buffer += 1;
-        });
-
-        // Two outer participants, two inner participants each.
-        assert_eq!(inner_runs.load(Ordering::Relaxed), 4);
-        assert_eq!(outer_bufs, [1, 1]);
+        let work = work_fn(
+            |range| range.map(|_| inner.execute(100, sum())).sum::<usize>(),
+            |left, right| left + right,
+        );
+        assert_eq!(outer.execute(2, work), 2 * 4950);
     }
 }

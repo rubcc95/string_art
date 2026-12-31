@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
-use rayon::iter::{
-    IndexedParallelIterator as _, IntoParallelRefMutIterator as _, ParallelIterator as _,
-};
-use string_art_executor::{Executor, Work};
+use rayon::iter::{IntoParallelIterator as _, ParallelIterator as _};
+use string_art_executor::{Executor, Work, block};
+
 /// Its own rayon pool, with a fixed number of threads.
 #[derive(Clone)]
 pub struct RayonExec {
@@ -40,21 +39,31 @@ impl Default for RayonExec {
     }
 }
 
-impl<T, W> Executor<T, W> for RayonExec
+impl<W> Executor<W> for RayonExec
 where
-    T: Send,
-    W: Work<T> + Send + Sync,
+    W: Work + Sync,
+    W::Output: Send,
 {
-    fn workers(&self) -> usize {
-        self.threads
-    }
-
-    fn for_each(&self, buffers: &mut [T], work: W) {
+    fn execute(&self, len: usize, work: W) -> W::Output {
+        let blocks = self.threads.min(len);
         self.pool.install(|| {
-            buffers
-                .par_iter_mut()
-                .enumerate()
-                .for_each(|(index, buffer)| work.run(index, buffer));
-        });
+            (0..blocks)
+                .into_par_iter()
+                .map(|index| work.run(block(len, blocks, index)))
+                .reduce(W::Output::default, |left, right| work.merge(left, right))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use string_art_executor::assert_contract;
+
+    #[test]
+    fn keeps_the_contract() {
+        for threads in [1, 3, 8] {
+            assert_contract(&RayonExec::new(threads));
+        }
     }
 }

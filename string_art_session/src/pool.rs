@@ -5,6 +5,7 @@
 //! searches. On the web that thread must never block, so every lock it can
 //! touch goes through [`lock`].
 
+use std::cell::UnsafeCell;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
@@ -12,7 +13,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use string_art::{Executor, Work};
+use string_art::executor::{Executor, Work, block};
 
 #[cfg(not(target_family = "wasm"))]
 use std::thread;
@@ -148,50 +149,56 @@ fn work(queue: &Queue) {
                 // `guard::fatal`, and the thread goes on.
                 let _ = catch_unwind(AssertUnwindSafe(task));
             }
-            // SAFETY: `for_each` built it and keeps its side of the contract.
-            Job::Batches(batches) => unsafe {
-                (batches.run)(&batches.shared, batches.bufs, batches.work)
-            },
+            // SAFETY: `execute` built it and keeps its side of the contract.
+            Job::Batches(batches) => unsafe { (batches.run)(&batches.shared, batches.call) },
         }
     }
 }
 
 /// [`Executor`] on top of a [`Pool`].
 ///
-/// `for_each` cannot run on the browser's main thread: the caller takes part
+/// `execute` cannot run on the browser's main thread: the caller takes part
 /// in the work and then waits.
 #[derive(Clone)]
 pub struct PoolExec {
     pool: Pool,
-    /// Raised when a batch panics. The buffers of that call (and of any later
-    /// one) are not trustworthy, so whoever owns the computation checks it.
+    /// Raised when a batch panics. That call has no result (nor does any later
+    /// one), so whoever owns the computation checks it.
     poisoned: Arc<AtomicBool>,
 }
 
 impl PoolExec {
-    /// Whether a batch panicked. From then on `for_each` does nothing and the
-    /// results of the computation must be discarded.
+    /// Whether a batch panicked. From then on `execute` returns `Default` and
+    /// the results of the computation must be discarded.
     pub fn is_poisoned(&self) -> bool {
         self.poisoned.load(Ordering::Acquire)
     }
 }
 
-/// An invitation to help with one `for_each`.
+/// An invitation to help with one `execute`.
 struct Batches {
     shared: Arc<Shared>,
-    bufs: usize,
-    work: usize,
-    /// [`run_batches`] for the types of the call. A function pointer is
-    /// `'static` whatever those types borrow.
-    run: unsafe fn(&Shared, usize, usize),
+    /// Address of the [`Call`].
+    call: usize,
+    /// [`run_batches`] for the type of the work. A function pointer is
+    /// `'static` whatever that type borrows.
+    run: unsafe fn(&Shared, usize),
 }
 
-/// State of one `for_each`, shared by the caller and the helper threads.
+/// The work of one `execute` and its partial results, on the caller's stack.
+struct Call<W: Work> {
+    work: W,
+    len: usize,
+    /// The result of every batch, written only by the thread that claimed it.
+    partials: Vec<UnsafeCell<Option<W::Output>>>,
+}
+
+/// State of one `execute`, shared by the caller and the helper threads.
 ///
 /// It lives in an `Arc` so a helper that only starts after the caller has
-/// returned (all batches already taken) still finds it alive. The work and the
-/// buffers, which live on the caller's stack, are only touched after claiming
-/// a batch, and the caller does not return while a claimed batch is pending.
+/// returned (all batches already taken) still finds it alive. The [`Call`],
+/// which lives on the caller's stack, is only touched after claiming a batch,
+/// and the caller does not return while a claimed batch is pending.
 struct Shared {
     /// Next batch to claim. Grows past `total` once every batch is taken.
     next: AtomicUsize,
@@ -207,7 +214,7 @@ impl Shared {
     /// panic hook.
     fn complete(&self) {
         // `AcqRel` pairs with the `Acquire` of `wait`: seeing `done == total`
-        // publishes what every batch wrote into its buffer.
+        // publishes the partial result of every batch.
         if self.done.fetch_add(1, Ordering::AcqRel) + 1 == self.total {
             self.waiter.unpark();
         }
@@ -229,10 +236,10 @@ impl Shared {
 ///
 /// # Safety
 ///
-/// `bufs` must point to `shared.total` elements of `T` and `work` to a `W`.
-/// Both must stay alive, and the buffers unused by anyone else, until
+/// `call` must be the address of a `Call<W>` with `shared.total` partials. It
+/// must stay alive, and the partials unused by anyone else, until
 /// `shared.done == shared.total`.
-unsafe fn run_batches<T, W: Work<T>>(shared: &Shared, bufs: usize, work: usize) {
+unsafe fn run_batches<W: Work>(shared: &Shared, call: usize) {
     loop {
         let index = shared.next.fetch_add(1, Ordering::Relaxed);
         if index >= shared.total {
@@ -247,46 +254,41 @@ unsafe fn run_batches<T, W: Work<T>>(shared: &Shared, bufs: usize, work: usize) 
             continue;
         }
 
-        // SAFETY: `index < total` was claimed by this thread only, so this is
-        // the only reference to that buffer; the caller keeps both alive
-        // until this batch is completed (see the function contract).
-        let (work, buf) = unsafe { (&*(work as *const W), &mut *(bufs as *mut T).add(index)) };
+        // SAFETY: the caller keeps it alive until this batch is completed (see
+        // the function contract).
+        let call = unsafe { &*(call as *const Call<W>) };
 
         // On a panic `on_panic` completes the batch: with unwind right here,
         // with abort from the panic hook, before this thread dies. After that
-        // the thread does not touch `work` or `buf` again.
+        // the thread does not touch `call` again.
         let on_panic = || {
             shared.panicked.store(true, Ordering::Relaxed);
             shared.complete();
         };
-        if guard::guarded(on_panic, || work.run(index, buf)).is_ok() {
+        let run = || {
+            let output = call.work.run(block(call.len, shared.total, index));
+            // SAFETY: this thread claimed `index`, so nobody else touches its
+            // partial.
+            unsafe { *call.partials[index].get() = Some(output) };
+        };
+        if guard::guarded(on_panic, run).is_ok() {
             shared.complete();
         }
     }
 }
 
-impl<T, W> Executor<T, W> for PoolExec
+impl<W> Executor<W> for PoolExec
 where
-    T: Send,
-    W: Work<T> + Send + Sync,
+    W: Work + Sync,
+    W::Output: Send,
 {
-    #[inline]
-    fn workers(&self) -> usize {
-        self.pool.workers
-    }
+    fn execute(&self, len: usize, work: W) -> W::Output {
+        debug_assert!(may_block(), "execute blocks the caller");
 
-    fn for_each(&self, bufs: &mut [T], work: W) {
-        debug_assert!(may_block(), "for_each blocks the caller");
-
-        let total = self.pool.workers;
-        assert_eq!(
-            bufs.len(),
-            total,
-            "for_each expects one buffer per worker: the index is the board batch"
-        );
-
-        if self.is_poisoned() {
-            return;
+        // One batch per worker, without empty ones.
+        let total = self.pool.workers.min(len);
+        if total == 0 || self.is_poisoned() {
+            return W::Output::default();
         }
 
         let shared = Arc::new(Shared {
@@ -296,8 +298,12 @@ where
             panicked: AtomicBool::new(false),
             waiter: std::thread::current(),
         });
-        let bufs = bufs.as_mut_ptr() as usize;
-        let work = &raw const work as usize;
+        let call = Call {
+            work,
+            len,
+            partials: (0..total).map(|_| UnsafeCell::new(None)).collect(),
+        };
+        let address = &raw const call as usize;
 
         // The caller is one of the workers, so it asks for one helper less.
         // If no thread is free (all busy, or lost to a panic on wasm), the
@@ -313,25 +319,24 @@ where
                 // co-owns.
                 jobs.push_front(Job::Batches(Batches {
                     shared: shared.clone(),
-                    bufs,
-                    work,
-                    run: run_batches::<T, W>,
+                    call: address,
+                    run: run_batches::<W>,
                 }));
             }
             drop(jobs);
             queue.ready.notify_all();
         }
 
-        // SAFETY: this function does not return (and so keeps `work` and
-        // `bufs` alive and untouched) until every batch is completed, here
-        // and in the helpers.
+        // SAFETY: this function does not return (and so keeps `call`
+        // alive and untouched) until every batch is completed, here and in the
+        // helpers.
         //
         // With abort, if a batch panics on this very thread, the thread dies
-        // inside this call. Helpers still running a batch keep using `work`
-        // and `bufs` on its stack; a dead thread's stack is never freed or
-        // reused on wasm, so they stay valid, and the result is discarded
+        // inside this call. Helpers still running a batch keep using `call`
+        // on its stack; a dead thread's stack is never freed or reused on
+        // wasm, so it stays valid, and the result is discarded
         // through the guard of whoever launched this computation.
-        unsafe { run_batches::<T, W>(&shared, bufs, work) };
+        unsafe { run_batches::<W>(&shared, address) };
         shared.wait();
 
         if shared.panicked.load(Ordering::Acquire) {
@@ -341,7 +346,16 @@ where
             // checks `is_poisoned`.
             #[cfg(panic = "unwind")]
             std::panic::resume_unwind(Box::new("a PoolExec batch panicked"));
+            #[cfg(panic = "abort")]
+            return W::Output::default();
         }
+
+        let Call { work, partials, .. } = call;
+        partials
+            .into_iter()
+            .filter_map(UnsafeCell::into_inner)
+            .reduce(|left, right| work.merge(left, right))
+            .unwrap_or_default()
     }
 }
 
@@ -350,22 +364,17 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    use string_art::executor::{Positions, assert_contract, work_fn};
+
     use super::*;
 
     const WORKERS: usize = 4;
 
-    /// Every batch runs exactly once, with its own index.
     #[test]
-    fn every_batch_runs_once() {
+    fn keeps_the_contract() {
         let exec = Pool::with_workers(WORKERS).executor();
-        let mut bufs = vec![usize::MAX; WORKERS];
-        for _ in 0..500 {
-            bufs.fill(usize::MAX);
-            exec.for_each(&mut bufs, |index, buf: &mut usize| {
-                assert_eq!(*buf, usize::MAX, "batch {index} ran twice");
-                *buf = index;
-            });
-            assert!(bufs.iter().enumerate().all(|(i, &b)| i == b), "{bufs:?}");
+        for _ in 0..10 {
+            assert_contract(&exec);
         }
     }
 
@@ -375,25 +384,19 @@ mod tests {
     fn a_panicking_batch_poisons_and_the_pool_survives() {
         let pool = Pool::with_workers(WORKERS);
         let exec = pool.executor();
-        let mut bufs = vec![0usize; WORKERS];
-        let panicked = catch_unwind(AssertUnwindSafe(|| {
-            exec.for_each(&mut bufs, |index, _: &mut usize| {
-                assert_ne!(index, WORKERS - 1, "batch boom");
-            });
-        }))
-        .is_err();
+        let work = work_fn(
+            |range| assert!(!range.contains(&(WORKERS - 1)), "batch boom"),
+            |(), ()| (),
+        );
+        let panicked = catch_unwind(AssertUnwindSafe(|| exec.execute(WORKERS, work))).is_err();
         assert!(panicked && exec.is_poisoned());
 
         // Poisoned: further calls do nothing.
-        exec.for_each(&mut bufs, |_, buf: &mut usize| *buf = 1);
-        assert!(bufs.iter().all(|&b| b == 0));
+        assert!(exec.execute(100, Positions).is_empty());
 
         let fresh = pool.executor();
-        for _ in 0..50 {
-            fresh.for_each(&mut bufs, |_, buf: &mut usize| *buf += 1);
-        }
+        assert_contract(&fresh);
         assert!(!fresh.is_poisoned());
-        assert!(bufs.iter().all(|&count| count == 50), "{bufs:?}");
     }
 
     /// The caller finishes the work itself when no thread is free.
@@ -410,15 +413,12 @@ mod tests {
         }
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut bufs = vec![0usize; WORKERS];
-            pool.executor()
-                .for_each(&mut bufs, |index, buf: &mut usize| *buf = index + 1);
-            let _ = tx.send(bufs);
+            let _ = tx.send(pool.executor().execute(100, Positions));
         });
-        let bufs = rx.recv_timeout(Duration::from_secs(10));
+        let positions = rx.recv_timeout(Duration::from_secs(10));
         drop(release);
-        let bufs = bufs.expect("for_each waited for helpers that could not start");
-        assert!(bufs.iter().enumerate().all(|(i, &b)| b == i + 1), "{bufs:?}");
+        let positions = positions.expect("execute waited for helpers that could not start");
+        assert!(positions.into_iter().eq(0..100));
     }
 
     #[test]

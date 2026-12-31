@@ -1,7 +1,7 @@
 //! Dispatch overhead of [`ThreadsExec`].
 //!
-//! It measures the cost of a `for_each` with no work and with a small fixed
-//! amount of work per buffer. The first case shows the round trip of the pool
+//! It measures the cost of an `execute` with no work and with a small fixed
+//! amount of work per batch. The first case shows the round trip of the pool
 //! (publish, wake-up, completion); the second one shows how much of a real step
 //! the dispatch represents.
 //!
@@ -12,9 +12,10 @@
 //! Environment:
 //!
 //! * `DISPATCH_WORKERS` — comma-separated worker counts (default: `2,4,8`).
-//! * `DISPATCH_ITERS` — arithmetic iterations per buffer (default: `500`).
+//! * `DISPATCH_ITERS` — arithmetic iterations per batch (default: `500`).
 //! * `DISPATCH_REPS` — calls per measurement (default: `5000`).
 
+use std::ops::Range;
 use std::time::Instant;
 
 use string_art_executor::{Executor, Work};
@@ -23,20 +24,36 @@ use string_art_threads::ThreadsExec;
 #[derive(Clone, Copy)]
 struct Noop;
 
-impl Work<usize> for Noop {
-    fn run(&self, _: usize, _: &mut usize) {}
+impl Work for Noop {
+    type Output = usize;
+
+    fn run(&self, _: Range<usize>) -> usize {
+        0
+    }
+
+    fn merge(&self, left: usize, right: usize) -> usize {
+        left ^ right
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Busy(usize);
 
-impl Work<usize> for Busy {
-    fn run(&self, _: usize, buffer: &mut usize) {
-        let mut value = *buffer;
+impl Work for Busy {
+    type Output = usize;
+
+    fn run(&self, range: Range<usize>) -> usize {
+        let mut value = std::hint::black_box(range.start);
         for _ in 0..self.0 {
-            value = value.wrapping_mul(6364136223846793005u64 as usize).wrapping_add(1);
+            value = value
+                .wrapping_mul(6364136223846793005u64 as usize)
+                .wrapping_add(1);
         }
-        *buffer = value;
+        value
+    }
+
+    fn merge(&self, left: usize, right: usize) -> usize {
+        left ^ right
     }
 }
 
@@ -56,22 +73,18 @@ fn env_usize(name: &str, default: usize) -> usize {
 }
 
 /// Runs `reps` calls and returns microseconds per call.
-fn measure<W: Work<usize> + Copy + Send + Sync>(exec: &ThreadsExec, work: W, reps: usize) -> f64 {
-    let mut buffers = vec![0usize; exec.threads()];
-
+fn measure<W: Work<Output = usize> + Copy + Sync>(exec: &ThreadsExec, work: W, reps: usize) -> f64 {
     // Warm-up, so the pool is awake for the first batch.
     for _ in 0..100 {
-        exec.for_each(&mut buffers, work);
+        std::hint::black_box(exec.execute(exec.threads(), work));
     }
 
     let start = Instant::now();
     for _ in 0..reps {
-        exec.for_each(&mut buffers, work);
+        std::hint::black_box(exec.execute(exec.threads(), work));
     }
     let elapsed = start.elapsed().as_secs_f64();
 
-    // Keep the buffers observable, so the loop is not optimized away.
-    std::hint::black_box(&buffers);
     elapsed * 1e6 / reps as f64
 }
 
@@ -81,7 +94,7 @@ fn main() {
     let reps = env_usize("DISPATCH_REPS", 5000).max(1);
 
     println!(
-        "threads dispatch | {iters} arithmetic iterations per buffer, {reps} calls\n\
+        "threads dispatch | {iters} arithmetic iterations per batch, {reps} calls\n\
          {:>8} {:>16} {:>16}",
         "workers", "no-op (us/call)", "busy (us/call)"
     );

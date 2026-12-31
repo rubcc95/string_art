@@ -3,7 +3,7 @@
 //! `multicolor_image.svg`.
 //!
 //! ```sh
-//! cargo run --release -p string_art --features multicolor,serial --example multicolor_image
+//! cargo run --release -p string_art --features multicolor --example multicolor_image
 //! ```
 
 use string_art::color::Image;
@@ -59,7 +59,7 @@ fn main() {
     .start(THREADS);
 
     let computation = Computation::new(
-        ThreadsExec::new(16),
+        Pool::with_workers(16).executor(),
         board,
         Clip::new(),
         Mean,
