@@ -1,8 +1,8 @@
 //! Lock-free batch thread pool for `string_art`.
 //!
 //! Combines low-latency dispatch with an extensible
-//! [`IdleWork`] hook (used by `string_art_pool_tasks` to layer general
-//! background tasks by composition) and `wasm_thread` support (including
+//! [`IdleWork`] hook (to layer general background tasks by
+//! composition) and `wasm_thread` support (including
 //! `panic = "abort"`):
 //!
 //! * **Batches (`PoolExec::execute`)**: a single persistent [`BatchSlot`]

@@ -19,7 +19,6 @@ members = [
     "string_art_multicolor",
     "string_art_serial",
     "string_art_pool",
-    "string_art_pool_tasks",
     "string_art_rayon",
     "string_art_session",
     "string_art_app",

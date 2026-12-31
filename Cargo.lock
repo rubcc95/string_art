@@ -126,15 +126,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
-name = "concurrent-queue"
-version = "2.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2010,17 +2001,6 @@ version = "0.2.0-alpha.1"
 dependencies = [
  "crossbeam-utils",
  "string_art_core",
- "wasm_thread",
-]
-
-[[package]]
-name = "string_art_pool_tasks"
-version = "0.2.0-alpha.1"
-dependencies = [
- "concurrent-queue",
- "crossbeam-utils",
- "string_art_core",
- "string_art_pool",
  "wasm_thread",
 ]
 
