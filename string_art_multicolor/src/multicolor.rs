@@ -64,7 +64,6 @@ struct PreparedLayer<C> {
 pub struct Plan {
     pub quotas: Vec<u32>,
     pub phase_quotas: Vec<Vec<u32>>,
-    pub coverage: f64,
 }
 
 /// Prepared multicolor pipeline waiting for `threads` to start running.
@@ -78,8 +77,7 @@ pub struct Multicolor<C> {
     /// `None` when `rings == 1` (off-board pixels already have zero weight).
     ring_of: Option<Arc<[u8]>>,
     ring_pixels: Vec<u64>,
-    /// Flat `rings * rings` matrix (`phase * rings + ring`); empty when
-    /// `rings == 1`.
+    /// Flat `rings * rings` matrix (`phase * rings + ring`).
     lengths: Vec<f64>,
     layers: Vec<PreparedLayer<C>>,
 }
@@ -88,8 +86,8 @@ impl<C> Multicolor<C> {
     /// Builds the prepared multicolor state from `image` and `board`.
     ///
     /// Dithers `image` over `palette` on the board only, splits it into `rings`
-    /// concentric equal-area rings (skipping the membrane solver and chord
-    /// scan when `rings == 1`), and builds the energy planes.
+    /// concentric equal-area rings (skipping the membrane solver when
+    /// `rings == 1`), and builds the energy planes.
     ///
     /// Neither the dithering nor the weights look at the opacity or the
     /// thickness of the threads: they decide how much of every color must
@@ -163,11 +161,12 @@ impl<C> Multicolor<C> {
     {
         let rect = *image.rect();
         let (ring_of, ring_pixels) = rings::layout(rect, rings, |p| board.contains(p));
-        let lengths = if rings > 1 {
-            rings::chord_lengths(rect, &ring_of, rings, board.segments())
-        } else {
-            Vec::new()
-        };
+        let lengths = rings::chord_lengths(
+            rect,
+            &ring_of,
+            rings,
+            rings::sample(board.len()).map(|id| board.segment(id)),
+        );
 
         // The board competes for the pixels as one more color. It goes first,
         // so it wins the ties: a thread of its color would be wasted.
@@ -276,20 +275,10 @@ impl<C> Multicolor<C> {
             })
             .collect();
 
-        if self.ring_pixels.len() == 1 {
-            let quotas = rings::split(&inputs, threads);
-            return Plan {
-                phase_quotas: quotas.iter().map(|&q| vec![q]).collect(),
-                quotas,
-                coverage: 0.,
-            };
-        }
-
-        let allocation = rings::allocate(&inputs, &self.ring_pixels, &self.lengths, threads);
+        let phase_quotas = rings::allocate(&inputs, &self.ring_pixels, &self.lengths, threads);
         Plan {
-            quotas: allocation.quotas.iter().map(|q| q.iter().sum()).collect(),
-            phase_quotas: allocation.quotas,
-            coverage: allocation.coverage,
+            quotas: phase_quotas.iter().map(|q| q.iter().sum()).collect(),
+            phase_quotas,
         }
     }
 
@@ -547,11 +536,6 @@ mod tests {
         for c in 0..multi.num_colors() {
             assert_eq!(plan.phase_quotas[c].iter().sum::<u32>(), plan.quotas[c]);
         }
-        assert!(
-            plan.coverage > 0. && plan.coverage < 1.,
-            "{}",
-            plan.coverage
-        );
 
         let schedule = multi.start(1000);
         assert_eq!(schedule.len(), 1000);

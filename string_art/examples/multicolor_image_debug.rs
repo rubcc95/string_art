@@ -68,7 +68,6 @@ fn main() {
         .collect();
     println!("pixels per color: {counts:?}");
     println!("threads per color: {:?}", plan.quotas);
-    println!("coverage: {:.3}", plan.coverage);
     for c in 0..prepared.num_colors() {
         println!(
             "color {c} pixels per ring (outer first): {:?}",

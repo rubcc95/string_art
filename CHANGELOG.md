@@ -11,6 +11,12 @@
   `DynamicImage`, `RgbaImage` and `Rgba32FImage` keep the alpha: they are
   `Image<[u8; 4]>` and `Image<[f32; 4]>`.
 
+### Changed (rings)
+- One ring takes the same path as several. The lengths of the segments are
+  measured on a sample of them: with several rings a few threads may change of
+  color or of ring.
+- `Plan::coverage` is gone.
+
 ### Added (monochrome)
 - `Monochrome::with_opacity`: a translucent thread, which wears the pixels out
   less. Opaque by default, with the same threads as before.

@@ -83,7 +83,6 @@ fn main() {
     println!("rings: {rings}, width: {width}, prepared in {prepared:?}");
     println!("pixels per color: {counts:?}");
     println!("threads per color: {:?}", plan.quotas);
-    println!("coverage: {:.3}", plan.coverage);
     for (color, pq) in plan.phase_quotas.iter().enumerate() {
         println!("  color {color}, threads per phase (outer first): {pq:?}");
     }

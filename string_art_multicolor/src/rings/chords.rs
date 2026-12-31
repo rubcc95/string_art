@@ -4,7 +4,28 @@ use string_art_core::geometry::{Rect, Segment};
 
 use super::layout::OUTSIDE;
 
-/// Walks every segment over `ring_of` and returns a flat row-major matrix of
+/// Most segments [`sample`] picks. The mean lengths settle long before.
+const MAX_SAMPLE: usize = 1 << 15;
+
+/// Positions of the segments to measure out of `len`: all of them, or
+/// [`MAX_SAMPLE`] spread evenly.
+///
+/// The multiples of the golden ratio fall evenly in `[0, 1)` and never line up
+/// with the order of the segments (by nail, then by link), as a fixed stride
+/// could.
+pub(crate) fn sample(len: usize) -> impl Iterator<Item = usize> {
+    const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
+    let all = len <= MAX_SAMPLE;
+    (0..len.min(MAX_SAMPLE)).map(move |i| {
+        if all {
+            return i;
+        }
+        let fraction = (i as u64).wrapping_mul(GOLDEN);
+        ((u128::from(fraction) * len as u128) >> 64) as usize
+    })
+}
+
+/// Walks `segments` over `ring_of` and returns a flat row-major matrix of
 /// size `count * count`, indexed as `lengths[phase * count + ring]`: the mean
 /// length, in pixels, a segment of each phase runs in each ring.
 ///
@@ -109,6 +130,22 @@ mod tests {
             assert!(row[..=k].iter().any(|&v| v > 0.), "phase {k} is empty");
             assert!(row[k + 1..].iter().all(|&v| v == 0.));
         }
+    }
+
+    #[test]
+    fn the_sample_is_spread_evenly() {
+        assert!(sample(1000).eq(0..1000));
+        let len = 1_000_003;
+        let mut picked: Vec<usize> = sample(len).collect();
+        picked.sort_unstable();
+        assert_eq!(picked.len(), MAX_SAMPLE);
+        let gap = len / MAX_SAMPLE;
+        assert!(picked[0] < 3 * gap && picked[MAX_SAMPLE - 1] > len - 3 * gap);
+        assert!(
+            picked
+                .windows(2)
+                .all(|w| w[0] < w[1] && w[1] - w[0] < 3 * gap)
+        );
     }
 
     #[test]
