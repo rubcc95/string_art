@@ -211,7 +211,10 @@ jobs:
     name: web
     if: inputs.platform == 'all' || inputs.platform == 'web'
     uses: ./.github/workflows/web.yml
-    # What its Pages job asks for, although it does not run from here.
+    with:
+      # Only a full build replaces the published site.
+      deploy: ${{ inputs.platform == 'all' }}
+    # What its Pages job asks for.
     permissions:
       contents: read
       pages: write
